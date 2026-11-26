@@ -17,8 +17,8 @@ use std::{
 use usbsas_comm::{ComRqWriteDst, Comm, ProtoReqCommon, ProtoReqWriteDst, SendRecv};
 use usbsas_fsrw::FSRead;
 use usbsas_proto::writedst::{
-    Request, RequestBitVec, RequestClose, RequestEndFile, RequestInit, RequestNewFile,
-    RequestWriteData, RequestWriteFile, RequestWriteRaw, Response, response,
+    Request, RequestAbortFile, RequestBitVec, RequestClose, RequestEndFile, RequestInit,
+    RequestNewFile, RequestWriteData, RequestWriteFile, RequestWriteRaw, Response, response,
 };
 
 const MIB: u64 = 1 << 20;
@@ -455,5 +455,67 @@ fn write_raw_bad_request() {
     let mut run = Running::spawn(0);
     run.rq.writeraw(RequestWriteRaw {}).unwrap();
     assert!(run.rq.close(RequestClose {}).is_err());
+    run.end();
+}
+
+fn abort_file(fstype: FsType) {
+    let mut run = Running::mkfs(fstype);
+    run.newfile("/dir", FileType::Directory, TS_DIR).unwrap();
+    run.newfile("/dir/a", FileType::Regular, TS_FILE).unwrap();
+    run.writefile("/dir/a", 0, &content(50_000)).unwrap();
+    run.rq
+        .abortfile(RequestAbortFile {
+            path: "/dir/a".into(),
+        })
+        .unwrap();
+    // The process keeps going, even with the same name
+    run.file("/dir/a", b"again", 4096);
+    run.file("/b", b"b", 4096);
+    run.close();
+    let img = run.end();
+
+    let mut fs = img.mount(fstype);
+    assert_eq!(read_all(fs.as_mut(), "/dir/a"), b"again");
+    assert_eq!(read_all(fs.as_mut(), "/b"), b"b");
+}
+
+#[test]
+fn abort_file_fat() {
+    abort_file(FsType::Fat);
+}
+
+#[test]
+fn abort_file_exfat() {
+    abort_file(FsType::Exfat);
+}
+
+#[test]
+fn abort_file_ntfs() {
+    abort_file(FsType::Ntfs);
+}
+
+#[test]
+fn abort_file_removed() {
+    let mut run = Running::mkfs(FsType::Fat);
+    run.newfile("/a", FileType::Regular, TS_FILE).unwrap();
+    run.writefile("/a", 0, b"partial").unwrap();
+    run.rq
+        .abortfile(RequestAbortFile { path: "/a".into() })
+        .unwrap();
+    run.close();
+    let img = run.end();
+    let mut fs = img.mount(FsType::Fat);
+    assert!(fs.get_attr("/a").is_err());
+    assert!(fs.read_dir("/").unwrap().is_empty());
+}
+
+#[test]
+fn abort_without_file() {
+    let mut run = Running::mkfs(FsType::Fat);
+    assert!(
+        run.rq
+            .abortfile(RequestAbortFile { path: "/a".into() })
+            .is_err()
+    );
     run.end();
 }

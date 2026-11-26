@@ -1,6 +1,6 @@
 use crate::{ArchiveWriter, tarwriter::TarWriter};
 use crate::{Error, Result};
-use log::{error, trace};
+use log::{debug, error, trace};
 use std::{fs, os::unix::io::AsRawFd};
 use usbsas_comm::{ComRpWriteDst, ProtoRespCommon, ProtoRespWriteDst, ToFd};
 use usbsas_proto as proto;
@@ -138,6 +138,14 @@ impl WritingFileState {
                         return Err(Error::Error(format!("{err}")));
                     };
                     comm.endfile(proto::writedst::ResponseEndFile {})?;
+                    return Ok(State::WaitNewFile(WaitNewFileState {
+                        archive: self.archive,
+                    }));
+                }
+                Msg::AbortFile(req) => {
+                    debug!("abort file \"{}\"", req.path);
+                    self.archive.abortfile()?;
+                    comm.abortfile(proto::writedst::ResponseAbortFile {})?;
                     return Ok(State::WaitNewFile(WaitNewFileState {
                         archive: self.archive,
                     }));

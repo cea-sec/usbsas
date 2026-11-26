@@ -13,8 +13,8 @@ use std::{
 };
 use usbsas_comm::{ComRqWriteDst, Comm, ProtoReqCommon, ProtoReqWriteDst, SendRecv};
 use usbsas_proto::writedst::{
-    Request, RequestBitVec, RequestClose, RequestEndFile, RequestNewFile, RequestWriteFile,
-    Response, response,
+    Request, RequestAbortFile, RequestBitVec, RequestClose, RequestEndFile, RequestNewFile,
+    RequestWriteFile, Response, response,
 };
 
 const TS: i64 = 1_600_000_000;
@@ -314,4 +314,54 @@ fn new_end() {
     let mut rq: ComRqWriteDst = Comm::new(rq_in, rq_out);
     rq.end().unwrap();
     handle.join().unwrap().unwrap();
+}
+
+#[test]
+fn abort_file() {
+    let mut run = Running::spawn();
+    run.file("/a", b"a", 4096);
+    run.newfile("/b", FileType::Regular, 100_000).unwrap();
+    run.writefile("/b", 0, &content(50_000)).unwrap();
+    run.rq
+        .abortfile(RequestAbortFile { path: "/b".into() })
+        .unwrap();
+    // The process keeps going
+    run.file("/c", b"c", 4096);
+    run.close();
+    assert_eq!(
+        run.end().entries(),
+        [
+            ("data/".into(), vec![]),
+            ("data/a".into(), b"a".to_vec()),
+            ("data/c".into(), b"c".to_vec()),
+        ]
+    );
+}
+
+#[test]
+fn abort_last_file() {
+    let mut run = Running::spawn();
+    run.file("/a", b"a", 4096);
+    run.newfile("/b", FileType::Regular, 100_000).unwrap();
+    run.writefile("/b", 0, &content(100_000)).unwrap();
+    run.rq
+        .abortfile(RequestAbortFile { path: "/b".into() })
+        .unwrap();
+    run.close();
+    let tar = run.end();
+    assert_eq!(tar.paths(), ["data/", "data/a"]);
+    // Nothing of the aborted file left after the end of the archive
+    // data/, a (header and data), end of archive (2 blocks)
+    assert_eq!(std::fs::metadata(&tar.0).unwrap().len(), 5 * 512);
+}
+
+#[test]
+fn abort_without_file() {
+    let mut run = Running::spawn();
+    assert!(
+        run.rq
+            .abortfile(RequestAbortFile { path: "/a".into() })
+            .is_err()
+    );
+    run.end();
 }

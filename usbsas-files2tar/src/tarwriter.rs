@@ -1,7 +1,8 @@
 use crate::ArchiveWriter;
 use crate::{Error, Result};
 use std::{
-    io::Write,
+    fs::File,
+    io::{self, Cursor, Seek, SeekFrom, Write},
     path::{Component, Path},
 };
 use usbsas_proto::common::FileType;
@@ -10,22 +11,43 @@ use usbsas_utils::{TAR_BLOCK_SIZE, TAR_DATA_DIR};
 /// Largest modification time of a ustar header (11 octal digits).
 const MAX_MTIME: i64 = 0o777_7777_7777;
 
-/// Tar (ustar) [`ArchiveWriter`].
-pub(crate) struct TarWriter<W: Write> {
-    builder: tar::Builder<W>,
-    data_dir: String,
+/// Output of a [`TarWriter`]: it rewinds and truncates to drop aborted files.
+pub(crate) trait TarOutput: Write + Seek {
+    fn truncate(&mut self, len: u64) -> io::Result<()>;
 }
 
-impl<W: Write> TarWriter<W> {
+impl TarOutput for File {
+    fn truncate(&mut self, len: u64) -> io::Result<()> {
+        self.set_len(len)
+    }
+}
+
+impl TarOutput for Cursor<Vec<u8>> {
+    fn truncate(&mut self, len: u64) -> io::Result<()> {
+        self.get_mut().truncate(len as usize);
+        Ok(())
+    }
+}
+
+/// Tar (ustar) [`ArchiveWriter`].
+pub(crate) struct TarWriter<W: TarOutput> {
+    builder: tar::Builder<W>,
+    data_dir: String,
+    /// Offset of the header of the file being written
+    file_start: Option<u64>,
+}
+
+impl<W: TarOutput> TarWriter<W> {
     pub(crate) fn new(writer: W) -> Self {
         TarWriter {
             builder: tar::Builder::new(writer),
             data_dir: TAR_DATA_DIR.trim_end_matches('/').to_owned() + "/",
+            file_start: None,
         }
     }
 }
 
-impl<W: Write> ArchiveWriter for TarWriter<W> {
+impl<W: TarOutput> ArchiveWriter for TarWriter<W> {
     fn init(&mut self) -> Result<()> {
         self.builder.follow_symlinks(false);
         let mut header = tar::Header::new_ustar();
@@ -69,8 +91,16 @@ impl<W: Write> ArchiveWriter for TarWriter<W> {
         if !matches!(ftype, FileType::Metadata) {
             path_string.insert_str(0, &self.data_dir);
         }
-        self.builder
-            .append_data(&mut header, Path::new(&path_string), std::io::empty())?;
+        // A long path adds entries before the header: they are dropped too
+        self.file_start = Some(self.builder.get_mut().stream_position()?);
+        if let Err(err) =
+            self.builder
+                .append_data(&mut header, Path::new(&path_string), std::io::empty())
+        {
+            // Don't leave part of an entry in the archive
+            self.abortfile()?;
+            return Err(err.into());
+        }
         Ok(())
     }
 
@@ -87,6 +117,20 @@ impl<W: Write> ArchiveWriter for TarWriter<W> {
         if remaining < TAR_BLOCK_SIZE {
             self.builder.get_mut().write_all(&buf[..remaining])?;
         }
+        self.file_start = None;
+        Ok(())
+    }
+
+    /// Rewind before the header of the file and truncate the archive, the
+    /// next file is written in its place.
+    fn abortfile(&mut self) -> Result<()> {
+        let start = self
+            .file_start
+            .take()
+            .ok_or_else(|| Error::Error("no file to abort".into()))?;
+        let out = self.builder.get_mut();
+        out.seek(SeekFrom::Start(start))?;
+        out.truncate(start)?;
         Ok(())
     }
 
@@ -127,13 +171,13 @@ mod tests {
             .collect()
     }
 
-    fn writer() -> TarWriter<Vec<u8>> {
-        let mut w = TarWriter::new(Vec::new());
+    fn writer() -> TarWriter<Cursor<Vec<u8>>> {
+        let mut w = TarWriter::new(Cursor::new(Vec::new()));
         w.init().unwrap();
         w
     }
 
-    fn file(w: &mut TarWriter<Vec<u8>>, path: &str, ftype: FileType, data: &[u8]) {
+    fn file(w: &mut TarWriter<Cursor<Vec<u8>>>, path: &str, ftype: FileType, data: &[u8]) {
         w.newfile(path, ftype, data.len() as u64, 1_600_000_000)
             .unwrap();
         for chunk in data.chunks(100) {
@@ -142,8 +186,8 @@ mod tests {
         w.endfile(data.len()).unwrap();
     }
 
-    fn finish(w: TarWriter<Vec<u8>>) -> Vec<u8> {
-        w.builder.into_inner().unwrap()
+    fn finish(w: TarWriter<Cursor<Vec<u8>>>) -> Vec<u8> {
+        w.builder.into_inner().unwrap().into_inner()
     }
 
     #[test]
@@ -252,6 +296,41 @@ mod tests {
             let mtime_field = &tar[TAR_BLOCK_SIZE + 136..TAR_BLOCK_SIZE + 148];
             assert!(mtime_field[0] & 0x80 == 0, "{ts}: binary encoding");
         }
+    }
+
+    #[test]
+    fn abort() {
+        let mut w = writer();
+        file(&mut w, "/a", FileType::Regular, b"a");
+        // Aborted in the middle of the data
+        w.newfile("/b", FileType::Regular, 1000, 0).unwrap();
+        w.writefile(&[1; 600]).unwrap();
+        w.abortfile().unwrap();
+        // Aborted with a long path (extra GNU long name entry)
+        let long = format!("/{}", "l".repeat(200));
+        w.newfile(&long, FileType::Regular, 10, 0).unwrap();
+        w.abortfile().unwrap();
+        file(&mut w, "/c", FileType::Regular, b"c");
+        // Aborted last file, larger than the rest: truncated
+        w.newfile("/d", FileType::Regular, 4096, 0).unwrap();
+        w.writefile(&[2; 4096]).unwrap();
+        w.abortfile().unwrap();
+        let tar = finish(w);
+
+        let paths: Vec<_> = read_back(&tar).into_iter().map(|e| e.0).collect();
+        assert_eq!(paths, ["data/", "data/a", "data/c"]);
+        // Header + data block per file, then the 2 end of archive blocks
+        assert_eq!(tar.len(), 7 * TAR_BLOCK_SIZE);
+    }
+
+    #[test]
+    fn abort_without_file() {
+        let mut w = writer();
+        assert!(w.abortfile().is_err());
+        file(&mut w, "/a", FileType::Regular, b"a");
+        // Already ended
+        assert!(w.abortfile().is_err());
+        assert_eq!(read_back(&finish(w)).len(), 2);
     }
 
     #[test]

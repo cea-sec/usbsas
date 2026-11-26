@@ -6418,6 +6418,7 @@ dependencies = [
  "tar",
  "thiserror 2.0.21",
  "usbsas-comm",
+ "usbsas-process",
  "usbsas-proto",
  "usbsas-sandbox",
  "usbsas-utils",
