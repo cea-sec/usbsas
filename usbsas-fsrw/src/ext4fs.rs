@@ -86,6 +86,10 @@ impl<T: Read + Seek + 'static> FSRead<T> for Ext4<T> {
         let mut file = self.fs.open(path)?;
         file.seek_to(offset)?;
 
+        let len = usize::try_from(bytes_to_read)
+            .unwrap_or(usize::MAX)
+            .min(buf.len());
+        let buf = &mut buf[..len];
         // read() while buffer isn't full or EOF is reached.
         // don't use read_exact() because it would ret an error and fuse always asks 4kb
         let mut bytes_read = 0;
@@ -93,7 +97,7 @@ impl<T: Read + Seek + 'static> FSRead<T> for Ext4<T> {
             match file.read_bytes(&mut buf[bytes_read..]) {
                 Ok(size) => {
                     bytes_read += size;
-                    if bytes_read as u64 == bytes_to_read || size == 0 {
+                    if bytes_read == len || size == 0 {
                         return Ok(bytes_read as u64);
                     }
                 }
