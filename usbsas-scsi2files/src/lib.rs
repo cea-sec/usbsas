@@ -328,7 +328,15 @@ impl PartitionOpenedState {
             return Err(Error::Error("max read size exceeded".to_string()));
         }
         let mut data = Box::new(vec![0u8; size as usize]);
-        self.fs.read_file(&path, &mut data, offset, size)?;
+        // The size asked comes from the file's metadata: less data means the
+        // file system is inconsistent (or lying). Report it instead of sending
+        // the zeroed end of the buffer.
+        let len = self.fs.read_file(&path, &mut data, offset, size)?;
+        if len != size {
+            return Err(Error::Error(format!(
+                "short read of '{path}' at offset {offset}: {len}B instead of {size}B"
+            )));
+        }
         comm.readfile(proto::files::ResponseReadFile { data: *data })?;
         Ok(())
     }
