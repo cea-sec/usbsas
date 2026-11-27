@@ -513,12 +513,24 @@ impl GUI {
                     && let Ok(proto::common::Status::AllDone) = &status.status.try_into()
                 {
                     return self.request(false, |comm| async move {
-                        let res = comm
-                            .lock()
-                            .await
-                            .report(proto::usbsas::RequestReport {})
-                            .await;
-                        Response::Report(res.map(|resp| resp.report).map_err(err_str))
+                        // The report is sent in chunks, requested by offset
+                        let res = async {
+                            let mut comm = comm.lock().await;
+                            let mut chunks = proto::usbsas::ReportChunks::default();
+                            loop {
+                                let chunk = comm
+                                    .report(proto::usbsas::RequestReport {
+                                        offset: chunks.offset(),
+                                    })
+                                    .await?;
+                                if chunks.add(chunk)? {
+                                    break;
+                                }
+                            }
+                            chunks.into_report()
+                        }
+                        .await;
+                        Response::Report(res.map_err(err_str))
                     });
                 }
             }

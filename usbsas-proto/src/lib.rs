@@ -242,7 +242,183 @@ pub mod usbdev {
 
 /// usbsas server, used by applications (GUI, Python module...).
 pub mod usbsas {
+    use crate::common::TransferReport;
+    use prost::Message;
+    use std::io;
+
     include!(concat!(env!("OUT_DIR"), "/usbsas.rs"));
+
+    /// Server side of the report transfer: the report is encoded once, then
+    /// sent in chunks requested by offset.
+    impl ResponseReport {
+        /// Encode the report to send (empty if there is none).
+        pub fn encode_report(report: Option<&TransferReport>) -> Vec<u8> {
+            report.map(Message::encode_to_vec).unwrap_or_default()
+        }
+
+        /// Response to a report request: the chunk of `encoded` starting at
+        /// `offset`, of at most `max_len` bytes. `None` if `offset` is past
+        /// the end of the report.
+        pub fn chunk(encoded: &[u8], offset: u64, max_len: usize) -> Option<ResponseReport> {
+            let start = usize::try_from(offset).ok()?;
+            let rest = encoded.get(start..)?;
+            Some(ResponseReport {
+                data: rest[..rest.len().min(max_len)].to_vec(),
+                size: encoded.len() as u64,
+            })
+        }
+    }
+
+    /// Client side of the report transfer: collects the chunks and decodes
+    /// the report.
+    ///
+    /// ```rust,ignore
+    /// let mut chunks = ReportChunks::default();
+    /// while !chunks.add(comm.report(RequestReport { offset: chunks.offset() })?)? {}
+    /// let report = chunks.into_report()?;
+    /// ```
+    #[derive(Debug, Default)]
+    pub struct ReportChunks {
+        data: Vec<u8>,
+        size: Option<u64>,
+    }
+
+    impl ReportChunks {
+        /// Offset of the next chunk to request.
+        pub fn offset(&self) -> u64 {
+            self.data.len() as u64
+        }
+
+        /// Add the next chunk. Returns whether the whole report was received.
+        pub fn add(&mut self, resp: ResponseReport) -> io::Result<bool> {
+            let invalid = |msg| Err(io::Error::new(io::ErrorKind::InvalidData, msg));
+            match self.size {
+                None => self.size = Some(resp.size),
+                Some(size) if size != resp.size => {
+                    return invalid("report size changed between chunks");
+                }
+                Some(_) => (),
+            }
+            let size = resp.size;
+            if self.offset() + resp.data.len() as u64 > size {
+                return invalid("report chunk past the announced size");
+            }
+            // An empty chunk before the end would loop forever
+            if resp.data.is_empty() && self.offset() < size {
+                return invalid("empty report chunk");
+            }
+            self.data.extend(resp.data);
+            Ok(self.offset() == size)
+        }
+
+        /// Decode the received report, `None` if no operation was done.
+        pub fn into_report(self) -> io::Result<Option<TransferReport>> {
+            if self.offset() != self.size.unwrap_or(0) {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "incomplete report",
+                ));
+            }
+            if self.data.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(TransferReport::decode(self.data.as_slice())?))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn report(n: usize) -> TransferReport {
+            TransferReport {
+                title: "transfer".into(),
+                status: "success".into(),
+                user: Some("user".into()),
+                file_names: (0..n).map(|i| format!("/dir/file_{i}")).collect(),
+                ..Default::default()
+            }
+        }
+
+        /// Request the chunks like a client would.
+        fn transfer(encoded: &[u8], max_len: usize) -> (Option<TransferReport>, usize) {
+            let mut chunks = ReportChunks::default();
+            let mut count = 0;
+            loop {
+                let resp = ResponseReport::chunk(encoded, chunks.offset(), max_len).unwrap();
+                assert!(resp.data.len() <= max_len);
+                count += 1;
+                if chunks.add(resp).unwrap() {
+                    break;
+                }
+            }
+            (chunks.into_report().unwrap(), count)
+        }
+
+        #[test]
+        fn report_in_chunks() {
+            let report = report(1000);
+            let encoded = ResponseReport::encode_report(Some(&report));
+            let max_len = 1000;
+            let (received, count) = transfer(&encoded, max_len);
+            assert_eq!(received, Some(report));
+            assert_eq!(count, encoded.len().div_ceil(max_len));
+        }
+
+        #[test]
+        fn report_in_one_chunk() {
+            let report = report(3);
+            let encoded = ResponseReport::encode_report(Some(&report));
+            assert_eq!(transfer(&encoded, 1 << 20), (Some(report), 1));
+            // exactly the chunk size
+            let len = encoded.len();
+            assert_eq!(transfer(&encoded, len).1, 1);
+        }
+
+        #[test]
+        fn no_report() {
+            let encoded = ResponseReport::encode_report(None);
+            assert!(encoded.is_empty());
+            assert_eq!(transfer(&encoded, 1000), (None, 1));
+        }
+
+        #[test]
+        fn invalid_chunks() {
+            let encoded = ResponseReport::encode_report(Some(&report(100)));
+            let size = encoded.len() as u64;
+            assert!(ResponseReport::chunk(&encoded, size + 1, 10).is_none());
+            assert!(
+                ResponseReport::chunk(&encoded, size, 10)
+                    .unwrap()
+                    .data
+                    .is_empty()
+            );
+
+            let mut chunks = ReportChunks::default();
+            assert!(
+                !chunks
+                    .add(ResponseReport::chunk(&encoded, 0, 10).unwrap())
+                    .unwrap()
+            );
+            // size changed
+            let resp = ResponseReport {
+                data: vec![0],
+                size: size + 1,
+            };
+            assert!(chunks.add(resp).is_err());
+            // empty chunk before the end
+            let resp = ResponseReport { data: vec![], size };
+            assert!(chunks.add(resp).is_err());
+            // too much data
+            let resp = ResponseReport {
+                data: encoded.clone(),
+                size,
+            };
+            assert!(chunks.add(resp).is_err());
+            // incomplete
+            assert!(chunks.into_report().is_err());
+        }
+    }
 }
 
 /// Files writers: files2tar and files2fs.

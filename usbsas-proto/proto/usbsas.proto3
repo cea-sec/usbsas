@@ -59,7 +59,10 @@ message RequestSelectFiles {
 };
 
 // Get the report of the operation, once it's done.
+// The report (protobuf common.TransferReport) is sent encoded in chunks.
 message RequestReport {
+  // Offset in the encoded report of the chunk to get
+  uint64 offset = 1;
 };
 
 // Wipe a USB device and create an empty file system on it. Status responses
@@ -135,8 +138,11 @@ message ResponseSelectFiles {
 };
 
 message ResponseReport {
-  // Not set if no operation was done
-  common.TransferReport report = 1;
+  reserved 1; // removed report, now sent encoded in chunks
+  // Chunk of the encoded report starting at the requested offset
+  bytes data = 2;
+  // Size of the whole encoded report, 0 if no operation was done
+  uint64 size = 3;
 };
 
 message ResponseImgDisk {

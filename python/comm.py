@@ -180,12 +180,20 @@ class CommUsbsas(Comm):
         return self.recv_resp()
 
     def report(self):
-        self.send_req(proto_usbsas.RequestReport())
-        resp = self.recv_resp()
-        if isinstance(resp, proto_usbsas.ResponseReport):
-            return resp.report
-        else:
-            raise Exception("Error getting report")
+        # The report is sent encoded, in chunks requested by offset
+        data = b""
+        while True:
+            self.send_req(proto_usbsas.RequestReport(offset=len(data)))
+            resp = self.recv_resp()
+            if not isinstance(resp, proto_usbsas.ResponseReport):
+                raise Exception("Error getting report")
+            if len(data) + len(resp.data) > resp.size or (
+                not resp.data and len(data) < resp.size
+            ):
+                raise Exception("Invalid report chunk")
+            data += resp.data
+            if len(data) == resp.size:
+                return proto_common.TransferReport.FromString(data)
 
     def wipe(self, dev_id, fstype=proto_common.FsType.NTFS, quick=False):
         print(f"Wipe device {dev_id}")

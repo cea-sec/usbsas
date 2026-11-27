@@ -130,6 +130,20 @@ impl IntegrationTester {
         }
     }
 
+    /// Get the report, requesting its chunks one after the other.
+    fn report(&mut self) -> std::io::Result<Option<proto::common::TransferReport>> {
+        let mut chunks = proto::usbsas::ReportChunks::default();
+        loop {
+            let chunk = self.comm().report(proto::usbsas::RequestReport {
+                offset: chunks.offset(),
+            })?;
+            if chunks.add(chunk)? {
+                break;
+            }
+        }
+        chunks.into_report()
+    }
+
     fn comm(&mut self) -> &mut ComRqUsbsas {
         &mut self.usbsas.comm
     }
@@ -224,11 +238,7 @@ impl IntegrationTester {
             }
         }
 
-        let report = self
-            .comm()
-            .report(proto::usbsas::RequestReport {})?
-            .report
-            .unwrap();
+        let report = self.report()?.unwrap();
 
         assert_eq!(
             report.file_names,
@@ -316,11 +326,7 @@ impl IntegrationTester {
             }
         }
 
-        let report = self
-            .comm()
-            .report(proto::usbsas::RequestReport {})?
-            .report
-            .unwrap();
+        let report = self.report()?.unwrap();
         assert_eq!(report.depth_exceeded, ["/quiche/plop"]);
         assert!(
             report

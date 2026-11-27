@@ -38,7 +38,11 @@ use usbsas_proto::{
     common::{FileType, FsType, Network, OutFileType, Status, UsbDevice, device::Device},
     usbsas::request::Msg,
 };
-use usbsas_utils::READ_FILE_MAX_SIZE;
+use usbsas_utils::{MAX_PROTO_MESS_SIZE, READ_FILE_MAX_SIZE};
+
+/// Maximum size of a report chunk sent to the client, leaving room in
+/// `MAX_PROTO_MESS_SIZE` for the `Response` / `ResponseReport` framing.
+const REPORT_CHUNK_MAX_SIZE: usize = MAX_PROTO_MESS_SIZE as usize - 1024;
 
 /// State of the server, see the module documentation for transitions.
 pub enum State {
@@ -1602,16 +1606,27 @@ pub struct EndState {
 impl RunState for EndState {
     fn run(mut self, comm: &mut impl ProtoRespUsbsas, children: &mut Children) -> Result<State> {
         let mut devices = HashMap::new();
+        // Encoded once, sent in chunks requested by offset
+        let report = proto::usbsas::ResponseReport::encode_report(self.report.as_ref());
         loop {
             match comm.recv_req()? {
                 Msg::Devices(req) => self
                     .devices(comm, children, req.include_alt, &mut devices)
                     .context("listing devices")?,
-                Msg::Report(_) => {
-                    debug!("handle req report");
-                    comm.report(proto::usbsas::ResponseReport {
-                        report: self.report.clone(),
-                    })?;
+                Msg::Report(req) => {
+                    debug!("handle req report (offset {})", req.offset);
+                    match proto::usbsas::ResponseReport::chunk(
+                        &report,
+                        req.offset,
+                        REPORT_CHUNK_MAX_SIZE,
+                    ) {
+                        Some(chunk) => comm.report(chunk)?,
+                        None => comm.error(format!(
+                            "report offset {} past its size {}",
+                            req.offset,
+                            report.len()
+                        ))?,
+                    }
                 }
                 Msg::End(_) => {
                     info!("session ended by client");
