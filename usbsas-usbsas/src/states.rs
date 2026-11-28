@@ -36,6 +36,7 @@ use usbsas_process::{ChildMngt, UsbsasChild};
 use usbsas_proto::{
     self as proto,
     common::{FileType, FsType, Network, OutFileType, Status, UsbDevice, device::Device},
+    files::ReadDirPages,
     usbsas::request::Msg,
 };
 use usbsas_utils::{MAX_PROTO_MESS_SIZE, READ_FILE_MAX_SIZE};
@@ -574,16 +575,19 @@ impl RunState for BrowseSrcState {
                         comm.readdir(proto::usbsas::ResponseReadDir {
                             filesinfo: Vec::new(),
                             max_depth_reached: true,
+                            total: 0,
                         })?;
                         continue;
                     }
-                    match src_reader
-                        .comm
-                        .readdir(proto::files::RequestReadDir { path: req.path })
-                    {
+                    match src_reader.comm.readdir(proto::files::RequestReadDir {
+                        path: req.path,
+                        index: req.index,
+                    }) {
+                        // Pages are forwarded as is, the client requests them
                         Ok(res) => comm.readdir(proto::usbsas::ResponseReadDir {
                             filesinfo: res.filesinfo,
                             max_depth_reached: false,
+                            total: res.total,
                         })?,
                         Err(err) => comm.error(err)?,
                     }
@@ -879,37 +883,51 @@ impl FileSelectionState {
                 }
                 Ok(FileType::Directory) => {
                     self.transfer.files.add(&entry, FileInfo::from(&rep));
-                    match src_reader.comm.readdir(proto::files::RequestReadDir {
-                        path: entry.clone(),
-                    }) {
-                        Ok(rep) if depth >= self.config.max_depth => {
+                    // The listing is received in pages, each one is queued
+                    // before requesting the next.
+                    let mut pages = ReadDirPages::default();
+                    loop {
+                        let start = pages.entries().len();
+                        let done = src_reader
+                            .comm
+                            .readdir(proto::files::RequestReadDir {
+                                path: entry.clone(),
+                                index: pages.index(),
+                            })
+                            .and_then(|rep| pages.add(rep));
+                        let done = match done {
+                            Ok(done) => done,
+                            Err(err) => {
+                                error!("read dir '{entry}' err '{err}'");
+                                self.transfer.files.errors.push(entry.clone());
+                                break;
+                            }
+                        };
+                        if depth >= self.config.max_depth {
                             // The directory is kept but not its content
-                            if !rep.filesinfo.is_empty() {
+                            if pages.total() != Some(0) {
                                 warn!(
                                     "content of '{entry}' skipped, maximum depth ({}) reached",
                                     self.config.max_depth
                                 );
                                 self.transfer.files.depth_exceeded.push(entry.clone());
                             }
+                            break;
                         }
-                        Ok(rep) => {
-                            for file in &rep.filesinfo {
-                                if processed + self.selected.len() >= self.config.max_entries {
-                                    warn!(
-                                        "maximum number of entries ({}) reached while expanding '{entry}'",
-                                        self.config.max_entries
-                                    );
-                                    self.selected.clear();
-                                    return Ok(None);
-                                }
-                                self.selected
-                                    .push_back(format!("/{}", file.path.trim_start_matches('/')));
+                        for file in &pages.entries()[start..] {
+                            if processed + self.selected.len() >= self.config.max_entries {
+                                warn!(
+                                    "maximum number of entries ({}) reached while expanding '{entry}'",
+                                    self.config.max_entries
+                                );
+                                self.selected.clear();
+                                return Ok(None);
                             }
+                            self.selected
+                                .push_back(format!("/{}", file.path.trim_start_matches('/')));
                         }
-                        Err(err) => {
-                            error!("get attr '{}' err '{}'", entry, err);
-                            self.transfer.files.errors.push(entry.clone());
-                            continue;
+                        if done {
+                            break;
                         }
                     }
                 }

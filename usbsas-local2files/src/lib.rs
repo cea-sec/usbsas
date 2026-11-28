@@ -15,8 +15,9 @@ use usbsas_config::{conf_parse, conf_read};
 use usbsas_proto::{
     self as proto,
     common::{FileInfo, FileType},
-    files::request::Msg,
+    files::{ReadDirCache, RequestReadDir, request::Msg},
 };
+use usbsas_utils::READDIR_PAGE_MAX_SIZE;
 
 /// Errors of this process.
 #[derive(Error, Debug)]
@@ -83,6 +84,7 @@ impl InitState {
                     Ok(State::Running(RunningState {
                         basename: req.path,
                         opened_file: None,
+                        readdir_cache: ReadDirCache::default(),
                     }))
                 } else {
                     Err(Error::BadRequest)
@@ -102,6 +104,8 @@ struct RunningState {
     basename: String,
     /// Last read file, kept open for the next `ReadFile` on the same path
     opened_file: Option<(String, File)>,
+    /// Listing of the directory being read, sent in pages
+    readdir_cache: ReadDirCache,
 }
 
 impl RunningState {
@@ -109,7 +113,7 @@ impl RunningState {
         loop {
             let res = match comm.recv_req()? {
                 Msg::GetAttr(req) => self.getattr(comm, req.path),
-                Msg::ReadDir(req) => self.readdir(comm, req.path),
+                Msg::ReadDir(req) => self.readdir(comm, req),
                 Msg::ReadFile(req) => self.readfile(comm, req.path, req.offset, req.size),
                 Msg::End(_) => break,
                 _ => Err(Error::BadRequest),
@@ -140,9 +144,21 @@ impl RunningState {
         Err(Error::Error("getattr".to_string()))
     }
 
-    fn readdir(&self, comm: &mut ComRpFiles, path: String) -> Result<()> {
+    fn readdir(&mut self, comm: &mut ComRpFiles, req: RequestReadDir) -> Result<()> {
+        let basename = &self.basename;
+        let page = self
+            .readdir_cache
+            .page(&req, READDIR_PAGE_MAX_SIZE as usize, |path| {
+                Self::read_dir(basename, path)
+            })?;
+        comm.readdir(page)?;
+        Ok(())
+    }
+
+    /// Entries of `path` (relative to `basename`), sorted by path.
+    fn read_dir(basename: &str, path: &str) -> Result<Vec<FileInfo>> {
         let mut filesinfo = vec![];
-        for entry in fs::read_dir(format!("{}/{}", self.basename.trim_end_matches('/'), path))? {
+        for entry in fs::read_dir(format!("{}/{}", basename.trim_end_matches('/'), path))? {
             if let Ok(entry) = entry
                 && let Ok(metadata) = entry.metadata()
                 && let Ok(time) = metadata.modified()
@@ -164,8 +180,7 @@ impl RunningState {
             }
         }
         filesinfo.sort_by(|a, b| a.path.cmp(&b.path));
-        comm.readdir(proto::files::ResponseReadDir { filesinfo })?;
-        Ok(())
+        Ok(filesinfo)
     }
 
     fn readfile(

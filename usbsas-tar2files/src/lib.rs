@@ -22,9 +22,9 @@ use usbsas_comm::{ComRpFiles, ProtoRespCommon, ProtoRespFiles, ToFd};
 use usbsas_proto as proto;
 use usbsas_proto::{
     common::{FileInfo, FileType},
-    files::request::Msg,
+    files::{ReadDirCache, RequestReadDir, request::Msg},
 };
-use usbsas_utils::{READ_FILE_MAX_SIZE, TAR_DATA_DIR};
+use usbsas_utils::{READ_FILE_MAX_SIZE, READDIR_PAGE_MAX_SIZE, TAR_DATA_DIR};
 
 /// Errors of this process.
 #[derive(Error, Debug)]
@@ -88,6 +88,8 @@ struct MainLoopState {
     /// Files of the archive, by path (without `data/` and leading '/')
     metadata: HashMap<String, Attrs>,
     archive: File,
+    /// Listing of the directory being read, sent in pages
+    readdir_cache: ReadDirCache,
 }
 
 /// Waits for `End`.
@@ -121,7 +123,11 @@ impl LoadMetadataState {
     /// Load the headers. On error, goto WaitEnd state.
     fn run(self, _comm: &mut ComRpFiles) -> Result<State> {
         Ok(match load_metadata(self.tar) {
-            Ok((metadata, archive)) => State::MainLoop(MainLoopState { metadata, archive }),
+            Ok((metadata, archive)) => State::MainLoop(MainLoopState {
+                metadata,
+                archive,
+                readdir_cache: ReadDirCache::default(),
+            }),
             Err(err) => {
                 error!("couldn't read archive: {err}");
                 State::WaitEnd(WaitEndState {
@@ -194,7 +200,7 @@ impl MainLoopState {
             let res = match comm.recv_req()? {
                 Msg::GetAttr(req) => self.getattr(comm, &req.path),
                 Msg::ReadFile(req) => self.readfile(comm, &req.path, req.offset, req.size as usize),
-                Msg::ReadDir(req) => self.readdir(comm, &req.path),
+                Msg::ReadDir(req) => self.readdir(comm, req),
                 Msg::End(_) => {
                     comm.end()?;
                     return Ok(State::End);
@@ -274,11 +280,22 @@ impl MainLoopState {
         Ok(comm.readfile(proto::files::ResponseReadFile { data })?)
     }
 
-    fn readdir(&mut self, comm: &mut ComRpFiles, path: &str) -> Result<()> {
-        debug!("req read_dir {path}");
+    fn readdir(&mut self, comm: &mut ComRpFiles, req: RequestReadDir) -> Result<()> {
+        debug!("req read_dir {} (index {})", req.path, req.index);
+        let metadata = &self.metadata;
+        let page = self
+            .readdir_cache
+            .page(&req, READDIR_PAGE_MAX_SIZE as usize, |path| {
+                Ok::<_, Error>(Self::read_dir(metadata, path))
+            })?;
+        Ok(comm.readdir(page)?)
+    }
+
+    /// Entries of the directory `path`, sorted by path (the metadata map
+    /// isn't ordered and the pages of a listing must be consistent).
+    fn read_dir(metadata: &HashMap<String, Attrs>, path: &str) -> Vec<FileInfo> {
         let path = path.trim_matches('/');
-        let filesinfo = self
-            .metadata
+        let mut filesinfo = metadata
             .iter()
             .filter(|(entry, _)| parent_dir(entry) == path)
             .map(|(entry, attrs)| FileInfo {
@@ -288,8 +305,8 @@ impl MainLoopState {
                 timestamp: attrs.timestamp,
             })
             .collect::<Vec<FileInfo>>();
-
-        Ok(comm.readdir(proto::files::ResponseReadDir { filesinfo })?)
+        filesinfo.sort_by(|a, b| a.path.cmp(&b.path));
+        filesinfo
     }
 }
 

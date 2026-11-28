@@ -17,6 +17,9 @@ pub const OUTPUT_PIPE_FD_VAR: &str = "OUTPUT_PIPE_FD";
 pub const MAX_PROTO_MESS_SIZE: u64 = 1024 * 1024 * 32;
 /// Maximum size of data read (file content or sectors) in one request.
 pub const READ_FILE_MAX_SIZE: u64 = 1024 * 1024 * 10;
+/// Maximum size of the entries of a directory listing page (`ReadDir`),
+/// leaving room in `MAX_PROTO_MESS_SIZE` for the response framing.
+pub const READDIR_PAGE_MAX_SIZE: u64 = MAX_PROTO_MESS_SIZE - 1024;
 /// Sector size of the file systems created by usbsas.
 pub const SECTOR_SIZE: u64 = 512;
 /// Block size of tar archives.

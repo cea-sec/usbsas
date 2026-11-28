@@ -21,8 +21,11 @@ use usbsas_fsrw::{FSRead, ext4fs, fat, ff, iso9660, ntfs};
 use usbsas_mass_storage::MassStorageComm;
 use usbsas_process::{UsbsasChild, UsbsasChildSpawner};
 use usbsas_proto as proto;
-use usbsas_proto::{common::PartitionInfo, files::request::Msg};
-use usbsas_utils::READ_FILE_MAX_SIZE;
+use usbsas_proto::{
+    common::PartitionInfo,
+    files::{ReadDirCache, RequestReadDir, request::Msg},
+};
+use usbsas_utils::{READ_FILE_MAX_SIZE, READDIR_PAGE_MAX_SIZE};
 
 /// Errors of this process.
 #[derive(Error, Debug)]
@@ -111,6 +114,8 @@ struct PartitionsListedState {
 
 struct PartitionOpenedState {
     fs: Box<dyn FSRead<MassStorageComm>>,
+    /// Listing of the directory being read, sent in pages
+    readdir_cache: ReadDirCache,
 }
 
 struct WaitEndState {
@@ -221,7 +226,10 @@ impl PartitionsListedState {
                 // Keep comm in case of error so we can end dev2scsi properly
                 let comm_bk = self.usb_mass.comm.clone();
                 match self.open_partition(comm, req.index) {
-                    Ok(fs) => Ok(State::PartitionOpened(PartitionOpenedState { fs })),
+                    Ok(fs) => Ok(State::PartitionOpened(PartitionOpenedState {
+                        fs,
+                        readdir_cache: ReadDirCache::default(),
+                    })),
                     Err(err) => {
                         comm.error(err)?;
                         Ok(State::WaitEnd(WaitEndState {
@@ -273,7 +281,7 @@ impl PartitionOpenedState {
         loop {
             let res = match comm.recv_req()? {
                 Msg::GetAttr(req) => self.getattr(comm, req.path),
-                Msg::ReadDir(req) => self.readdir(comm, req.path),
+                Msg::ReadDir(req) => self.readdir(comm, req),
                 Msg::ReadFile(req) => self.readfile(comm, req.path, req.offset, req.size),
                 Msg::End(_) => break,
                 _ => Err(Error::BadRequest),
@@ -299,11 +307,15 @@ impl PartitionOpenedState {
         Ok(())
     }
 
-    fn readdir(&mut self, comm: &mut ComRpFiles, path: String) -> Result<()> {
-        trace!("req readdir {path}");
-        comm.readdir(proto::files::ResponseReadDir {
-            filesinfo: self.fs.read_dir(&path)?,
-        })?;
+    fn readdir(&mut self, comm: &mut ComRpFiles, req: RequestReadDir) -> Result<()> {
+        trace!("req readdir {} (index {})", req.path, req.index);
+        let fs = &mut self.fs;
+        let page = self
+            .readdir_cache
+            .page(&req, READDIR_PAGE_MAX_SIZE as usize, |path| {
+                fs.read_dir(path)
+            })?;
+        comm.readdir(page)?;
         Ok(())
     }
 

@@ -14,7 +14,9 @@ use std::{
     thread::{self, JoinHandle},
 };
 use usbsas_comm::{ComRqFiles, Comm, ProtoReqCommon, ProtoReqFiles};
-use usbsas_proto::files::{RequestGetAttr, RequestOpenDevice, RequestReadDir, RequestReadFile};
+use usbsas_proto::files::{
+    ReadDirPages, RequestGetAttr, RequestOpenDevice, RequestReadDir, RequestReadFile,
+};
 
 const BLOCK: usize = 512;
 const TS: u64 = 1_600_000_000;
@@ -141,10 +143,18 @@ impl Running {
 
     /// Sorted (path, type, size) of the entries of a directory.
     fn readdir(&mut self, path: &str) -> io::Result<Vec<(String, FileType, u64)>> {
-        let mut entries: Vec<_> = self
-            .rq
-            .readdir(RequestReadDir { path: path.into() })?
-            .filesinfo
+        let mut pages = ReadDirPages::default();
+        loop {
+            let rep = self.rq.readdir(RequestReadDir {
+                path: path.into(),
+                index: pages.index(),
+            })?;
+            if pages.add(rep)? {
+                break;
+            }
+        }
+        let mut entries: Vec<_> = pages
+            .into_entries()
             .into_iter()
             .map(|f| (f.path.clone(), f.ftype(), f.size))
             .collect();

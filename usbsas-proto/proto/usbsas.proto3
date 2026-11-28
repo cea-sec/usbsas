@@ -47,9 +47,13 @@ message RequestGetAttr {
   string path = 1;
 };
 
-// List a directory of the source.
+// List a directory of the source. The listing is sent in pages (each fitting
+// in a protobuf message): request index 0 first, then the index of the next
+// entry to get until all `total` entries are received.
 message RequestReadDir {
   string path = 1;
+  // Index of the first entry of the page
+  uint64 index = 2;
 };
 
 // Select the files and directories to transfer (directories are copied
@@ -122,8 +126,11 @@ message ResponseOpenPartition {
 };
 
 message ResponseReadDir {
+  // Entries of the page, starting at the requested index
   repeated common.FileInfo filesinfo = 1;
   bool max_depth_reached = 2;
+  // Number of entries of the whole directory
+  uint64 total = 3;
 };
 
 message ResponseGetAttr {

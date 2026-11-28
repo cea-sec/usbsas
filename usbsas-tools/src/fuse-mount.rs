@@ -195,13 +195,21 @@ impl fuse_mt::FilesystemMT for UsbsasFS {
         let mut scsi2files = self.scsi2files.write().unwrap();
 
         let mut result_entries: Vec<DirectoryEntry> = vec![];
-        let rep = scsi2files
-            .comm
-            .readdir(proto::files::RequestReadDir {
-                path: dir_str.to_string(),
-            })
-            .unwrap();
-        for attrs in rep.filesinfo {
+        // The listing is sent in pages, requested by index
+        let mut pages = proto::files::ReadDirPages::default();
+        loop {
+            let rep = scsi2files
+                .comm
+                .readdir(proto::files::RequestReadDir {
+                    path: dir_str.to_string(),
+                    index: pages.index(),
+                })
+                .map_err(|_| libc::EIO)?;
+            if pages.add(rep).map_err(|_| libc::EIO)? {
+                break;
+            }
+        }
+        for attrs in pages.into_entries() {
             let ftype = match usbsas_proto::common::FileType::try_from(attrs.ftype) {
                 Ok(usbsas_proto::common::FileType::Directory) => fuse_mt::FileType::Directory,
                 _ => fuse_mt::FileType::RegularFile,

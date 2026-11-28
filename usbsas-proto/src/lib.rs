@@ -217,7 +217,262 @@ pub mod downloader {
 
 /// Files readers: scsi2files, local2files and tar2files.
 pub mod files {
+    use crate::common::FileInfo;
+    use std::io;
+
     include!(concat!(env!("OUT_DIR"), "/files.rs"));
+
+    impl ResponseReadDir {
+        /// Page of `entries` starting at `index`: as many entries as fit in
+        /// `max_len` bytes once encoded, but at least one so the requester
+        /// always makes progress. `None` if `index` is past the end.
+        pub fn page(entries: &[FileInfo], index: u64, max_len: usize) -> Option<ResponseReadDir> {
+            let start = usize::try_from(index).ok()?;
+            let rest = entries.get(start..)?;
+            let mut len = 0;
+            let count = rest
+                .iter()
+                .take_while(|entry| {
+                    len += prost::encoding::message::encoded_len(1, *entry);
+                    len <= max_len
+                })
+                .count()
+                .max(1)
+                .min(rest.len());
+            Some(ResponseReadDir {
+                filesinfo: rest[..count].to_vec(),
+                total: entries.len() as u64,
+            })
+        }
+    }
+
+    /// Responder side of the directory listing: the listing of the directory
+    /// being read is kept so that all its pages come from the same listing
+    /// (and the directory is read once).
+    #[derive(Debug, Default)]
+    pub struct ReadDirCache {
+        path: String,
+        entries: Option<Vec<FileInfo>>,
+    }
+
+    impl ReadDirCache {
+        /// Page answering `req`, of at most `max_len` bytes. The directory is
+        /// read with `read_dir` for the first page (index 0) or if another
+        /// directory was cached. The listing is dropped after its last page.
+        pub fn page<E: From<io::Error>>(
+            &mut self,
+            req: &RequestReadDir,
+            max_len: usize,
+            read_dir: impl FnOnce(&str) -> Result<Vec<FileInfo>, E>,
+        ) -> Result<ResponseReadDir, E> {
+            if req.index == 0 || self.path != req.path || self.entries.is_none() {
+                self.entries = None;
+                self.entries = Some(read_dir(&req.path)?);
+                self.path.clone_from(&req.path);
+            }
+            let entries = self.entries.as_deref().unwrap_or_default();
+            let page = ResponseReadDir::page(entries, req.index, max_len).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "readdir index out of range")
+            })?;
+            if req.index + page.filesinfo.len() as u64 >= page.total {
+                self.entries = None;
+            }
+            Ok(page)
+        }
+    }
+
+    /// Requester side of the directory listing: collects the pages.
+    ///
+    /// ```rust,ignore
+    /// let mut pages = ReadDirPages::default();
+    /// while !pages.add(comm.readdir(RequestReadDir { path, index: pages.index() })?)? {}
+    /// let entries = pages.into_entries();
+    /// ```
+    #[derive(Debug, Default)]
+    pub struct ReadDirPages {
+        entries: Vec<FileInfo>,
+        total: Option<u64>,
+    }
+
+    impl ReadDirPages {
+        /// Index of the next page to request.
+        pub fn index(&self) -> u64 {
+            self.entries.len() as u64
+        }
+
+        /// Number of entries of the directory, once a page was received.
+        pub fn total(&self) -> Option<u64> {
+            self.total
+        }
+
+        /// Add the next page (its entries and the announced total). Returns
+        /// whether the whole listing was received.
+        pub fn add_page(&mut self, filesinfo: Vec<FileInfo>, total: u64) -> io::Result<bool> {
+            let invalid = |msg| Err(io::Error::new(io::ErrorKind::InvalidData, msg));
+            match self.total {
+                None => self.total = Some(total),
+                Some(prev) if prev != total => {
+                    return invalid("directory size changed between pages");
+                }
+                Some(_) => (),
+            }
+            if self.index() + filesinfo.len() as u64 > total {
+                return invalid("directory page past the announced size");
+            }
+            // An empty page before the end would loop forever
+            if filesinfo.is_empty() && self.index() < total {
+                return invalid("empty directory page");
+            }
+            self.entries.extend(filesinfo);
+            Ok(self.index() == total)
+        }
+
+        /// Add the next page of a files response, see [`Self::add_page`].
+        pub fn add(&mut self, resp: ResponseReadDir) -> io::Result<bool> {
+            self.add_page(resp.filesinfo, resp.total)
+        }
+
+        /// Entries of the pages received so far.
+        pub fn entries(&self) -> &[FileInfo] {
+            &self.entries
+        }
+
+        /// Take the entries of the pages received so far (all of them once
+        /// [`Self::add`] returned `true`).
+        pub fn into_entries(self) -> Vec<FileInfo> {
+            self.entries
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::common::FileType;
+        use prost::Message;
+        use std::cell::Cell;
+
+        fn entries(n: usize) -> Vec<FileInfo> {
+            (0..n)
+                .map(|i| FileInfo {
+                    path: format!("/dir/file_{i}"),
+                    ftype: FileType::Regular.into(),
+                    size: i as u64,
+                    timestamp: -1,
+                })
+                .collect()
+        }
+
+        /// List a directory like a requester would, returns the entries and
+        /// the number of pages.
+        fn list(
+            cache: &mut ReadDirCache,
+            all: &[FileInfo],
+            max_len: usize,
+        ) -> (Vec<FileInfo>, usize) {
+            let mut pages = ReadDirPages::default();
+            let mut count = 0;
+            loop {
+                let req = RequestReadDir {
+                    path: "/dir".into(),
+                    index: pages.index(),
+                };
+                let resp = cache
+                    .page(&req, max_len, |_| Ok::<_, io::Error>(all.to_vec()))
+                    .unwrap();
+                count += 1;
+                if pages.add(resp).unwrap() {
+                    break;
+                }
+            }
+            (pages.into_entries(), count)
+        }
+
+        #[test]
+        fn pages() {
+            let all = entries(10_000);
+            let max_len = 4096;
+            let mut cache = ReadDirCache::default();
+            let (received, count) = list(&mut cache, &all, max_len);
+            assert_eq!(received, all);
+            assert!(count > 1);
+            // Each page fits in max_len
+            for index in [0, 100, 9_999] {
+                let page = ResponseReadDir::page(&all, index, max_len).unwrap();
+                assert!(page.encoded_len() <= max_len + 16);
+                assert!(!page.filesinfo.is_empty());
+            }
+            // The listing is dropped after the last page
+            assert!(cache.entries.is_none());
+        }
+
+        #[test]
+        fn one_page() {
+            let all = entries(10);
+            let mut cache = ReadDirCache::default();
+            assert_eq!(list(&mut cache, &all, 1 << 20), (all.clone(), 1));
+            // Exactly the page size
+            let len: usize = all
+                .iter()
+                .map(|e| prost::encoding::message::encoded_len(1, e))
+                .sum();
+            assert_eq!(list(&mut cache, &all, len).1, 1);
+            assert_eq!(list(&mut cache, &all, len - 1).1, 2);
+        }
+
+        #[test]
+        fn empty_dir() {
+            let mut cache = ReadDirCache::default();
+            assert_eq!(list(&mut cache, &[], 1000), (vec![], 1));
+        }
+
+        #[test]
+        fn entry_larger_than_page() {
+            let all = entries(3);
+            let mut cache = ReadDirCache::default();
+            assert_eq!(list(&mut cache, &all, 1), (all.clone(), 3));
+        }
+
+        #[test]
+        fn read_once() {
+            let all = entries(1000);
+            let mut cache = ReadDirCache::default();
+            let reads = Cell::new(0);
+            let read_dir = |_: &str| {
+                reads.set(reads.get() + 1);
+                Ok::<_, io::Error>(all.clone())
+            };
+            let mut req = RequestReadDir {
+                path: "/dir".into(),
+                index: 0,
+            };
+            let first = cache.page(&req, 1000, read_dir).unwrap();
+            req.index = first.filesinfo.len() as u64;
+            cache.page(&req, 1000, read_dir).unwrap();
+            assert_eq!(reads.get(), 1);
+            // Another directory is read
+            req.path = "/other".into();
+            cache.page(&req, 1000, read_dir).unwrap();
+            assert_eq!(reads.get(), 2);
+            // Out of range
+            req.index = 1001;
+            assert!(cache.page(&req, 1000, read_dir).is_err());
+        }
+
+        #[test]
+        fn invalid_pages() {
+            let all = entries(10);
+            let mut pages = ReadDirPages::default();
+            assert!(!pages.add_page(all[..5].to_vec(), 10).unwrap());
+            assert_eq!(pages.total(), Some(10));
+            // total changed
+            assert!(pages.add_page(all[5..6].to_vec(), 11).is_err());
+            // empty page before the end
+            assert!(pages.add_page(vec![], 10).is_err());
+            // too many entries
+            assert!(pages.add_page(all.clone(), 10).is_err());
+            assert!(pages.add_page(all[5..].to_vec(), 10).unwrap());
+        }
+    }
 }
 
 /// fs2dev: writes the file system image to the destination device, wipes devices.

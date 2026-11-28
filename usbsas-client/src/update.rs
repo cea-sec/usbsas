@@ -461,11 +461,31 @@ impl GUI {
             Message::ReadDir(path) => {
                 // self.current_dir is updated when the response is received
                 return self.request(false, |comm| async move {
-                    let res = comm
-                        .lock()
-                        .await
-                        .readdir(proto::usbsas::RequestReadDir { path: path.clone() })
-                        .await;
+                    // The listing is sent in pages, requested by index
+                    let res = async {
+                        let mut comm = comm.lock().await;
+                        let mut pages = proto::files::ReadDirPages::default();
+                        let mut max_depth_reached = false;
+                        loop {
+                            let page = comm
+                                .readdir(proto::usbsas::RequestReadDir {
+                                    path: path.clone(),
+                                    index: pages.index(),
+                                })
+                                .await?;
+                            max_depth_reached |= page.max_depth_reached;
+                            if pages.add_page(page.filesinfo, page.total)? {
+                                break;
+                            }
+                        }
+                        let filesinfo = pages.into_entries();
+                        Ok::<_, std::io::Error>(proto::usbsas::ResponseReadDir {
+                            total: filesinfo.len() as u64,
+                            filesinfo,
+                            max_depth_reached,
+                        })
+                    }
+                    .await;
                     Response::ReadDir(path, res.map_err(err_str))
                 });
             }

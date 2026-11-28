@@ -192,6 +192,7 @@ mod tests {
     fn same_wire_format_as_comm() {
         let msg = RequestReadDir {
             path: "/some/path".into(),
+            index: 0,
         };
         let mut comm: CommAsync<(), &[u8], Vec<u8>> = CommAsync::new(&[], Vec::new());
         block_on(comm.send(msg.clone())).unwrap();
@@ -243,7 +244,10 @@ mod tests {
         block_on(async {
             assert_eq!(comm.userid(RequestUserId {}).await.unwrap().userid, "alice");
             let err = comm
-                .readdir(RequestReadDir { path: "/x".into() })
+                .readdir(RequestReadDir {
+                    path: "/x".into(),
+                    index: 0,
+                })
                 .await
                 .unwrap_err();
             assert_eq!(err.to_string(), "no such dir");
@@ -260,7 +264,10 @@ mod tests {
                     msg: Some(request::Msg::UserId(RequestUserId {}))
                 },
                 Request {
-                    msg: Some(request::Msg::ReadDir(RequestReadDir { path: "/x".into() }))
+                    msg: Some(request::Msg::ReadDir(RequestReadDir {
+                        path: "/x".into(),
+                        index: 0,
+                    }))
                 },
                 Request {
                     msg: Some(request::Msg::ReadDir(RequestReadDir::default()))

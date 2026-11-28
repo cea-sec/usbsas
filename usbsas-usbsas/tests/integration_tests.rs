@@ -223,7 +223,10 @@ impl IntegrationTester {
 
         let files = self
             .comm()
-            .readdir(proto::usbsas::RequestReadDir { path: "/".into() })?
+            .readdir(proto::usbsas::RequestReadDir {
+                path: "/".into(),
+                index: 0,
+            })?
             .filesinfo;
         assert_eq!(files.len(), 7);
 
@@ -306,12 +309,15 @@ impl IntegrationTester {
 
         let rep = self.comm().readdir(proto::usbsas::RequestReadDir {
             path: "/quiche".into(),
+            index: 0,
         })?;
         assert!(!rep.max_depth_reached);
+        assert_eq!(rep.total, rep.filesinfo.len() as u64);
         assert!(rep.filesinfo.iter().any(|f| f.path == "/quiche/plop"));
 
         let rep = self.comm().readdir(proto::usbsas::RequestReadDir {
             path: "/quiche/plop".into(),
+            index: 0,
         })?;
         assert!(rep.max_depth_reached);
         assert!(rep.filesinfo.is_empty());
@@ -386,7 +392,10 @@ impl IntegrationTester {
         // Browsing isn't limited
         let files = self
             .comm()
-            .readdir(proto::usbsas::RequestReadDir { path: "/".into() })?
+            .readdir(proto::usbsas::RequestReadDir {
+                path: "/".into(),
+                index: 0,
+            })?
             .filesinfo;
         assert_eq!(files.len(), 7);
 
@@ -402,11 +411,7 @@ impl IntegrationTester {
             "unexpected error: {err}"
         );
 
-        let report = self
-            .comm()
-            .report(proto::usbsas::RequestReport {})?
-            .report
-            .unwrap();
+        let report = self.report()?.unwrap();
         assert!(
             report
                 .status

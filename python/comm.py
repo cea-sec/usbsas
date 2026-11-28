@@ -172,8 +172,27 @@ class CommUsbsas(Comm):
         return self.recv_resp()
 
     def read_dir(self, path):
-        self.send_req(proto_usbsas.RequestReadDir(path=path))
-        return self.recv_resp()
+        # The listing is sent in pages, requested by index. Returns a
+        # ResponseReadDir with all the entries, or the error response.
+        filesinfo = []
+        max_depth_reached = False
+        while True:
+            self.send_req(proto_usbsas.RequestReadDir(path=path, index=len(filesinfo)))
+            resp = self.recv_resp()
+            if not isinstance(resp, proto_usbsas.ResponseReadDir):
+                return resp
+            if len(filesinfo) + len(resp.filesinfo) > resp.total or (
+                not resp.filesinfo and len(filesinfo) < resp.total
+            ):
+                raise Exception("Invalid directory page")
+            filesinfo.extend(resp.filesinfo)
+            max_depth_reached |= resp.max_depth_reached
+            if len(filesinfo) == resp.total:
+                return proto_usbsas.ResponseReadDir(
+                    filesinfo=filesinfo,
+                    max_depth_reached=max_depth_reached,
+                    total=len(filesinfo),
+                )
 
     def select_files(self, selected):
         self.send_req(proto_usbsas.RequestSelectFiles(selected=selected))
