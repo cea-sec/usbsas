@@ -117,6 +117,33 @@ fn send_recv_roundtrip() {
 }
 
 #[test]
+fn send_rejects_oversized_message() {
+    // Exactly the max size: 1 byte of tag, 4 of length, then the path
+    let max = RequestReadDir {
+        path: "a".repeat(MAX_PROTO_MESS_SIZE as usize - 5),
+        index: 0,
+    };
+    assert_eq!(max.encoded_len() as u64, MAX_PROTO_MESS_SIZE);
+    let mut tx: MemComm<()> = mem_comm(Vec::new());
+    tx.send(max.clone()).unwrap();
+    let mut rx: MemComm<()> = mem_comm(tx.output);
+    assert_eq!(rx.recv::<RequestReadDir>().unwrap(), max);
+
+    let over = RequestReadDir {
+        path: "a".repeat(MAX_PROTO_MESS_SIZE as usize - 4),
+        index: 0,
+    };
+    let mut tx: MemComm<()> = mem_comm(Vec::new());
+    let err = tx.send(over).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    // nothing was written, the stream is still in sync
+    assert!(tx.output.is_empty());
+    tx.send(RequestUserId {}).unwrap();
+    let mut rx: MemComm<()> = mem_comm(tx.output);
+    assert_eq!(rx.recv::<RequestUserId>().unwrap(), RequestUserId {});
+}
+
+#[test]
 fn recv_rejects_oversized_message() {
     let mut input = (MAX_PROTO_MESS_SIZE + 1).to_le_bytes().to_vec();
     input.extend_from_slice(&[0; 16]);

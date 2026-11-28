@@ -51,10 +51,13 @@ impl<U, R, W> CommAsync<U, R, W> {
 impl<U, R: AsyncRead + Unpin, W: AsyncWrite + Unpin> CommAsync<U, R, W> {
     /// Encode and send a message, prefixed with its length (`u64` LE). The
     /// whole frame is written at once, then flushed.
+    ///
+    /// Returns an error, without sending anything, if the message is larger
+    /// than `MAX_PROTO_MESS_SIZE`.
     pub async fn send<T: prost::Message>(&mut self, req: T) -> io::Result<()> {
-        let len = req.encoded_len();
-        let mut buf = Vec::with_capacity(8 + len);
-        buf.extend_from_slice(&(len as u64).to_le_bytes());
+        let len = crate::send_len(req.encoded_len())?;
+        let mut buf = Vec::with_capacity(8 + len as usize);
+        buf.extend_from_slice(&len.to_le_bytes());
         req.encode(&mut buf)?;
         self.output.write_all(&buf).await?;
         self.output.flush().await
@@ -205,6 +208,31 @@ mod tests {
         assert_eq!(block_on(comm.recv::<RequestReadDir>()).unwrap(), msg);
         let err = block_on(comm.recv::<RequestReadDir>()).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn send_rejects_oversized_message() {
+        let mut comm: CommAsync<(), &[u8], Vec<u8>> = CommAsync::new(&[], Vec::new());
+        // Exactly the max size: 1 byte of tag, 4 of length, then the path
+        let max = RequestReadDir {
+            path: "a".repeat(MAX_PROTO_MESS_SIZE as usize - 5),
+            index: 0,
+        };
+        assert_eq!(max.encoded_len() as u64, MAX_PROTO_MESS_SIZE);
+        block_on(comm.send(max.clone())).unwrap();
+        let (_, out) = comm.into_inner();
+        let mut rx: CommAsync<(), &[u8], Vec<u8>> = CommAsync::new(&out, Vec::new());
+        assert_eq!(block_on(rx.recv::<RequestReadDir>()).unwrap(), max);
+
+        let mut comm: CommAsync<(), &[u8], Vec<u8>> = CommAsync::new(&[], Vec::new());
+        let over = RequestReadDir {
+            path: "a".repeat(MAX_PROTO_MESS_SIZE as usize - 4),
+            index: 0,
+        };
+        let err = block_on(comm.send(over)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        // nothing was written
+        assert!(comm.into_inner().1.is_empty());
     }
 
     #[test]
