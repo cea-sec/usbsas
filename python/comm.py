@@ -194,9 +194,41 @@ class CommUsbsas(Comm):
                     total=len(filesinfo),
                 )
 
+    # Maximum size of the paths of a selection page, below the protobuf
+    # message size limit of usbsas (usbsas-utils PAGE_MAX_SIZE)
+    SELECT_PAGE_MAX_SIZE = 32 * 1024 * 1024 - 1024
+
     def select_files(self, selected):
-        self.send_req(proto_usbsas.RequestSelectFiles(selected=selected))
-        return self.recv_resp()
+        # The selection is sent in pages (at least one path each, a single
+        # empty one if nothing is selected). Each page but the last is
+        # acknowledged, the response to the last one (or an error response)
+        # is returned.
+        selected = list(selected)
+        pages = []
+        page, size = [], 0
+        for path in selected:
+            # tag, length (varint, at most 10 bytes) and the path itself
+            path_size = 1 + 10 + len(path.encode())
+            if page and size + path_size > self.SELECT_PAGE_MAX_SIZE:
+                pages.append(page)
+                page, size = [], 0
+            page.append(path)
+            size += path_size
+        pages.append(page)
+
+        sent = 0
+        for i, page in enumerate(pages):
+            self.send_req(
+                proto_usbsas.RequestSelectFiles(selected=page, total=len(selected))
+            )
+            resp = self.recv_resp()
+            sent += len(page)
+            if i == len(pages) - 1:
+                return resp
+            if not isinstance(resp, proto_usbsas.ResponseSelectFiles):
+                return resp
+            if resp.received != sent:
+                raise Exception("Selection page not acknowledged")
 
     def report(self):
         # The report is sent encoded, in chunks requested by offset

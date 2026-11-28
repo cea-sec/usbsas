@@ -24,7 +24,7 @@ use usbsas_proto::{
     common::{FileInfo, FileType},
     files::{ReadDirCache, RequestReadDir, request::Msg},
 };
-use usbsas_utils::{READ_FILE_MAX_SIZE, READDIR_PAGE_MAX_SIZE, TAR_DATA_DIR};
+use usbsas_utils::{PAGE_MAX_SIZE, READ_FILE_MAX_SIZE, TAR_DATA_DIR};
 
 /// Errors of this process.
 #[derive(Error, Debug)]
@@ -285,7 +285,7 @@ impl MainLoopState {
         let metadata = &self.metadata;
         let page = self
             .readdir_cache
-            .page(&req, READDIR_PAGE_MAX_SIZE as usize, |path| {
+            .page(&req, PAGE_MAX_SIZE as usize, |path| {
                 Ok::<_, Error>(Self::read_dir(metadata, path))
             })?;
         Ok(comm.readdir(page)?)

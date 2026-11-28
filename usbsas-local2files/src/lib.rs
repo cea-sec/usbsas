@@ -17,7 +17,7 @@ use usbsas_proto::{
     common::{FileInfo, FileType},
     files::{ReadDirCache, RequestReadDir, request::Msg},
 };
-use usbsas_utils::READDIR_PAGE_MAX_SIZE;
+use usbsas_utils::PAGE_MAX_SIZE;
 
 /// Errors of this process.
 #[derive(Error, Debug)]
@@ -148,7 +148,7 @@ impl RunningState {
         let basename = &self.basename;
         let page = self
             .readdir_cache
-            .page(&req, READDIR_PAGE_MAX_SIZE as usize, |path| {
+            .page(&req, PAGE_MAX_SIZE as usize, |path| {
                 Self::read_dir(basename, path)
             })?;
         comm.readdir(page)?;

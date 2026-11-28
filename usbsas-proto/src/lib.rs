@@ -10,6 +10,22 @@
 //! conversions from the configuration...).
 #![allow(clippy::derive_partial_eq_without_eq)]
 
+/// Number of `items` (at least one, if any) whose encoded fields, measured by
+/// `field_len`, fit in `max_len` bytes: the size of a page of a list sent in
+/// several messages. At least one so that the receiver always makes progress.
+fn page_len<T>(items: &[T], max_len: usize, field_len: impl Fn(&T) -> usize) -> usize {
+    let mut len = 0;
+    items
+        .iter()
+        .take_while(|item| {
+            len += field_len(item);
+            len <= max_len
+        })
+        .count()
+        .max(1)
+        .min(items.len())
+}
+
 /// Analyzer: sends the session tar to a remote analyzer (antivirus).
 pub mod analyzer {
     include!(concat!(env!("OUT_DIR"), "/analyzer.rs"));
@@ -229,16 +245,9 @@ pub mod files {
         pub fn page(entries: &[FileInfo], index: u64, max_len: usize) -> Option<ResponseReadDir> {
             let start = usize::try_from(index).ok()?;
             let rest = entries.get(start..)?;
-            let mut len = 0;
-            let count = rest
-                .iter()
-                .take_while(|entry| {
-                    len += prost::encoding::message::encoded_len(1, *entry);
-                    len <= max_len
-                })
-                .count()
-                .max(1)
-                .min(rest.len());
+            let count = crate::page_len(rest, max_len, |entry| {
+                prost::encoding::message::encoded_len(1, entry)
+            });
             Some(ResponseReadDir {
                 filesinfo: rest[..count].to_vec(),
                 total: entries.len() as u64,
@@ -503,6 +512,75 @@ pub mod usbsas {
 
     include!(concat!(env!("OUT_DIR"), "/usbsas.rs"));
 
+    /// Client side of the file selection: the selected paths are split in
+    /// pages sent one after the other.
+    impl RequestSelectFiles {
+        /// Split `selected` in requests of at most `max_len` bytes of paths
+        /// (but at least one path each), all with `total` set. A single empty
+        /// request if nothing is selected.
+        pub fn pages(mut selected: Vec<String>, max_len: usize) -> Vec<RequestSelectFiles> {
+            let total = selected.len() as u64;
+            let mut pages = Vec::new();
+            loop {
+                let count = crate::page_len(&selected, max_len, |path| {
+                    prost::encoding::string::encoded_len(4, path)
+                });
+                let rest = selected.split_off(count);
+                pages.push(RequestSelectFiles { selected, total });
+                if rest.is_empty() {
+                    return pages;
+                }
+                selected = rest;
+            }
+        }
+    }
+
+    /// Server side of the file selection: collects the pages.
+    #[derive(Debug, Default)]
+    pub struct SelectedPages {
+        selected: Vec<String>,
+        total: Option<u64>,
+    }
+
+    impl SelectedPages {
+        /// Number of paths received so far.
+        pub fn received(&self) -> u64 {
+            self.selected.len() as u64
+        }
+
+        /// Number of paths of the whole selection, once a page was received.
+        pub fn total(&self) -> Option<u64> {
+            self.total
+        }
+
+        /// Add the next page. Returns whether the whole selection was
+        /// received.
+        pub fn add(&mut self, req: RequestSelectFiles) -> io::Result<bool> {
+            let invalid = |msg| Err(io::Error::new(io::ErrorKind::InvalidData, msg));
+            match self.total {
+                None => self.total = Some(req.total),
+                Some(total) if total != req.total => {
+                    return invalid("selection size changed between pages");
+                }
+                Some(_) => (),
+            }
+            if self.received() + req.selected.len() as u64 > req.total {
+                return invalid("selection page past the announced size");
+            }
+            // An empty page before the end would never complete
+            if req.selected.is_empty() && self.received() < req.total {
+                return invalid("empty selection page");
+            }
+            self.selected.extend(req.selected);
+            Ok(self.received() == req.total)
+        }
+
+        /// Take the selected paths.
+        pub fn into_selected(self) -> Vec<String> {
+            self.selected
+        }
+    }
+
     /// Server side of the report transfer: the report is encoded once, then
     /// sent in chunks requested by offset.
     impl ResponseReport {
@@ -635,6 +713,60 @@ pub mod usbsas {
             let encoded = ResponseReport::encode_report(None);
             assert!(encoded.is_empty());
             assert_eq!(transfer(&encoded, 1000), (None, 1));
+        }
+
+        fn paths(n: usize) -> Vec<String> {
+            (0..n).map(|i| format!("/dir/file_{i}")).collect()
+        }
+
+        /// Send the pages of `selected` like a client, returns what the
+        /// server received and the number of pages.
+        fn select(selected: &[String], max_len: usize) -> (Vec<String>, usize) {
+            let reqs = RequestSelectFiles::pages(selected.to_vec(), max_len);
+            let count = reqs.len();
+            let mut pages = SelectedPages::default();
+            for (i, req) in reqs.into_iter().enumerate() {
+                assert!(req.encoded_len() <= max_len + 16 || req.selected.len() == 1);
+                assert_eq!(pages.add(req).unwrap(), i == count - 1);
+            }
+            (pages.into_selected(), count)
+        }
+
+        #[test]
+        fn selection_in_pages() {
+            let selected = paths(10_000);
+            let (received, count) = select(&selected, 4096);
+            assert_eq!(received, selected);
+            assert!(count > 1);
+            // one page
+            assert_eq!(
+                select(&selected[..10], 1 << 20),
+                (selected[..10].to_vec(), 1)
+            );
+            // a path larger than a page
+            assert_eq!(select(&selected[..3], 1), (selected[..3].to_vec(), 3));
+            // nothing selected
+            assert_eq!(select(&[], 1000), (vec![], 1));
+        }
+
+        #[test]
+        fn invalid_selection_pages() {
+            let selected = paths(10);
+            let page = |range: std::ops::Range<usize>, total| RequestSelectFiles {
+                selected: selected[range].to_vec(),
+                total,
+            };
+            let mut pages = SelectedPages::default();
+            assert!(!pages.add(page(0..5, 10)).unwrap());
+            assert_eq!(pages.total(), Some(10));
+            assert_eq!(pages.received(), 5);
+            // total changed
+            assert!(pages.add(page(5..6, 11)).is_err());
+            // empty page before the end
+            assert!(pages.add(page(0..0, 10)).is_err());
+            // too many paths
+            assert!(pages.add(page(0..10, 10)).is_err());
+            assert!(pages.add(page(5..10, 10)).unwrap());
         }
 
         #[test]

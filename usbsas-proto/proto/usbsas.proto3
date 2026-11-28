@@ -57,9 +57,16 @@ message RequestReadDir {
 };
 
 // Select the files and directories to transfer (directories are copied
-// recursively) and start copying them. Status responses follow.
+// recursively) and start copying them. The selection is sent in pages (each
+// fitting in a protobuf message), one request per page. Each page but the last
+// is acknowledged with a ResponseSelectFiles (`received` set). The last one
+// starts the copy: its ResponseSelectFiles has `selected_size` set and status
+// responses follow.
 message RequestSelectFiles {
+  // Selected paths of the page
   repeated string selected = 4;
+  // Number of selected paths of all the pages
+  uint64 total = 5;
 };
 
 // Get the report of the operation, once it's done.
@@ -140,8 +147,10 @@ message ResponseGetAttr {
 };
 
 message ResponseSelectFiles {
-  // Total size of the selected files, in bytes
+  // Total size of the selected files, in bytes (response to the last page)
   uint64 selected_size = 1;
+  // Number of selected paths received so far (response to the other pages)
+  uint64 received = 2;
 };
 
 message ResponseReport {

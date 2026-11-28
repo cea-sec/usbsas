@@ -413,12 +413,30 @@ impl GUI {
                 });
             }
             Message::ListFiles => {
-                let req = proto::usbsas::RequestSelectFiles {
-                    selected: self.selected.clone().into_iter().collect(),
-                };
+                // The selection is sent in pages, each one but the last is
+                // acknowledged, the last starts the copy
+                let pages = proto::usbsas::RequestSelectFiles::pages(
+                    self.selected.iter().cloned().collect(),
+                    usbsas_utils::PAGE_MAX_SIZE as usize,
+                );
                 return self.request(false, |comm| async move {
-                    let res = comm.lock().await.selectfiles(req).await;
-                    Response::StartStatus(res.map(|_| ()).map_err(err_str))
+                    let res = async {
+                        let mut comm = comm.lock().await;
+                        let count = pages.len();
+                        let mut sent = 0;
+                        for (i, page) in pages.into_iter().enumerate() {
+                            sent += page.selected.len() as u64;
+                            let resp = comm.selectfiles(page).await?;
+                            if i + 1 < count && resp.received != sent {
+                                return Err(std::io::Error::other(
+                                    "selection page not acknowledged",
+                                ));
+                            }
+                        }
+                        Ok(())
+                    }
+                    .await;
+                    Response::StartStatus(res.map_err(err_str))
                 });
             }
             Message::Wipe(quick) => {

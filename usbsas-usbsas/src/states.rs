@@ -37,7 +37,7 @@ use usbsas_proto::{
     self as proto,
     common::{FileType, FsType, Network, OutFileType, Status, UsbDevice, device::Device},
     files::ReadDirPages,
-    usbsas::request::Msg,
+    usbsas::{SelectedPages, request::Msg},
 };
 use usbsas_utils::{MAX_PROTO_MESS_SIZE, READ_FILE_MAX_SIZE};
 
@@ -564,6 +564,8 @@ impl RunState for BrowseSrcState {
             Device::LocalDir(_) => &mut children.local2files,
             _ => unimplemented!(),
         };
+        // The selection is received in pages
+        let mut selection = SelectedPages::default();
         let selected = loop {
             match comm.recv_req()? {
                 Msg::ReadDir(req) => {
@@ -618,12 +620,33 @@ impl RunState for BrowseSrcState {
                     continue;
                 }
                 Msg::SelectFiles(req) => {
-                    info!(
-                        "user selected {} item(s): {:?}",
-                        req.selected.len(),
-                        req.selected
-                    );
-                    break req.selected;
+                    // Rejected before receiving it all, it would be anyway
+                    if req.total > self.config.max_entries as u64 {
+                        warn!("user selected {} item(s)", req.total);
+                        let mut transfer = self.transfer;
+                        return abort_too_many_entries(
+                            comm,
+                            &mut transfer,
+                            self.config.max_entries,
+                        );
+                    }
+                    match selection.add(req) {
+                        Ok(true) => {
+                            let selected = std::mem::take(&mut selection).into_selected();
+                            info!("user selected {} item(s): {:?}", selected.len(), selected);
+                            break selected;
+                        }
+                        Ok(false) => comm.selectfiles(proto::usbsas::ResponseSelectFiles {
+                            selected_size: 0,
+                            received: selection.received(),
+                        })?,
+                        Err(err) => {
+                            error!("bad selection page: {err}");
+                            selection = SelectedPages::default();
+                            comm.error(err)?;
+                        }
+                    }
+                    continue;
                 }
                 Msg::End(_) => {
                     info!("session ended by client before file selection");
@@ -642,6 +665,23 @@ impl RunState for BrowseSrcState {
             selected: VecDeque::from(selected),
         }))
     }
+}
+
+/// Abort the transfer because the selection has more than `max_entries`
+/// entries: the error is sent to the client and the report says why.
+fn abort_too_many_entries(
+    comm: &mut impl ProtoRespUsbsas,
+    transfer: &mut Transfer,
+    max_entries: usize,
+) -> Result<State> {
+    let msg = format!("Too many files selected (more than {max_entries}), aborting transfer");
+    error!("transfer aborted: {msg}");
+    comm.error(&msg)?;
+    transfer.files = TransferFiles::new();
+    let report = transfer.to_report(&msg);
+    Ok(State::End(EndState {
+        report: Some(report),
+    }))
 }
 
 /// Downloads the archive of the user from the source network into the session
@@ -724,17 +764,7 @@ impl RunState for FileSelectionState {
             None
         };
         let Some(selected_size) = self.selected_to_filtered_files(children, max_file_size)? else {
-            let msg = format!(
-                "Too many files selected (more than {}), aborting transfer",
-                self.config.max_entries
-            );
-            error!("transfer aborted: {msg}");
-            comm.error(&msg)?;
-            self.transfer.files = TransferFiles::new();
-            let report = self.transfer.to_report(&msg);
-            return Ok(State::End(EndState {
-                report: Some(report),
-            }));
+            return abort_too_many_entries(comm, &mut self.transfer, self.config.max_entries);
         };
         let (files_count, dirs_count) =
             self.transfer
@@ -770,7 +800,10 @@ impl RunState for FileSelectionState {
         self.transfer.selected_size = Some(selected_size);
 
         if !matches!(self.transfer.src, Device::Network(_)) {
-            comm.selectfiles(proto::usbsas::ResponseSelectFiles { selected_size })?;
+            comm.selectfiles(proto::usbsas::ResponseSelectFiles {
+                selected_size,
+                received: 0,
+            })?;
             self.tar_src_files(comm, children, selected_size)?;
         }
 

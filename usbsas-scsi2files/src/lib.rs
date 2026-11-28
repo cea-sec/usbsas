@@ -25,7 +25,7 @@ use usbsas_proto::{
     common::PartitionInfo,
     files::{ReadDirCache, RequestReadDir, request::Msg},
 };
-use usbsas_utils::{READ_FILE_MAX_SIZE, READDIR_PAGE_MAX_SIZE};
+use usbsas_utils::{PAGE_MAX_SIZE, READ_FILE_MAX_SIZE};
 
 /// Errors of this process.
 #[derive(Error, Debug)]
@@ -312,9 +312,7 @@ impl PartitionOpenedState {
         let fs = &mut self.fs;
         let page = self
             .readdir_cache
-            .page(&req, READDIR_PAGE_MAX_SIZE as usize, |path| {
-                fs.read_dir(path)
-            })?;
+            .page(&req, PAGE_MAX_SIZE as usize, |path| fs.read_dir(path))?;
         comm.readdir(page)?;
         Ok(())
     }
