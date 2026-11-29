@@ -17,7 +17,7 @@ use usbsas_proto::{
     common::{FileInfo, FileType},
     files::{ReadDirCache, RequestReadDir, request::Msg},
 };
-use usbsas_utils::PAGE_MAX_SIZE;
+use usbsas_utils::{PAGE_MAX_SIZE, READ_FILE_MAX_SIZE};
 
 /// Errors of this process.
 #[derive(Error, Debug)]
@@ -190,6 +190,11 @@ impl RunningState {
         offset: u64,
         size: u64,
     ) -> Result<()> {
+        // Checked before allocating the buffer, the response must also fit
+        // in a protobuf message
+        if size > READ_FILE_MAX_SIZE {
+            return Err(Error::Error("max read size exceeded".to_string()));
+        }
         let mut file = if let Some((opened_path, file)) = self.opened_file.take()
             && path == opened_path
         {
@@ -258,5 +263,56 @@ impl Local2Files {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Seek, SeekFrom};
+    use usbsas_comm::{Comm, SendRecv};
+
+    /// Running state on a temp dir holding `file` (1 KiB), and a comm whose
+    /// output is a temp file.
+    fn running() -> (tempfile::TempDir, RunningState, ComRpFiles) {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("file"), vec![0x42; 1024]).unwrap();
+        let state = RunningState {
+            basename: dir.path().to_string_lossy().into(),
+            opened_file: None,
+            readdir_cache: ReadDirCache::default(),
+        };
+        let comm = Comm::new(tempfile::tempfile().unwrap(), tempfile::tempfile().unwrap());
+        (dir, state, comm)
+    }
+
+    /// Responses written by the state.
+    fn responses(comm: &ComRpFiles) -> Vec<proto::files::Response> {
+        let mut output = comm.output().try_clone().unwrap();
+        output.seek(SeekFrom::Start(0)).unwrap();
+        let mut rx: Comm<(), File, File> = Comm::new(output, tempfile::tempfile().unwrap());
+        std::iter::from_fn(|| rx.recv().ok()).collect()
+    }
+
+    #[test]
+    fn readfile_max_size() {
+        let (_dir, mut state, mut comm) = running();
+        let err = state
+            .readfile(&mut comm, "file".into(), 0, READ_FILE_MAX_SIZE + 1)
+            .unwrap_err();
+        assert_eq!(err.to_string(), "max read size exceeded");
+        assert!(responses(&comm).is_empty());
+        // A read within the limit still works
+        state.readfile(&mut comm, "file".into(), 0, 1024).unwrap();
+        let resps = responses(&comm);
+        let [
+            proto::files::Response {
+                msg: Some(proto::files::response::Msg::ReadFile(rep)),
+            },
+        ] = resps.as_slice()
+        else {
+            panic!("unexpected responses: {resps:?}");
+        };
+        assert_eq!(rep.data, vec![0x42; 1024]);
     }
 }
