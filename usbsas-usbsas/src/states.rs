@@ -36,9 +36,14 @@ use usbsas_process::{ChildMngt, UsbsasChild};
 use usbsas_proto::{
     self as proto,
     common::{FileType, FsType, Network, OutFileType, Status, UsbDevice, device::Device},
-    usbsas::request::Msg,
+    files::ReadDirPages,
+    usbsas::{SelectedPages, request::Msg},
 };
-use usbsas_utils::READ_FILE_MAX_SIZE;
+use usbsas_utils::{MAX_PROTO_MESS_SIZE, READ_FILE_MAX_SIZE};
+
+/// Maximum size of a report chunk sent to the client, leaving room in
+/// `MAX_PROTO_MESS_SIZE` for the `Response` / `ResponseReport` framing.
+const REPORT_CHUNK_MAX_SIZE: usize = MAX_PROTO_MESS_SIZE as usize - 1024;
 
 /// State of the server, see the module documentation for transitions.
 pub enum State {
@@ -559,6 +564,8 @@ impl RunState for BrowseSrcState {
             Device::LocalDir(_) => &mut children.local2files,
             _ => unimplemented!(),
         };
+        // The selection is received in pages
+        let mut selection = SelectedPages::default();
         let selected = loop {
             match comm.recv_req()? {
                 Msg::ReadDir(req) => {
@@ -570,16 +577,19 @@ impl RunState for BrowseSrcState {
                         comm.readdir(proto::usbsas::ResponseReadDir {
                             filesinfo: Vec::new(),
                             max_depth_reached: true,
+                            total: 0,
                         })?;
                         continue;
                     }
-                    match src_reader
-                        .comm
-                        .readdir(proto::files::RequestReadDir { path: req.path })
-                    {
+                    match src_reader.comm.readdir(proto::files::RequestReadDir {
+                        path: req.path,
+                        index: req.index,
+                    }) {
+                        // Pages are forwarded as is, the client requests them
                         Ok(res) => comm.readdir(proto::usbsas::ResponseReadDir {
                             filesinfo: res.filesinfo,
                             max_depth_reached: false,
+                            total: res.total,
                         })?,
                         Err(err) => comm.error(err)?,
                     }
@@ -610,12 +620,33 @@ impl RunState for BrowseSrcState {
                     continue;
                 }
                 Msg::SelectFiles(req) => {
-                    info!(
-                        "user selected {} item(s): {:?}",
-                        req.selected.len(),
-                        req.selected
-                    );
-                    break req.selected;
+                    // Rejected before receiving it all, it would be anyway
+                    if req.total > self.config.max_entries as u64 {
+                        warn!("user selected {} item(s)", req.total);
+                        let mut transfer = self.transfer;
+                        return abort_too_many_entries(
+                            comm,
+                            &mut transfer,
+                            self.config.max_entries,
+                        );
+                    }
+                    match selection.add(req) {
+                        Ok(true) => {
+                            let selected = std::mem::take(&mut selection).into_selected();
+                            info!("user selected {} item(s): {:?}", selected.len(), selected);
+                            break selected;
+                        }
+                        Ok(false) => comm.selectfiles(proto::usbsas::ResponseSelectFiles {
+                            selected_size: 0,
+                            received: selection.received(),
+                        })?,
+                        Err(err) => {
+                            error!("bad selection page: {err}");
+                            selection = SelectedPages::default();
+                            comm.error(err)?;
+                        }
+                    }
+                    continue;
                 }
                 Msg::End(_) => {
                     info!("session ended by client before file selection");
@@ -634,6 +665,23 @@ impl RunState for BrowseSrcState {
             selected: VecDeque::from(selected),
         }))
     }
+}
+
+/// Abort the transfer because the selection has more than `max_entries`
+/// entries: the error is sent to the client and the report says why.
+fn abort_too_many_entries(
+    comm: &mut impl ProtoRespUsbsas,
+    transfer: &mut Transfer,
+    max_entries: usize,
+) -> Result<State> {
+    let msg = format!("Too many files selected (more than {max_entries}), aborting transfer");
+    error!("transfer aborted: {msg}");
+    comm.error(&msg)?;
+    transfer.files = TransferFiles::new();
+    let report = transfer.to_report(&msg);
+    Ok(State::End(EndState {
+        report: Some(report),
+    }))
 }
 
 /// Downloads the archive of the user from the source network into the session
@@ -716,17 +764,7 @@ impl RunState for FileSelectionState {
             None
         };
         let Some(selected_size) = self.selected_to_filtered_files(children, max_file_size)? else {
-            let msg = format!(
-                "Too many files selected (more than {}), aborting transfer",
-                self.config.max_entries
-            );
-            error!("transfer aborted: {msg}");
-            comm.error(&msg)?;
-            self.transfer.files = TransferFiles::new();
-            let report = self.transfer.to_report(&msg);
-            return Ok(State::End(EndState {
-                report: Some(report),
-            }));
+            return abort_too_many_entries(comm, &mut self.transfer, self.config.max_entries);
         };
         let (files_count, dirs_count) =
             self.transfer
@@ -762,7 +800,10 @@ impl RunState for FileSelectionState {
         self.transfer.selected_size = Some(selected_size);
 
         if !matches!(self.transfer.src, Device::Network(_)) {
-            comm.selectfiles(proto::usbsas::ResponseSelectFiles { selected_size })?;
+            comm.selectfiles(proto::usbsas::ResponseSelectFiles {
+                selected_size,
+                received: 0,
+            })?;
             self.tar_src_files(comm, children, selected_size)?;
         }
 
@@ -875,37 +916,51 @@ impl FileSelectionState {
                 }
                 Ok(FileType::Directory) => {
                     self.transfer.files.add(&entry, FileInfo::from(&rep));
-                    match src_reader.comm.readdir(proto::files::RequestReadDir {
-                        path: entry.clone(),
-                    }) {
-                        Ok(rep) if depth >= self.config.max_depth => {
+                    // The listing is received in pages, each one is queued
+                    // before requesting the next.
+                    let mut pages = ReadDirPages::default();
+                    loop {
+                        let start = pages.entries().len();
+                        let done = src_reader
+                            .comm
+                            .readdir(proto::files::RequestReadDir {
+                                path: entry.clone(),
+                                index: pages.index(),
+                            })
+                            .and_then(|rep| pages.add(rep));
+                        let done = match done {
+                            Ok(done) => done,
+                            Err(err) => {
+                                error!("read dir '{entry}' err '{err}'");
+                                self.transfer.files.errors.push(entry.clone());
+                                break;
+                            }
+                        };
+                        if depth >= self.config.max_depth {
                             // The directory is kept but not its content
-                            if !rep.filesinfo.is_empty() {
+                            if pages.total() != Some(0) {
                                 warn!(
                                     "content of '{entry}' skipped, maximum depth ({}) reached",
                                     self.config.max_depth
                                 );
                                 self.transfer.files.depth_exceeded.push(entry.clone());
                             }
+                            break;
                         }
-                        Ok(rep) => {
-                            for file in &rep.filesinfo {
-                                if processed + self.selected.len() >= self.config.max_entries {
-                                    warn!(
-                                        "maximum number of entries ({}) reached while expanding '{entry}'",
-                                        self.config.max_entries
-                                    );
-                                    self.selected.clear();
-                                    return Ok(None);
-                                }
-                                self.selected
-                                    .push_back(format!("/{}", file.path.trim_start_matches('/')));
+                        for file in &pages.entries()[start..] {
+                            if processed + self.selected.len() >= self.config.max_entries {
+                                warn!(
+                                    "maximum number of entries ({}) reached while expanding '{entry}'",
+                                    self.config.max_entries
+                                );
+                                self.selected.clear();
+                                return Ok(None);
                             }
+                            self.selected
+                                .push_back(format!("/{}", file.path.trim_start_matches('/')));
                         }
-                        Err(err) => {
-                            error!("get attr '{}' err '{}'", entry, err);
-                            self.transfer.files.errors.push(entry.clone());
-                            continue;
+                        if done {
+                            break;
                         }
                     }
                 }
@@ -1602,16 +1657,27 @@ pub struct EndState {
 impl RunState for EndState {
     fn run(mut self, comm: &mut impl ProtoRespUsbsas, children: &mut Children) -> Result<State> {
         let mut devices = HashMap::new();
+        // Encoded once, sent in chunks requested by offset
+        let report = proto::usbsas::ResponseReport::encode_report(self.report.as_ref());
         loop {
             match comm.recv_req()? {
                 Msg::Devices(req) => self
                     .devices(comm, children, req.include_alt, &mut devices)
                     .context("listing devices")?,
-                Msg::Report(_) => {
-                    debug!("handle req report");
-                    comm.report(proto::usbsas::ResponseReport {
-                        report: self.report.clone(),
-                    })?;
+                Msg::Report(req) => {
+                    debug!("handle req report (offset {})", req.offset);
+                    match proto::usbsas::ResponseReport::chunk(
+                        &report,
+                        req.offset,
+                        REPORT_CHUNK_MAX_SIZE,
+                    ) {
+                        Some(chunk) => comm.report(chunk)?,
+                        None => comm.error(format!(
+                            "report offset {} past its size {}",
+                            req.offset,
+                            report.len()
+                        ))?,
+                    }
                 }
                 Msg::End(_) => {
                     info!("session ended by client");

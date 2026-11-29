@@ -130,6 +130,20 @@ impl IntegrationTester {
         }
     }
 
+    /// Get the report, requesting its chunks one after the other.
+    fn report(&mut self) -> std::io::Result<Option<proto::common::TransferReport>> {
+        let mut chunks = proto::usbsas::ReportChunks::default();
+        loop {
+            let chunk = self.comm().report(proto::usbsas::RequestReport {
+                offset: chunks.offset(),
+            })?;
+            if chunks.add(chunk)? {
+                break;
+            }
+        }
+        chunks.into_report()
+    }
+
     fn comm(&mut self) -> &mut ComRqUsbsas {
         &mut self.usbsas.comm
     }
@@ -209,12 +223,23 @@ impl IntegrationTester {
 
         let files = self
             .comm()
-            .readdir(proto::usbsas::RequestReadDir { path: "/".into() })?
+            .readdir(proto::usbsas::RequestReadDir {
+                path: "/".into(),
+                index: 0,
+            })?
             .filesinfo;
         assert_eq!(files.len(), 7);
 
+        // Selection sent in 2 pages (the duplicate "/" is ignored), the
+        // first one is only acknowledged
+        let rep = self.comm().selectfiles(proto::usbsas::RequestSelectFiles {
+            selected: vec!["/".into()],
+            total: 2,
+        })?;
+        assert_eq!(rep.received, 1);
         let _ = self.comm().selectfiles(proto::usbsas::RequestSelectFiles {
             selected: vec!["/".into()],
+            total: 2,
         })?;
 
         loop {
@@ -224,11 +249,7 @@ impl IntegrationTester {
             }
         }
 
-        let report = self
-            .comm()
-            .report(proto::usbsas::RequestReport {})?
-            .report
-            .unwrap();
+        let report = self.report()?.unwrap();
 
         assert_eq!(
             report.file_names,
@@ -296,18 +317,22 @@ impl IntegrationTester {
 
         let rep = self.comm().readdir(proto::usbsas::RequestReadDir {
             path: "/quiche".into(),
+            index: 0,
         })?;
         assert!(!rep.max_depth_reached);
+        assert_eq!(rep.total, rep.filesinfo.len() as u64);
         assert!(rep.filesinfo.iter().any(|f| f.path == "/quiche/plop"));
 
         let rep = self.comm().readdir(proto::usbsas::RequestReadDir {
             path: "/quiche/plop".into(),
+            index: 0,
         })?;
         assert!(rep.max_depth_reached);
         assert!(rep.filesinfo.is_empty());
 
         let _ = self.comm().selectfiles(proto::usbsas::RequestSelectFiles {
             selected: vec!["/".into()],
+            total: 1,
         })?;
         loop {
             let resp = self.usbsas.comm.recv_status()?;
@@ -316,11 +341,7 @@ impl IntegrationTester {
             }
         }
 
-        let report = self
-            .comm()
-            .report(proto::usbsas::RequestReport {})?
-            .report
-            .unwrap();
+        let report = self.report()?.unwrap();
         assert_eq!(report.depth_exceeded, ["/quiche/plop"]);
         assert!(
             report
@@ -337,8 +358,10 @@ impl IntegrationTester {
 
     // USB to USB transfer with max_entries = 5: the root directory of the FAT
     // partition alone has 7 entries, so the expansion of the selection reaches
-    // the limit and the transfer is aborted before anything is written
-    fn usb_to_usb_max_entries(&mut self) -> Result<(), Box<dyn Error>> {
+    // the limit and the transfer is aborted before anything is written.
+    // With `too_many_selected`, the client announces more selected paths than
+    // max_entries and the selection is rejected at its first page instead.
+    fn usb_to_usb_max_entries(&mut self, too_many_selected: bool) -> Result<(), Box<dyn Error>> {
         let devices = self
             .comm()
             .devices(proto::usbsas::RequestDevices { include_alt: false })?
@@ -380,7 +403,10 @@ impl IntegrationTester {
         // Browsing isn't limited
         let files = self
             .comm()
-            .readdir(proto::usbsas::RequestReadDir { path: "/".into() })?
+            .readdir(proto::usbsas::RequestReadDir {
+                path: "/".into(),
+                index: 0,
+            })?
             .filesinfo;
         assert_eq!(files.len(), 7);
 
@@ -388,6 +414,9 @@ impl IntegrationTester {
             .comm()
             .selectfiles(proto::usbsas::RequestSelectFiles {
                 selected: vec!["/".into()],
+                // More paths announced than max_entries: rejected at the
+                // first page. Otherwise rejected while expanding "/".
+                total: if too_many_selected { 6 } else { 1 },
             })
             .expect_err("selection should exceed max_entries");
         assert!(
@@ -396,11 +425,7 @@ impl IntegrationTester {
             "unexpected error: {err}"
         );
 
-        let report = self
-            .comm()
-            .report(proto::usbsas::RequestReport {})?
-            .report
-            .unwrap();
+        let report = self.report()?.unwrap();
         assert!(
             report
                 .status
@@ -468,6 +493,7 @@ impl IntegrationTester {
 
         let _ = self.comm().selectfiles(proto::usbsas::RequestSelectFiles {
             selected: vec!["/".into()],
+            total: 1,
         })?;
 
         loop {
@@ -587,6 +613,7 @@ impl IntegrationTester {
 
         let _ = self.comm().selectfiles(proto::usbsas::RequestSelectFiles {
             selected: vec!["/".into()],
+            total: 1,
         })?;
 
         loop {
@@ -698,6 +725,10 @@ fn integration_tests() {
         + "/tests/resources/config_test_max_entries.toml";
     tester.reset_with_conf(&max_entries_conf);
     tester
-        .usb_to_usb_max_entries()
+        .usb_to_usb_max_entries(false)
         .expect("usb_to_usb_max_entries test");
+    tester.reset_with_conf(&max_entries_conf);
+    tester
+        .usb_to_usb_max_entries(true)
+        .expect("usb_to_usb_max_entries (selection) test");
 }

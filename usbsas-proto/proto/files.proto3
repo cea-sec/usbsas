@@ -37,8 +37,13 @@ message RequestGetAttr {
   string path = 1;
 };
 
+// List a directory. The listing is sent in pages (each fitting in a protobuf
+// message): request index 0 first, then the index of the next entry to get
+// until all `total` entries are received.
 message RequestReadDir {
   string path = 1;
+  // Index of the first entry of the page
+  uint64 index = 2;
 };
 
 // Read a part of a file.
@@ -98,7 +103,10 @@ message ResponseGetAttr {
 };
 
 message ResponseReadDir {
+  // Entries of the page, starting at the requested index
   repeated common.FileInfo filesinfo = 1;
+  // Number of entries of the whole directory
+  uint64 total = 2;
 };
 
 message ResponseReadFile {

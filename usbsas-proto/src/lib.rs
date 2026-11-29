@@ -10,6 +10,22 @@
 //! conversions from the configuration...).
 #![allow(clippy::derive_partial_eq_without_eq)]
 
+/// Number of `items` (at least one, if any) whose encoded fields, measured by
+/// `field_len`, fit in `max_len` bytes: the size of a page of a list sent in
+/// several messages. At least one so that the receiver always makes progress.
+fn page_len<T>(items: &[T], max_len: usize, field_len: impl Fn(&T) -> usize) -> usize {
+    let mut len = 0;
+    items
+        .iter()
+        .take_while(|item| {
+            len += field_len(item);
+            len <= max_len
+        })
+        .count()
+        .max(1)
+        .min(items.len())
+}
+
 /// Analyzer: sends the session tar to a remote analyzer (antivirus).
 pub mod analyzer {
     include!(concat!(env!("OUT_DIR"), "/analyzer.rs"));
@@ -217,7 +233,255 @@ pub mod downloader {
 
 /// Files readers: scsi2files, local2files and tar2files.
 pub mod files {
+    use crate::common::FileInfo;
+    use std::io;
+
     include!(concat!(env!("OUT_DIR"), "/files.rs"));
+
+    impl ResponseReadDir {
+        /// Page of `entries` starting at `index`: as many entries as fit in
+        /// `max_len` bytes once encoded, but at least one so the requester
+        /// always makes progress. `None` if `index` is past the end.
+        pub fn page(entries: &[FileInfo], index: u64, max_len: usize) -> Option<ResponseReadDir> {
+            let start = usize::try_from(index).ok()?;
+            let rest = entries.get(start..)?;
+            let count = crate::page_len(rest, max_len, |entry| {
+                prost::encoding::message::encoded_len(1, entry)
+            });
+            Some(ResponseReadDir {
+                filesinfo: rest[..count].to_vec(),
+                total: entries.len() as u64,
+            })
+        }
+    }
+
+    /// Responder side of the directory listing: the listing of the directory
+    /// being read is kept so that all its pages come from the same listing
+    /// (and the directory is read once).
+    #[derive(Debug, Default)]
+    pub struct ReadDirCache {
+        path: String,
+        entries: Option<Vec<FileInfo>>,
+    }
+
+    impl ReadDirCache {
+        /// Page answering `req`, of at most `max_len` bytes. The directory is
+        /// read with `read_dir` for the first page (index 0) or if another
+        /// directory was cached. The listing is dropped after its last page.
+        pub fn page<E: From<io::Error>>(
+            &mut self,
+            req: &RequestReadDir,
+            max_len: usize,
+            read_dir: impl FnOnce(&str) -> Result<Vec<FileInfo>, E>,
+        ) -> Result<ResponseReadDir, E> {
+            if req.index == 0 || self.path != req.path || self.entries.is_none() {
+                self.entries = None;
+                self.entries = Some(read_dir(&req.path)?);
+                self.path.clone_from(&req.path);
+            }
+            let entries = self.entries.as_deref().unwrap_or_default();
+            let page = ResponseReadDir::page(entries, req.index, max_len).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "readdir index out of range")
+            })?;
+            if req.index + page.filesinfo.len() as u64 >= page.total {
+                self.entries = None;
+            }
+            Ok(page)
+        }
+    }
+
+    /// Requester side of the directory listing: collects the pages.
+    ///
+    /// ```rust,ignore
+    /// let mut pages = ReadDirPages::default();
+    /// while !pages.add(comm.readdir(RequestReadDir { path, index: pages.index() })?)? {}
+    /// let entries = pages.into_entries();
+    /// ```
+    #[derive(Debug, Default)]
+    pub struct ReadDirPages {
+        entries: Vec<FileInfo>,
+        total: Option<u64>,
+    }
+
+    impl ReadDirPages {
+        /// Index of the next page to request.
+        pub fn index(&self) -> u64 {
+            self.entries.len() as u64
+        }
+
+        /// Number of entries of the directory, once a page was received.
+        pub fn total(&self) -> Option<u64> {
+            self.total
+        }
+
+        /// Add the next page (its entries and the announced total). Returns
+        /// whether the whole listing was received.
+        pub fn add_page(&mut self, filesinfo: Vec<FileInfo>, total: u64) -> io::Result<bool> {
+            let invalid = |msg| Err(io::Error::new(io::ErrorKind::InvalidData, msg));
+            match self.total {
+                None => self.total = Some(total),
+                Some(prev) if prev != total => {
+                    return invalid("directory size changed between pages");
+                }
+                Some(_) => (),
+            }
+            if self.index() + filesinfo.len() as u64 > total {
+                return invalid("directory page past the announced size");
+            }
+            // An empty page before the end would loop forever
+            if filesinfo.is_empty() && self.index() < total {
+                return invalid("empty directory page");
+            }
+            self.entries.extend(filesinfo);
+            Ok(self.index() == total)
+        }
+
+        /// Add the next page of a files response, see [`Self::add_page`].
+        pub fn add(&mut self, resp: ResponseReadDir) -> io::Result<bool> {
+            self.add_page(resp.filesinfo, resp.total)
+        }
+
+        /// Entries of the pages received so far.
+        pub fn entries(&self) -> &[FileInfo] {
+            &self.entries
+        }
+
+        /// Take the entries of the pages received so far (all of them once
+        /// [`Self::add`] returned `true`).
+        pub fn into_entries(self) -> Vec<FileInfo> {
+            self.entries
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::common::FileType;
+        use prost::Message;
+        use std::cell::Cell;
+
+        fn entries(n: usize) -> Vec<FileInfo> {
+            (0..n)
+                .map(|i| FileInfo {
+                    path: format!("/dir/file_{i}"),
+                    ftype: FileType::Regular.into(),
+                    size: i as u64,
+                    timestamp: -1,
+                })
+                .collect()
+        }
+
+        /// List a directory like a requester would, returns the entries and
+        /// the number of pages.
+        fn list(
+            cache: &mut ReadDirCache,
+            all: &[FileInfo],
+            max_len: usize,
+        ) -> (Vec<FileInfo>, usize) {
+            let mut pages = ReadDirPages::default();
+            let mut count = 0;
+            loop {
+                let req = RequestReadDir {
+                    path: "/dir".into(),
+                    index: pages.index(),
+                };
+                let resp = cache
+                    .page(&req, max_len, |_| Ok::<_, io::Error>(all.to_vec()))
+                    .unwrap();
+                count += 1;
+                if pages.add(resp).unwrap() {
+                    break;
+                }
+            }
+            (pages.into_entries(), count)
+        }
+
+        #[test]
+        fn pages() {
+            let all = entries(10_000);
+            let max_len = 4096;
+            let mut cache = ReadDirCache::default();
+            let (received, count) = list(&mut cache, &all, max_len);
+            assert_eq!(received, all);
+            assert!(count > 1);
+            // Each page fits in max_len
+            for index in [0, 100, 9_999] {
+                let page = ResponseReadDir::page(&all, index, max_len).unwrap();
+                assert!(page.encoded_len() <= max_len + 16);
+                assert!(!page.filesinfo.is_empty());
+            }
+            // The listing is dropped after the last page
+            assert!(cache.entries.is_none());
+        }
+
+        #[test]
+        fn one_page() {
+            let all = entries(10);
+            let mut cache = ReadDirCache::default();
+            assert_eq!(list(&mut cache, &all, 1 << 20), (all.clone(), 1));
+            // Exactly the page size
+            let len: usize = all
+                .iter()
+                .map(|e| prost::encoding::message::encoded_len(1, e))
+                .sum();
+            assert_eq!(list(&mut cache, &all, len).1, 1);
+            assert_eq!(list(&mut cache, &all, len - 1).1, 2);
+        }
+
+        #[test]
+        fn empty_dir() {
+            let mut cache = ReadDirCache::default();
+            assert_eq!(list(&mut cache, &[], 1000), (vec![], 1));
+        }
+
+        #[test]
+        fn entry_larger_than_page() {
+            let all = entries(3);
+            let mut cache = ReadDirCache::default();
+            assert_eq!(list(&mut cache, &all, 1), (all.clone(), 3));
+        }
+
+        #[test]
+        fn read_once() {
+            let all = entries(1000);
+            let mut cache = ReadDirCache::default();
+            let reads = Cell::new(0);
+            let read_dir = |_: &str| {
+                reads.set(reads.get() + 1);
+                Ok::<_, io::Error>(all.clone())
+            };
+            let mut req = RequestReadDir {
+                path: "/dir".into(),
+                index: 0,
+            };
+            let first = cache.page(&req, 1000, read_dir).unwrap();
+            req.index = first.filesinfo.len() as u64;
+            cache.page(&req, 1000, read_dir).unwrap();
+            assert_eq!(reads.get(), 1);
+            // Another directory is read
+            req.path = "/other".into();
+            cache.page(&req, 1000, read_dir).unwrap();
+            assert_eq!(reads.get(), 2);
+            // Out of range
+            req.index = 1001;
+            assert!(cache.page(&req, 1000, read_dir).is_err());
+        }
+
+        #[test]
+        fn invalid_pages() {
+            let all = entries(10);
+            let mut pages = ReadDirPages::default();
+            assert!(!pages.add_page(all[..5].to_vec(), 10).unwrap());
+            assert_eq!(pages.total(), Some(10));
+            // total changed
+            assert!(pages.add_page(all[5..6].to_vec(), 11).is_err());
+            // empty page before the end
+            assert!(pages.add_page(vec![], 10).is_err());
+            // too many entries
+            assert!(pages.add_page(all.clone(), 10).is_err());
+            assert!(pages.add_page(all[5..].to_vec(), 10).unwrap());
+        }
+    }
 }
 
 /// fs2dev: writes the file system image to the destination device, wipes devices.
@@ -242,7 +506,306 @@ pub mod usbdev {
 
 /// usbsas server, used by applications (GUI, Python module...).
 pub mod usbsas {
+    use crate::common::TransferReport;
+    use prost::Message;
+    use std::io;
+
     include!(concat!(env!("OUT_DIR"), "/usbsas.rs"));
+
+    /// Client side of the file selection: the selected paths are split in
+    /// pages sent one after the other.
+    impl RequestSelectFiles {
+        /// Split `selected` in requests of at most `max_len` bytes of paths
+        /// (but at least one path each), all with `total` set. A single empty
+        /// request if nothing is selected.
+        pub fn pages(mut selected: Vec<String>, max_len: usize) -> Vec<RequestSelectFiles> {
+            let total = selected.len() as u64;
+            let mut pages = Vec::new();
+            loop {
+                let count = crate::page_len(&selected, max_len, |path| {
+                    prost::encoding::string::encoded_len(4, path)
+                });
+                let rest = selected.split_off(count);
+                pages.push(RequestSelectFiles { selected, total });
+                if rest.is_empty() {
+                    return pages;
+                }
+                selected = rest;
+            }
+        }
+    }
+
+    /// Server side of the file selection: collects the pages.
+    #[derive(Debug, Default)]
+    pub struct SelectedPages {
+        selected: Vec<String>,
+        total: Option<u64>,
+    }
+
+    impl SelectedPages {
+        /// Number of paths received so far.
+        pub fn received(&self) -> u64 {
+            self.selected.len() as u64
+        }
+
+        /// Number of paths of the whole selection, once a page was received.
+        pub fn total(&self) -> Option<u64> {
+            self.total
+        }
+
+        /// Add the next page. Returns whether the whole selection was
+        /// received.
+        pub fn add(&mut self, req: RequestSelectFiles) -> io::Result<bool> {
+            let invalid = |msg| Err(io::Error::new(io::ErrorKind::InvalidData, msg));
+            match self.total {
+                None => self.total = Some(req.total),
+                Some(total) if total != req.total => {
+                    return invalid("selection size changed between pages");
+                }
+                Some(_) => (),
+            }
+            if self.received() + req.selected.len() as u64 > req.total {
+                return invalid("selection page past the announced size");
+            }
+            // An empty page before the end would never complete
+            if req.selected.is_empty() && self.received() < req.total {
+                return invalid("empty selection page");
+            }
+            self.selected.extend(req.selected);
+            Ok(self.received() == req.total)
+        }
+
+        /// Take the selected paths.
+        pub fn into_selected(self) -> Vec<String> {
+            self.selected
+        }
+    }
+
+    /// Server side of the report transfer: the report is encoded once, then
+    /// sent in chunks requested by offset.
+    impl ResponseReport {
+        /// Encode the report to send (empty if there is none).
+        pub fn encode_report(report: Option<&TransferReport>) -> Vec<u8> {
+            report.map(Message::encode_to_vec).unwrap_or_default()
+        }
+
+        /// Response to a report request: the chunk of `encoded` starting at
+        /// `offset`, of at most `max_len` bytes. `None` if `offset` is past
+        /// the end of the report.
+        pub fn chunk(encoded: &[u8], offset: u64, max_len: usize) -> Option<ResponseReport> {
+            let start = usize::try_from(offset).ok()?;
+            let rest = encoded.get(start..)?;
+            Some(ResponseReport {
+                data: rest[..rest.len().min(max_len)].to_vec(),
+                size: encoded.len() as u64,
+            })
+        }
+    }
+
+    /// Client side of the report transfer: collects the chunks and decodes
+    /// the report.
+    ///
+    /// ```rust,ignore
+    /// let mut chunks = ReportChunks::default();
+    /// while !chunks.add(comm.report(RequestReport { offset: chunks.offset() })?)? {}
+    /// let report = chunks.into_report()?;
+    /// ```
+    #[derive(Debug, Default)]
+    pub struct ReportChunks {
+        data: Vec<u8>,
+        size: Option<u64>,
+    }
+
+    impl ReportChunks {
+        /// Offset of the next chunk to request.
+        pub fn offset(&self) -> u64 {
+            self.data.len() as u64
+        }
+
+        /// Add the next chunk. Returns whether the whole report was received.
+        pub fn add(&mut self, resp: ResponseReport) -> io::Result<bool> {
+            let invalid = |msg| Err(io::Error::new(io::ErrorKind::InvalidData, msg));
+            match self.size {
+                None => self.size = Some(resp.size),
+                Some(size) if size != resp.size => {
+                    return invalid("report size changed between chunks");
+                }
+                Some(_) => (),
+            }
+            let size = resp.size;
+            if self.offset() + resp.data.len() as u64 > size {
+                return invalid("report chunk past the announced size");
+            }
+            // An empty chunk before the end would loop forever
+            if resp.data.is_empty() && self.offset() < size {
+                return invalid("empty report chunk");
+            }
+            self.data.extend(resp.data);
+            Ok(self.offset() == size)
+        }
+
+        /// Decode the received report, `None` if no operation was done.
+        pub fn into_report(self) -> io::Result<Option<TransferReport>> {
+            if self.offset() != self.size.unwrap_or(0) {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "incomplete report",
+                ));
+            }
+            if self.data.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(TransferReport::decode(self.data.as_slice())?))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn report(n: usize) -> TransferReport {
+            TransferReport {
+                title: "transfer".into(),
+                status: "success".into(),
+                user: Some("user".into()),
+                file_names: (0..n).map(|i| format!("/dir/file_{i}")).collect(),
+                ..Default::default()
+            }
+        }
+
+        /// Request the chunks like a client would.
+        fn transfer(encoded: &[u8], max_len: usize) -> (Option<TransferReport>, usize) {
+            let mut chunks = ReportChunks::default();
+            let mut count = 0;
+            loop {
+                let resp = ResponseReport::chunk(encoded, chunks.offset(), max_len).unwrap();
+                assert!(resp.data.len() <= max_len);
+                count += 1;
+                if chunks.add(resp).unwrap() {
+                    break;
+                }
+            }
+            (chunks.into_report().unwrap(), count)
+        }
+
+        #[test]
+        fn report_in_chunks() {
+            let report = report(1000);
+            let encoded = ResponseReport::encode_report(Some(&report));
+            let max_len = 1000;
+            let (received, count) = transfer(&encoded, max_len);
+            assert_eq!(received, Some(report));
+            assert_eq!(count, encoded.len().div_ceil(max_len));
+        }
+
+        #[test]
+        fn report_in_one_chunk() {
+            let report = report(3);
+            let encoded = ResponseReport::encode_report(Some(&report));
+            assert_eq!(transfer(&encoded, 1 << 20), (Some(report), 1));
+            // exactly the chunk size
+            let len = encoded.len();
+            assert_eq!(transfer(&encoded, len).1, 1);
+        }
+
+        #[test]
+        fn no_report() {
+            let encoded = ResponseReport::encode_report(None);
+            assert!(encoded.is_empty());
+            assert_eq!(transfer(&encoded, 1000), (None, 1));
+        }
+
+        fn paths(n: usize) -> Vec<String> {
+            (0..n).map(|i| format!("/dir/file_{i}")).collect()
+        }
+
+        /// Send the pages of `selected` like a client, returns what the
+        /// server received and the number of pages.
+        fn select(selected: &[String], max_len: usize) -> (Vec<String>, usize) {
+            let reqs = RequestSelectFiles::pages(selected.to_vec(), max_len);
+            let count = reqs.len();
+            let mut pages = SelectedPages::default();
+            for (i, req) in reqs.into_iter().enumerate() {
+                assert!(req.encoded_len() <= max_len + 16 || req.selected.len() == 1);
+                assert_eq!(pages.add(req).unwrap(), i == count - 1);
+            }
+            (pages.into_selected(), count)
+        }
+
+        #[test]
+        fn selection_in_pages() {
+            let selected = paths(10_000);
+            let (received, count) = select(&selected, 4096);
+            assert_eq!(received, selected);
+            assert!(count > 1);
+            // one page
+            assert_eq!(
+                select(&selected[..10], 1 << 20),
+                (selected[..10].to_vec(), 1)
+            );
+            // a path larger than a page
+            assert_eq!(select(&selected[..3], 1), (selected[..3].to_vec(), 3));
+            // nothing selected
+            assert_eq!(select(&[], 1000), (vec![], 1));
+        }
+
+        #[test]
+        fn invalid_selection_pages() {
+            let selected = paths(10);
+            let page = |range: std::ops::Range<usize>, total| RequestSelectFiles {
+                selected: selected[range].to_vec(),
+                total,
+            };
+            let mut pages = SelectedPages::default();
+            assert!(!pages.add(page(0..5, 10)).unwrap());
+            assert_eq!(pages.total(), Some(10));
+            assert_eq!(pages.received(), 5);
+            // total changed
+            assert!(pages.add(page(5..6, 11)).is_err());
+            // empty page before the end
+            assert!(pages.add(page(0..0, 10)).is_err());
+            // too many paths
+            assert!(pages.add(page(0..10, 10)).is_err());
+            assert!(pages.add(page(5..10, 10)).unwrap());
+        }
+
+        #[test]
+        fn invalid_chunks() {
+            let encoded = ResponseReport::encode_report(Some(&report(100)));
+            let size = encoded.len() as u64;
+            assert!(ResponseReport::chunk(&encoded, size + 1, 10).is_none());
+            assert!(
+                ResponseReport::chunk(&encoded, size, 10)
+                    .unwrap()
+                    .data
+                    .is_empty()
+            );
+
+            let mut chunks = ReportChunks::default();
+            assert!(
+                !chunks
+                    .add(ResponseReport::chunk(&encoded, 0, 10).unwrap())
+                    .unwrap()
+            );
+            // size changed
+            let resp = ResponseReport {
+                data: vec![0],
+                size: size + 1,
+            };
+            assert!(chunks.add(resp).is_err());
+            // empty chunk before the end
+            let resp = ResponseReport { data: vec![], size };
+            assert!(chunks.add(resp).is_err());
+            // too much data
+            let resp = ResponseReport {
+                data: encoded.clone(),
+                size,
+            };
+            assert!(chunks.add(resp).is_err());
+            // incomplete
+            assert!(chunks.into_report().is_err());
+        }
+    }
 }
 
 /// Files writers: files2tar and files2fs.

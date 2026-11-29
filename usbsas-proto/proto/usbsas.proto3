@@ -47,19 +47,33 @@ message RequestGetAttr {
   string path = 1;
 };
 
-// List a directory of the source.
+// List a directory of the source. The listing is sent in pages (each fitting
+// in a protobuf message): request index 0 first, then the index of the next
+// entry to get until all `total` entries are received.
 message RequestReadDir {
   string path = 1;
+  // Index of the first entry of the page
+  uint64 index = 2;
 };
 
 // Select the files and directories to transfer (directories are copied
-// recursively) and start copying them. Status responses follow.
+// recursively) and start copying them. The selection is sent in pages (each
+// fitting in a protobuf message), one request per page. Each page but the last
+// is acknowledged with a ResponseSelectFiles (`received` set). The last one
+// starts the copy: its ResponseSelectFiles has `selected_size` set and status
+// responses follow.
 message RequestSelectFiles {
+  // Selected paths of the page
   repeated string selected = 4;
+  // Number of selected paths of all the pages
+  uint64 total = 5;
 };
 
 // Get the report of the operation, once it's done.
+// The report (protobuf common.TransferReport) is sent encoded in chunks.
 message RequestReport {
+  // Offset in the encoded report of the chunk to get
+  uint64 offset = 1;
 };
 
 // Wipe a USB device and create an empty file system on it. Status responses
@@ -119,8 +133,11 @@ message ResponseOpenPartition {
 };
 
 message ResponseReadDir {
+  // Entries of the page, starting at the requested index
   repeated common.FileInfo filesinfo = 1;
   bool max_depth_reached = 2;
+  // Number of entries of the whole directory
+  uint64 total = 3;
 };
 
 message ResponseGetAttr {
@@ -130,13 +147,18 @@ message ResponseGetAttr {
 };
 
 message ResponseSelectFiles {
-  // Total size of the selected files, in bytes
+  // Total size of the selected files, in bytes (response to the last page)
   uint64 selected_size = 1;
+  // Number of selected paths received so far (response to the other pages)
+  uint64 received = 2;
 };
 
 message ResponseReport {
-  // Not set if no operation was done
-  common.TransferReport report = 1;
+  reserved 1; // removed report, now sent encoded in chunks
+  // Chunk of the encoded report starting at the requested offset
+  bytes data = 2;
+  // Size of the whole encoded report, 0 if no operation was done
+  uint64 size = 3;
 };
 
 message ResponseImgDisk {

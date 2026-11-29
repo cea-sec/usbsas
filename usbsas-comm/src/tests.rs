@@ -62,6 +62,7 @@ fn readdir_resp() -> ResponseReadDir {
             timestamp: 1_700_000_000,
         }],
         max_depth_reached: false,
+        total: 1,
     }
 }
 
@@ -71,6 +72,7 @@ fn readdir_resp() -> ResponseReadDir {
 fn send_writes_le_length_prefix() {
     let msg = RequestReadDir {
         path: "/some/path".into(),
+        index: 0,
     };
     let mut comm: MemComm<()> = mem_comm(Vec::new());
     comm.send(msg.clone()).unwrap();
@@ -94,7 +96,10 @@ fn send_empty_message() {
 #[test]
 fn send_recv_roundtrip() {
     let msgs = vec![
-        req(request::Msg::ReadDir(RequestReadDir { path: "/a".into() })),
+        req(request::Msg::ReadDir(RequestReadDir {
+            path: "/a".into(),
+            index: 0,
+        })),
         req(request::Msg::UserId(RequestUserId {})),
         req(request::Msg::End(RequestEnd {})),
     ];
@@ -109,6 +114,33 @@ fn send_recv_roundtrip() {
     // nothing left
     let err = rx.recv::<Request>().unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+}
+
+#[test]
+fn send_rejects_oversized_message() {
+    // Exactly the max size: 1 byte of tag, 4 of length, then the path
+    let max = RequestReadDir {
+        path: "a".repeat(MAX_PROTO_MESS_SIZE as usize - 5),
+        index: 0,
+    };
+    assert_eq!(max.encoded_len() as u64, MAX_PROTO_MESS_SIZE);
+    let mut tx: MemComm<()> = mem_comm(Vec::new());
+    tx.send(max.clone()).unwrap();
+    let mut rx: MemComm<()> = mem_comm(tx.output);
+    assert_eq!(rx.recv::<RequestReadDir>().unwrap(), max);
+
+    let over = RequestReadDir {
+        path: "a".repeat(MAX_PROTO_MESS_SIZE as usize - 4),
+        index: 0,
+    };
+    let mut tx: MemComm<()> = mem_comm(Vec::new());
+    let err = tx.send(over).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    // nothing was written, the stream is still in sync
+    assert!(tx.output.is_empty());
+    tx.send(RequestUserId {}).unwrap();
+    let mut rx: MemComm<()> = mem_comm(tx.output);
+    assert_eq!(rx.recv::<RequestUserId>().unwrap(), RequestUserId {});
 }
 
 #[test]
@@ -149,6 +181,7 @@ fn recv_truncated_length() {
 fn recv_truncated_body() {
     let mut input = frame(RequestReadDir {
         path: "/some/path".into(),
+        index: 0,
     });
     input.truncate(input.len() - 1);
     let mut comm: MemComm<()> = mem_comm(input);
@@ -188,6 +221,7 @@ fn request_ok() {
         &mut comm,
         RequestReadDir {
             path: "/dir".into(),
+            index: 0,
         },
     )
     .unwrap();
@@ -198,7 +232,8 @@ fn request_ok() {
     assert_eq!(
         sent,
         [req(request::Msg::ReadDir(RequestReadDir {
-            path: "/dir".into()
+            path: "/dir".into(),
+            index: 0,
         }))]
     );
 }
@@ -212,6 +247,7 @@ fn request_error_response() {
         &mut comm,
         RequestReadDir {
             path: "/dir".into(),
+            index: 0,
         },
     )
     .unwrap_err();
@@ -320,12 +356,18 @@ fn request_recv_status_error() {
 #[test]
 fn responder_recv_req() {
     let mut comm: MemComm<Response> = mem_comm(frames([
-        req(request::Msg::ReadDir(RequestReadDir { path: "/x".into() })),
+        req(request::Msg::ReadDir(RequestReadDir {
+            path: "/x".into(),
+            index: 0,
+        })),
         req(request::Msg::End(RequestEnd {})),
     ]));
     assert_eq!(
         comm.recv_req().unwrap(),
-        request::Msg::ReadDir(RequestReadDir { path: "/x".into() })
+        request::Msg::ReadDir(RequestReadDir {
+            path: "/x".into(),
+            index: 0,
+        })
     );
     assert_eq!(comm.recv_req().unwrap(), request::Msg::End(RequestEnd {}));
     assert_eq!(
@@ -424,12 +466,17 @@ fn requester_responder_over_pipes() {
 
     assert_eq!(rq.userid(RequestUserId {}).unwrap().userid, "alice");
     assert_eq!(
-        rq.readdir(RequestReadDir { path: "/".into() }).unwrap(),
+        rq.readdir(RequestReadDir {
+            path: "/".into(),
+            index: 0,
+        })
+        .unwrap(),
         readdir_resp()
     );
     let err = rq
         .readdir(RequestReadDir {
             path: "/nope".into(),
+            index: 0,
         })
         .unwrap_err();
     assert_eq!(err.to_string(), "/nope: not found");
@@ -473,6 +520,7 @@ fn large_message_over_pipes() {
     let expected = ResponseReadDir {
         filesinfo: filesinfo.clone(),
         max_depth_reached: true,
+        total: 3,
     };
     let responder = std::thread::spawn(move || {
         let request::Msg::ReadDir(_) = rp.recv_req().unwrap() else {
@@ -481,6 +529,7 @@ fn large_message_over_pipes() {
         rp.readdir(ResponseReadDir {
             filesinfo,
             max_depth_reached: true,
+            total: 3,
         })
         .unwrap();
     });

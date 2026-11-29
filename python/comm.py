@@ -172,20 +172,79 @@ class CommUsbsas(Comm):
         return self.recv_resp()
 
     def read_dir(self, path):
-        self.send_req(proto_usbsas.RequestReadDir(path=path))
-        return self.recv_resp()
+        # The listing is sent in pages, requested by index. Returns a
+        # ResponseReadDir with all the entries, or the error response.
+        filesinfo = []
+        max_depth_reached = False
+        while True:
+            self.send_req(proto_usbsas.RequestReadDir(path=path, index=len(filesinfo)))
+            resp = self.recv_resp()
+            if not isinstance(resp, proto_usbsas.ResponseReadDir):
+                return resp
+            if len(filesinfo) + len(resp.filesinfo) > resp.total or (
+                not resp.filesinfo and len(filesinfo) < resp.total
+            ):
+                raise Exception("Invalid directory page")
+            filesinfo.extend(resp.filesinfo)
+            max_depth_reached |= resp.max_depth_reached
+            if len(filesinfo) == resp.total:
+                return proto_usbsas.ResponseReadDir(
+                    filesinfo=filesinfo,
+                    max_depth_reached=max_depth_reached,
+                    total=len(filesinfo),
+                )
+
+    # Maximum size of the paths of a selection page, below the protobuf
+    # message size limit of usbsas (usbsas-utils PAGE_MAX_SIZE)
+    SELECT_PAGE_MAX_SIZE = 32 * 1024 * 1024 - 1024
 
     def select_files(self, selected):
-        self.send_req(proto_usbsas.RequestSelectFiles(selected=selected))
-        return self.recv_resp()
+        # The selection is sent in pages (at least one path each, a single
+        # empty one if nothing is selected). Each page but the last is
+        # acknowledged, the response to the last one (or an error response)
+        # is returned.
+        selected = list(selected)
+        pages = []
+        page, size = [], 0
+        for path in selected:
+            # tag, length (varint, at most 10 bytes) and the path itself
+            path_size = 1 + 10 + len(path.encode())
+            if page and size + path_size > self.SELECT_PAGE_MAX_SIZE:
+                pages.append(page)
+                page, size = [], 0
+            page.append(path)
+            size += path_size
+        pages.append(page)
+
+        sent = 0
+        for i, page in enumerate(pages):
+            self.send_req(
+                proto_usbsas.RequestSelectFiles(selected=page, total=len(selected))
+            )
+            resp = self.recv_resp()
+            sent += len(page)
+            if i == len(pages) - 1:
+                return resp
+            if not isinstance(resp, proto_usbsas.ResponseSelectFiles):
+                return resp
+            if resp.received != sent:
+                raise Exception("Selection page not acknowledged")
 
     def report(self):
-        self.send_req(proto_usbsas.RequestReport())
-        resp = self.recv_resp()
-        if isinstance(resp, proto_usbsas.ResponseReport):
-            return resp.report
-        else:
-            raise Exception("Error getting report")
+        # The report is sent encoded, in chunks requested by offset
+        data = b""
+        while True:
+            self.send_req(proto_usbsas.RequestReport(offset=len(data)))
+            resp = self.recv_resp()
+            if not isinstance(resp, proto_usbsas.ResponseReport):
+                raise Exception("Error getting report")
+            if len(data) + len(resp.data) > resp.size or (
+                not resp.data and len(data) < resp.size
+            ):
+                raise Exception("Invalid report chunk")
+            data += resp.data
+            if len(data) == resp.size:
+                return proto_common.TransferReport.FromString(data)
 
     def wipe(self, dev_id, fstype=proto_common.FsType.NTFS, quick=False):
         print(f"Wipe device {dev_id}")
