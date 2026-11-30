@@ -1,5 +1,5 @@
-use crate::FSRead;
 use crate::{Error, Result};
+use crate::{FSRead, check_read_offset};
 use ext4_view::{Ext4Read, FileType as Ext4FileType};
 use std::cell::RefCell;
 use std::io::{Read, Seek, SeekFrom};
@@ -89,6 +89,7 @@ impl<T: Read + Seek + 'static> FSRead<T> for Ext4<T> {
         bytes_to_read: u64,
     ) -> Result<u64> {
         let mut file = self.fs.open(path)?;
+        check_read_offset(path, offset, file.metadata().len())?;
         file.seek_to(offset)?;
 
         let len = usize::try_from(bytes_to_read)

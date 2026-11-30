@@ -1,7 +1,7 @@
 //! FAT12/16/32 filesystem
 
 use crate::{Error, Result};
-use crate::{FSRead, FSWrite, WriteSeek};
+use crate::{FSRead, FSWrite, WriteSeek, check_read_offset};
 use fscommon::BufStream;
 use std::{
     cell::{Cell, RefCell},
@@ -267,6 +267,10 @@ impl<T: Read + Seek> FSRead<T> for FatReader<T> {
             .root_dir()
             .open_file(path)
             .map_err(|err| Error::FSError(format!("fatfs: couldn't open {path}: {err}")))?;
+        let size = file
+            .seek(SeekFrom::End(0))
+            .map_err(|err| Error::FSError(format!("fatfs: couldn't seek in {path}: {err}")))?;
+        check_read_offset(path, offset, size)?;
         file.seek(SeekFrom::Start(offset))
             .map_err(|err| Error::FSError(format!("fatfs: couldn't seek in {path}: {err}")))?;
 

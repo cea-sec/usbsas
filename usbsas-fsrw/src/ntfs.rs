@@ -1,5 +1,5 @@
 use crate::{Error, Result};
-use crate::{FSRead, FSWrite, WriteSeek};
+use crate::{FSRead, FSWrite, WriteSeek, check_read_offset};
 use ntfs::NtfsReadSeek;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -270,6 +270,7 @@ impl<T: Read + Seek> FSRead<T> for NTFS<T> {
             }
         };
         let mut data_value = data_item.to_attribute()?.value(&mut self.reader)?;
+        check_read_offset(path, offset, data_value.len())?;
         data_value.seek(&mut self.reader, SeekFrom::Start(offset))?;
 
         let len = usize::try_from(bytes_to_read)

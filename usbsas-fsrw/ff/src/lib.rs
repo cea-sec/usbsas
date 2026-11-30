@@ -324,7 +324,8 @@ impl<T: Read + Seek> FatFs<T> {
     }
 
     /// Read at most `bytes_to_read` (bounded by `buf.len()`) at `offset` from
-    /// file in `path `into `buf`. Returns the number of bytes read.
+    /// file in `path `into `buf`. Returns the number of bytes read. An
+    /// `offset` past the end of the file is an error.
     pub fn read_file(
         &self,
         path: &str,
@@ -349,6 +350,12 @@ impl<T: Read + Seek> FatFs<T> {
         }
         // closed on drop
         let mut file = FatFile::<T>::new(fp);
+        if offset > file.inner.obj.objsize {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "ff read_file: offset past the end of the file",
+            ));
+        }
         if unsafe { ff_c::f_lseek(&mut file.inner, offset) } != ff_c::FRESULT_FR_OK {
             return Err(io::Error::other("ff f_lseek error"));
         }

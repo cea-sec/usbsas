@@ -1,5 +1,5 @@
-use crate::FSRead;
 use crate::{Error, Result};
+use crate::{FSRead, check_read_offset};
 use hadris_iso::directory::DirectoryRecordHeader;
 use hadris_iso::file::EntryType;
 use hadris_iso::read::{DirEntry, IsoImage};
@@ -135,9 +135,7 @@ impl<T: Read + Seek> FSRead<T> for Iso9660<T> {
         log::trace!("read_file: '{path}'");
         let entry = find_entry(&self.fs, path)?;
         let total = entry.total_size();
-        if offset >= total {
-            return Ok(0);
-        }
+        check_read_offset(path, offset, total)?;
         let to_read = bytes_to_read.min(total - offset).min(buf.len() as u64) as usize;
 
         let mut remaining = to_read;

@@ -47,6 +47,16 @@ impl From<anyhow::Error> for Error {
 }
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 
+/// Error if `offset` is past the end of the file `path` of `size` bytes.
+fn check_read_offset(path: &str, offset: u64, size: u64) -> Result<()> {
+    if offset > size {
+        return Err(Error::FSError(format!(
+            "read of '{path}' at offset {offset}, past its end ({size}B)"
+        )));
+    }
+    Ok(())
+}
+
 /// `Write + Seek`, for the files returned by [`FSWrite::newfile`].
 pub trait WriteSeek: Write + Seek {}
 impl<T: Write + Seek> WriteSeek for T {}
@@ -63,7 +73,8 @@ pub trait FSRead<T> {
     fn read_dir(&mut self, path: &str) -> Result<Vec<FileInfo>>;
     /// Read `bytes_to_read` bytes of a file at `offset` into `buf` (which must
     /// be large enough). Returns the number of bytes read, less than asked at
-    /// the end of the file.
+    /// the end of the file (0 at the end). An `offset` past the end of the
+    /// file is an error.
     fn read_file(
         &mut self,
         path: &str,
