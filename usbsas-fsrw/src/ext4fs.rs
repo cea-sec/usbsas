@@ -24,6 +24,11 @@ impl<T: Read + Seek> Ext4Read for SharedReader<T> {
     }
 }
 
+/// ext4-view only takes absolute paths: "" is the root dir, like "/".
+fn abs_path(path: &str) -> &str {
+    if path.is_empty() { "/" } else { path }
+}
+
 fn ftype(ft: Ext4FileType) -> FileType {
     match ft {
         Ext4FileType::Regular => FileType::Regular,
@@ -46,13 +51,13 @@ impl<T: Read + Seek + 'static> FSRead<T> for Ext4<T> {
     }
 
     fn get_attr(&mut self, path: &str) -> Result<(FileType, u64, i64)> {
-        let md = self.fs.symlink_metadata(path)?;
+        let md = self.fs.symlink_metadata(abs_path(path))?;
         Ok((ftype(md.file_type()), md.len(), md.modified().seconds()))
     }
 
     fn read_dir(&mut self, path: &str) -> Result<Vec<FileInfo>> {
         let mut files_info = vec![];
-        for entry in self.fs.read_dir(path)? {
+        for entry in self.fs.read_dir(abs_path(path))? {
             let entry = entry?;
             let name = entry.file_name();
             if name == "." || name == ".." || name == "lost+found" {
