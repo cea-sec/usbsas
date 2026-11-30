@@ -238,8 +238,9 @@ pub enum Response {
     ReadDir(String, Result<proto::usbsas::ResponseReadDir, String>),
     /// A long running operation has started, status updates must be read
     StartStatus(Result<(), String>),
-    /// Transfer report, received once the operation is done
-    Report(Result<Option<TransferReport>, String>),
+    /// Transfer report, received once the operation is done (boxed: it is
+    /// much larger than the other variants)
+    Report(Result<Option<Box<TransferReport>>, String>),
 }
 
 /// Try to end the usbsas session when the client exits.
