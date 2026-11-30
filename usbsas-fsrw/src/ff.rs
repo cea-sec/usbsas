@@ -125,7 +125,7 @@ impl<T: Read + Write + Seek> FSWrite<T> for ExFatFsWriter<T> {
         log::trace!("set timestamp");
         self.fs
             .set_timestamp(path, timestamp)
-            .map_err(|err| Error::FSError(format!("Couldn't rm file {path}: {err}")))?;
+            .map_err(|err| Error::FSError(format!("Couldn't set timestamp of {path}: {err}")))?;
         Ok(())
     }
 
