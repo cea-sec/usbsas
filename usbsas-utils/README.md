@@ -35,8 +35,11 @@ $ USBSAS_BIN_PATH=/usr/libexec/ USBSAS_CONFIG=/etc/usbsas/config.toml cargo buil
 - `clap`: `new_usbsas_cmd()` and the `UsbsasClap` trait adding the arguments
   shared by usbsas binaries (`-c/--config`, `-s/--socket`, tar and fs output
   paths).
-- `log`: `init_logger()`, initializes `env_logger` (level from `RUST_LOG`,
-  `info` by default).
+- `log`: `init_logger()` (or `init_logger_with()` for another default
+  filter), initializes `env_logger` (level from `RUST_LOG`, `info` by
+  default). Every message goes through `Escaped`, which escapes control
+  characters, Unicode line separators and bidirectional text controls, so
+  strings from untrusted inputs can't forge log lines.
 
 The `formathex!` and `dbgprinthex!` macros format / print byte arrays in
 hexadecimal for debugging.

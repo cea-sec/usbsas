@@ -6325,7 +6325,6 @@ version = "0.3.5"
 dependencies = [
  "bytesize",
  "clap",
- "env_logger",
  "iced",
  "libc",
  "log",
@@ -6466,7 +6465,6 @@ name = "usbsas-hid"
 version = "0.5.0"
 dependencies = [
  "bitfield",
- "env_logger",
  "libc",
  "log",
  "mio",

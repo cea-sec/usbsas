@@ -3,10 +3,8 @@
 use usbsas_client::{GUI, client_clap};
 
 fn main() -> iced::Result {
-    env_logger::init_from_env(
-        env_logger::Env::default().default_filter_or(
-            "info,wgpu_hal=error,iced_winit=error,iced_wgpu=error,wgpu_core=error,cosmic_text=error,wgpu_hal=error,zbus=error,winit=error,naga=error,sctk=error,tracing=error",
-        ),
+    usbsas_utils::log::init_logger_with(
+        "info,wgpu_hal=error,iced_winit=error,iced_wgpu=error,wgpu_core=error,cosmic_text=error,wgpu_hal=error,zbus=error,winit=error,naga=error,sctk=error,tracing=error",
     );
     let matches = client_clap().get_matches();
     let (width, height) = (
