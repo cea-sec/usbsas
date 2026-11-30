@@ -112,3 +112,25 @@ pub trait FSWrite<T> {
     /// Flush and unmount the file system, return the underlying stream.
     fn unmount_fs(self: Box<Self>) -> Result<T>;
 }
+
+/// Helpers shared by the unit tests.
+#[cfg(test)]
+pub(crate) mod test_utils {
+    use std::io::{Cursor, Read};
+
+    /// Uncompress `tests/resources/<name>.gz` (see `gen_images.sh` there).
+    pub(crate) fn image(name: &str) -> Cursor<Vec<u8>> {
+        let path = format!("{}/tests/resources/{name}.gz", env!("CARGO_MANIFEST_DIR"));
+        let file = std::fs::File::open(&path).unwrap_or_else(|err| panic!("{path}: {err}"));
+        let mut data = Vec::new();
+        flate2::read::GzDecoder::new(file)
+            .read_to_end(&mut data)
+            .unwrap();
+        Cursor::new(data)
+    }
+
+    /// Content of `/dir/big.bin` in the test images.
+    pub(crate) fn big_bin() -> Vec<u8> {
+        (0..200 * 1024).map(|i| (i % 251) as u8).collect()
+    }
+}

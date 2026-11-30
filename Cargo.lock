@@ -6448,6 +6448,7 @@ dependencies = [
  "ext4-view",
  "fatfs",
  "ff",
+ "flate2",
  "fscommon",
  "hadris-iso",
  "libc",

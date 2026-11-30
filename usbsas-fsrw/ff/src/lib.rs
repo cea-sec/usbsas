@@ -634,6 +634,21 @@ mod tests {
     }
 
     #[test]
+    fn read_file_end() {
+        let _l = lock();
+        let fs = FatFs::new(make_image(b"0123456789"), SS).unwrap();
+        let mut buf = vec![0; 100];
+        // Less than asked at the end, nothing at the end, error past it
+        assert_eq!(fs.read_file("/dir/file.txt", &mut buf, 8, 100).unwrap(), 2);
+        assert_eq!(&buf[..2], b"89");
+        assert_eq!(fs.read_file("/dir/file.txt", &mut buf, 10, 100).unwrap(), 0);
+        let err = fs
+            .read_file("/dir/file.txt", &mut buf, 11, 100)
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
     fn single_mount() {
         let _l = lock();
         let fs = FatFs::mkfs(new_disk(), SS, COUNT, FM_EXFAT as u8).unwrap();

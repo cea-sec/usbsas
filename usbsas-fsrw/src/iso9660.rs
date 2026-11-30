@@ -168,3 +168,257 @@ impl<T: Read + Seek> FSRead<T> for Iso9660<T> {
         Ok(self.fs.into_inner())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_utils::{big_bin, image};
+    use std::io::Cursor;
+
+    fn mount(name: &str) -> Iso9660<Cursor<Vec<u8>>> {
+        Iso9660::new(image(name), 2048).unwrap()
+    }
+
+    fn sorted(mut files: Vec<FileInfo>) -> Vec<(String, FileType, u64, i64)> {
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        files
+            .into_iter()
+            .map(|f| (f.path.clone(), f.ftype(), f.size, f.timestamp))
+            .collect()
+    }
+
+    #[test]
+    fn strip_version_suffix() {
+        assert_eq!(strip_version("FILE.TXT;1"), "FILE.TXT");
+        assert_eq!(strip_version("FILE.TXT;32767"), "FILE.TXT");
+        assert_eq!(strip_version("a;b;2"), "a;b");
+        // Not a version: kept
+        assert_eq!(strip_version("FILE.TXT"), "FILE.TXT");
+        assert_eq!(strip_version("FILE.TXT;"), "FILE.TXT;");
+        assert_eq!(strip_version("FILE;v1"), "FILE;v1");
+        assert_eq!(strip_version(""), "");
+    }
+
+    fn header(date_time: [u8; 7]) -> DirectoryRecordHeader {
+        let mut header: DirectoryRecordHeader = bytemuck::Zeroable::zeroed();
+        bytemuck::bytes_of_mut(&mut header.date_time).copy_from_slice(&date_time);
+        header
+    }
+
+    #[test]
+    fn record_timestamps() {
+        // 2023-11-14 22:13:20 UTC
+        assert_eq!(
+            record_timestamp(&header([123, 11, 14, 22, 13, 20, 0])),
+            1_700_000_000
+        );
+        // Same instant at GMT+1 (offset in 15 minutes steps)
+        assert_eq!(
+            record_timestamp(&header([123, 11, 14, 23, 13, 20, 4])),
+            1_700_000_000
+        );
+        // ... and at GMT-5
+        assert_eq!(
+            record_timestamp(&header([123, 11, 14, 17, 13, 20, (-20i8) as u8])),
+            1_700_000_000
+        );
+        assert_eq!(record_timestamp(&header([70, 1, 1, 0, 0, 0, 0])), 0);
+        // Invalid values don't panic: month and time of day fall back to
+        // January and midnight, an invalid date to year 0
+        assert_eq!(
+            record_timestamp(&header([123, 13, 14, 22, 13, 20, 0])),
+            record_timestamp(&header([123, 1, 14, 22, 13, 20, 0]))
+        );
+        assert_eq!(
+            record_timestamp(&header([123, 11, 14, 25, 61, 61, 0])),
+            record_timestamp(&header([123, 11, 14, 0, 0, 0, 0]))
+        );
+        assert_eq!(
+            record_timestamp(&header([123, 2, 30, 0, 0, 0, 0])),
+            -62_167_219_200
+        );
+        // Offset not representable (more than +-25:59:59): ignored
+        assert_eq!(
+            record_timestamp(&header([123, 11, 14, 22, 13, 20, 127])),
+            1_700_000_000
+        );
+        // An all zero (unset) date doesn't panic either
+        record_timestamp(&header([0; 7]));
+    }
+
+    #[test]
+    fn joliet_read_dir() {
+        let mut fs = mount("iso9660_joliet.iso");
+        assert!(fs.joliet);
+        assert_eq!(
+            sorted(fs.read_dir("/").unwrap()),
+            [
+                ("/dir".into(), FileType::Directory, 0, 1_650_000_000),
+                ("/empty.txt".into(), FileType::Regular, 0, 1_600_000_000),
+                ("/hello.txt".into(), FileType::Regular, 13, 1_700_000_000),
+            ]
+        );
+        assert_eq!(fs.read_dir("").unwrap().len(), 3);
+        assert_eq!(
+            sorted(fs.read_dir("/dir/").unwrap()),
+            [
+                (
+                    "/dir/big.bin".into(),
+                    FileType::Regular,
+                    200 * 1024,
+                    1_650_000_100
+                ),
+                ("/dir/nested".into(), FileType::Directory, 0, 1_650_000_300),
+            ]
+        );
+        assert_eq!(
+            sorted(fs.read_dir("/dir/nested").unwrap()),
+            [(
+                "/dir/nested/deep.txt".into(),
+                FileType::Regular,
+                5,
+                1_650_000_200
+            )]
+        );
+    }
+
+    #[test]
+    fn plain_read_dir() {
+        let mut fs = mount("iso9660_plain.iso");
+        assert!(!fs.joliet);
+        let root: Vec<_> = sorted(fs.read_dir("/").unwrap())
+            .into_iter()
+            .map(|(path, ..)| path)
+            .collect();
+        assert_eq!(root, ["/DIR", "/EMPTY.TXT", "/HELLO.TXT"]);
+        assert_eq!(
+            fs.get_attr("/DIR/NESTED/DEEP.TXT").unwrap(),
+            (FileType::Regular, 5, 1_650_000_200)
+        );
+        let mut buf = vec![0; 64];
+        assert_eq!(fs.read_file("/HELLO.TXT", &mut buf, 0, 64).unwrap(), 13);
+        assert_eq!(&buf[..13], b"hello usbsas\n");
+    }
+
+    #[test]
+    fn rockridge_read_dir() {
+        let mut fs = mount("iso9660_rockridge.iso");
+        assert!(!fs.joliet);
+        assert_eq!(
+            sorted(fs.read_dir("/").unwrap()),
+            [
+                ("/dir".into(), FileType::Directory, 0, 1_650_000_000),
+                ("/empty.txt".into(), FileType::Regular, 0, 1_600_000_000),
+                ("/hello.txt".into(), FileType::Regular, 13, 1_700_000_000),
+            ]
+        );
+        assert_eq!(
+            fs.get_attr("/dir/nested/deep.txt").unwrap(),
+            (FileType::Regular, 5, 1_650_000_200)
+        );
+        let mut buf = vec![0; 64];
+        assert_eq!(fs.read_file("/hello.txt", &mut buf, 0, 64).unwrap(), 13);
+        assert_eq!(&buf[..13], b"hello usbsas\n");
+    }
+
+    #[test]
+    fn read_dir_errors() {
+        let mut fs = mount("iso9660_joliet.iso");
+        assert!(fs.read_dir("/nope").is_err());
+        let err = fs.read_dir("/hello.txt").unwrap_err();
+        assert_eq!(err.to_string(), "/hello.txt is not a directory");
+    }
+
+    #[test]
+    fn get_attr() {
+        let mut fs = mount("iso9660_joliet.iso");
+        assert_eq!(
+            fs.get_attr("/").unwrap(),
+            (FileType::Directory, 0, 1_700_000_000)
+        );
+        assert_eq!(fs.get_attr("").unwrap().0, FileType::Directory);
+        assert_eq!(
+            fs.get_attr("/hello.txt").unwrap(),
+            (FileType::Regular, 13, 1_700_000_000)
+        );
+        assert_eq!(
+            fs.get_attr("/dir").unwrap(),
+            (FileType::Directory, 0, 1_650_000_000)
+        );
+        assert_eq!(
+            fs.get_attr("/dir/nested/deep.txt").unwrap(),
+            (FileType::Regular, 5, 1_650_000_200)
+        );
+        assert!(fs.get_attr("/nope").is_err());
+        assert!(fs.get_attr("/dir/nope").is_err());
+    }
+
+    #[test]
+    fn read_file() {
+        let mut fs = mount("iso9660_joliet.iso");
+        let mut buf = vec![0; 13];
+        assert_eq!(fs.read_file("/hello.txt", &mut buf, 0, 13).unwrap(), 13);
+        assert_eq!(&buf, b"hello usbsas\n");
+
+        // Offset, and less than asked at the end of the file
+        let mut buf = vec![0; 64];
+        assert_eq!(fs.read_file("/hello.txt", &mut buf, 6, 64).unwrap(), 7);
+        assert_eq!(&buf[..7], b"usbsas\n");
+
+        // At and past the end of the file
+        assert_eq!(fs.read_file("/hello.txt", &mut buf, 13, 64).unwrap(), 0);
+        assert!(fs.read_file("/hello.txt", &mut buf, 14, 64).is_err());
+        assert!(fs.read_file("/hello.txt", &mut buf, u64::MAX, 64).is_err());
+
+        assert_eq!(fs.read_file("/empty.txt", &mut buf, 0, 64).unwrap(), 0);
+        assert!(fs.read_file("/nope", &mut buf, 0, 64).is_err());
+    }
+
+    #[test]
+    fn read_file_bounded() {
+        let mut fs = mount("iso9660_joliet.iso");
+        // A buffer larger than asked: nothing more is read
+        let mut buf = vec![0; 64];
+        assert_eq!(fs.read_file("/hello.txt", &mut buf, 0, 5).unwrap(), 5);
+        assert_eq!(&buf[..5], b"hello");
+        assert!(buf[5..].iter().all(|&b| b == 0));
+
+        // A buffer smaller than asked: bounded by the buffer
+        let mut buf = vec![0; 4];
+        assert_eq!(fs.read_file("/hello.txt", &mut buf, 0, 13).unwrap(), 4);
+        assert_eq!(&buf, b"hell");
+    }
+
+    #[test]
+    fn read_big_file_in_chunks() {
+        let mut fs = mount("iso9660_joliet.iso");
+        // Chunks not aligned on the 2 KiB sectors
+        let mut content = Vec::new();
+        let mut buf = vec![0; 3000];
+        loop {
+            let n = fs
+                .read_file("/dir/big.bin", &mut buf, content.len() as u64, 3000)
+                .unwrap();
+            if n == 0 {
+                break;
+            }
+            content.extend_from_slice(&buf[..n as usize]);
+        }
+        assert_eq!(content, big_bin());
+    }
+
+    #[test]
+    fn unmount_returns_reader() {
+        let img = image("iso9660_joliet.iso");
+        let len = img.get_ref().len();
+        let fs = Iso9660::new(img, 2048).unwrap();
+        let back = Box::new(fs).unmount_fs().unwrap();
+        assert_eq!(back.get_ref().len(), len);
+    }
+
+    #[test]
+    fn not_iso9660() {
+        assert!(Iso9660::new(Cursor::new(vec![0u8; 1024 * 1024]), 2048).is_err());
+        assert!(Iso9660::new(Cursor::new(vec![]), 2048).is_err());
+    }
+}
