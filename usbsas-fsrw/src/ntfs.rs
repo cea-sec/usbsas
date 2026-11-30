@@ -175,6 +175,11 @@ fn ntfs_file_size<T: Read + Seek>(ntfs_file: &ntfs::NtfsFile, reader: &mut T) ->
 
 impl<T: Read + Seek> FSRead<T> for NTFS<T> {
     fn new(mut reader: T, _sector_size: u32) -> Result<Self> {
+        // The ntfs crate panics (unreachable!) instead of returning an error
+        // when the boot sector is truncated
+        if reader.seek(SeekFrom::End(0))? < 512 {
+            return Err(Error::FSError("ntfs: volume too small".into()));
+        }
         let fs = ntfs::Ntfs::new(&mut reader)?;
         let mut file_cache = HashMap::new();
         let root_dir = fs.root_directory(&mut reader)?;
