@@ -301,7 +301,7 @@ impl WritingFileState {
     }
 
     /// Write a file from `WriteFile` requests. Writes must be sequential, the
-    /// file is removed on error.
+    /// file is removed on error or on `AbortFile`.
     fn write_file(&mut self, comm: &mut ComRpWriteDst) -> Result<()> {
         trace!("writing file state");
         let mut file = self.fs.newfile(&self.path, self.timestamp)?;
@@ -329,6 +329,14 @@ impl WritingFileState {
                     drop(file);
                     self.fs.settimestamp(&self.path, self.timestamp)?;
                     comm.endfile(proto::writedst::ResponseEndFile {})?;
+                    break;
+                }
+                Msg::AbortFile(_) => {
+                    debug!("abort file \"{}\"", self.path);
+                    // drop to close file
+                    drop(file);
+                    self.fs.removefile(&self.path)?;
+                    comm.abortfile(proto::writedst::ResponseAbortFile {})?;
                     break;
                 }
                 _ => {

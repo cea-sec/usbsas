@@ -503,7 +503,7 @@ protoresponse!(
 );
 protoresponse!(Uploader, Upload);
 protoresponse!(
-    WriteDst, Init, NewFile, WriteFile, EndFile, WriteRaw, WriteData, Close, BitVec
+    WriteDst, Init, NewFile, WriteFile, EndFile, AbortFile, WriteRaw, WriteData, Close, BitVec
 );
 protoresponse!(JsonParser, ParseResp, ParseReport);
 
@@ -541,6 +541,6 @@ protorequest!(Scsi, Partitions, ReadSectors);
 protorequest!(UsbDev, Devices);
 protorequest!(Uploader, Upload);
 protorequest!(
-    WriteDst, Init, NewFile, WriteFile, EndFile, Close, BitVec, WriteRaw, WriteData
+    WriteDst, Init, NewFile, WriteFile, EndFile, AbortFile, Close, BitVec, WriteRaw, WriteData
 );
 protorequest!(JsonParser, ParseResp, ParseReport);

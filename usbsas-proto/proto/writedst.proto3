@@ -40,6 +40,12 @@ message RequestEndFile {
 };
 
 // Finalize the archive / file system.
+// Drop the file being written (its data couldn't be read entirely), the
+// writer then waits for a new file.
+message RequestAbortFile {
+  string path = 1;
+};
+
 message RequestClose {
 };
 
@@ -69,6 +75,7 @@ message Request {
     RequestBitVec BitVec = 7;
     RequestWriteRaw WriteRaw = 8;
     RequestWriteData WriteData = 9;
+    RequestAbortFile AbortFile = 10;
   }
 };
 
@@ -84,6 +91,9 @@ message ResponseWriteFile {
 };
 
 message ResponseEndFile {
+};
+
+message ResponseAbortFile {
 };
 
 message ResponseClose {
@@ -115,5 +125,6 @@ message Response {
     ResponseWriteRaw WriteRaw = 9;
     ResponseWriteData WriteData = 10;
     common.ResponseStatus Status = 11;
+    ResponseAbortFile AbortFile = 12;
   }
 };

@@ -13,3 +13,6 @@ usbsas-comm = { path = "../usbsas-comm" }
 usbsas-proto = { path = "../usbsas-proto" }
 usbsas-sandbox = { path = "../usbsas-sandbox" }
 usbsas-utils = { path = "../usbsas-utils" }
+
+[dev-dependencies]
+usbsas-process = { path = "../usbsas-process" }

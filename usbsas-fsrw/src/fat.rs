@@ -270,6 +270,10 @@ impl<T: Read + Seek> FSRead<T> for FatReader<T> {
         file.seek(SeekFrom::Start(offset))
             .map_err(|err| Error::FSError(format!("fatfs: couldn't seek in {path}: {err}")))?;
 
+        let len = usize::try_from(bytes_to_read)
+            .unwrap_or(usize::MAX)
+            .min(buf.len());
+        let buf = &mut buf[..len];
         // read() while buffer isn't full or EOF is reached.
         // don't use read_exact() because it would ret an error and fuse always asks 4kb
         let mut bytes_read = 0;
@@ -277,7 +281,7 @@ impl<T: Read + Seek> FSRead<T> for FatReader<T> {
             match file.read(&mut buf[bytes_read..]) {
                 Ok(size) => {
                     bytes_read += size;
-                    if bytes_read as u64 == bytes_to_read || size == 0 {
+                    if bytes_read == len || size == 0 {
                         return Ok(bytes_read as u64);
                     }
                 }
@@ -446,6 +450,15 @@ mod tests {
             .read_file("/quiche/tset.txt", &mut buf, 0, 25)
             .unwrap();
         assert_eq!(&buf[..n as usize], b"This isn't gonna end well");
+
+        // A buffer larger than asked: nothing more is read
+        let mut buf = vec![0u8; 64];
+        let n = reader
+            .read_file("/quiche/tset.txt", &mut buf, 5, 4)
+            .unwrap();
+        assert_eq!(n, 4);
+        assert_eq!(&buf[..4], b"isn'");
+        assert!(buf[4..].iter().all(|&b| b == 0));
 
         let back = Box::new(reader).unmount_fs().unwrap();
         assert_eq!(back.get_ref().len(), 16 * 1024 * 1024);

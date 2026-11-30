@@ -1025,6 +1025,9 @@ impl FileSelectionState {
             .collect();
         for dir in dirs {
             if let Err(err) = self.file_to_tar(comm, children, &dir, &mut current, total_size) {
+                if err.is::<BadReadSize>() || err.is::<BadAbort>() {
+                    return Err(err);
+                }
                 error!("Couldn't tar file '{dir}': {err}");
                 self.transfer.files.set_error(&dir);
             };
@@ -1046,6 +1049,9 @@ impl FileSelectionState {
             .collect();
         for file in files {
             if let Err(err) = self.file_to_tar(comm, children, &file, &mut current, total_size) {
+                if err.is::<BadReadSize>() || err.is::<BadAbort>() {
+                    return Err(err);
+                }
                 error!("Couldn't tar file '{file}': {err}");
                 self.transfer.files.set_error(&file);
             };
@@ -1114,11 +1120,19 @@ impl FileSelectionState {
             } else {
                 READ_FILE_MAX_SIZE
             };
-            let rep = src_reader.comm.readfile(proto::files::RequestReadFile {
+            let rep = match src_reader.comm.readfile(proto::files::RequestReadFile {
                 path: path.into(),
                 offset,
                 size: size_todo,
-            })?;
+            }) {
+                Ok(rep) => rep,
+                Err(err) => {
+                    // Drop the partial file, the next ones can be written
+                    abort_file(&mut children.files2tar, path)?;
+                    return Err(err.into());
+                }
+            };
+            check_read_size(path, &rep.data, size_todo)?;
             hasher.update(&rep.data);
             children
                 .files2tar
@@ -1289,6 +1303,9 @@ impl RunState for WriteDstFileState {
             .collect();
         for dir in dirs {
             if let Err(err) = self.file_to_dst(comm, children, &dir, &mut current_size) {
+                if err.is::<BadReadSize>() || err.is::<BadAbort>() {
+                    return Err(err);
+                }
                 error!("couldn't copy file '{dir}': {err}");
                 self.transfer.files.set_error(&dir);
             };
@@ -1311,6 +1328,9 @@ impl RunState for WriteDstFileState {
             .collect();
         for file in files {
             if let Err(err) = self.file_to_dst(comm, children, &file, &mut current_size) {
+                if err.is::<BadReadSize>() || err.is::<BadAbort>() {
+                    return Err(err);
+                }
                 error!("couldn't copy file '{file}': {err}");
                 self.transfer.files.set_error(&file);
             };
@@ -1357,6 +1377,42 @@ impl RunState for WriteDstFileState {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("read of '{path}' returned {len}B instead of {asked}B")]
+struct BadReadSize {
+    path: String,
+    len: usize,
+    asked: u64,
+}
+
+/// Check that a read of `asked` bytes of `path` returned `data`.
+fn check_read_size(path: &str, data: &[u8], asked: u64) -> Result<()> {
+    if data.len() as u64 != asked {
+        return Err(BadReadSize {
+            path: path.into(),
+            len: data.len(),
+            asked,
+        }
+        .into());
+    }
+    Ok(())
+}
+
+/// Make `writer` drop the file it's writing, after a read error. An error here
+/// means the writer can't go on: it's returned, which aborts the transfer.
+fn abort_file(writer: &mut UsbsasChild<ComRqWriteDst>, path: &str) -> Result<()> {
+    writer
+        .comm
+        .abortfile(proto::writedst::RequestAbortFile { path: path.into() })
+        .map_err(|err| BadAbort(path.into(), err))?;
+    Ok(())
+}
+
+/// A writer couldn't drop a partial file, the transfer is aborted.
+#[derive(Debug, thiserror::Error)]
+#[error("couldn't drop partial file '{0}': {1}, aborting transfer")]
+struct BadAbort(String, std::io::Error);
+
 impl WriteDstFileState {
     /// Copy a file from the session tar to the destination writer.
     fn file_to_dst(
@@ -1390,14 +1446,22 @@ impl WriteDstFileState {
             } else {
                 READ_FILE_MAX_SIZE
             };
-            let rep = children
+            let rep = match children
                 .tar2files
                 .comm
                 .readfile(proto::files::RequestReadFile {
                     path: path.to_string(),
                     offset,
                     size: size_todo,
-                })?;
+                }) {
+                Ok(rep) => rep,
+                Err(err) => {
+                    // Drop the partial file, the next ones can be written
+                    abort_file(dst_writer, path)?;
+                    return Err(err.into());
+                }
+            };
+            check_read_size(path, &rep.data, size_todo)?;
             dst_writer
                 .comm
                 .writefile(proto::writedst::RequestWriteFile {
@@ -1691,5 +1755,25 @@ impl RunState for EndState {
             };
         }
         Ok(State::Exit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BadReadSize, check_read_size};
+
+    #[test]
+    fn read_size() {
+        assert!(check_read_size("/a", &[0; 10], 10).is_ok());
+        assert!(check_read_size("/a", &[], 0).is_ok());
+        for (len, asked) in [(9, 10), (11, 10), (0, 10)] {
+            let err = check_read_size("/a", &vec![0; len], asked).unwrap_err();
+            // Recognized by the copy loops, which abort the transfer
+            assert!(err.is::<BadReadSize>());
+            assert_eq!(
+                err.to_string(),
+                format!("read of '/a' returned {len}B instead of {asked}B")
+            );
+        }
     }
 }

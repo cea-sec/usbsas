@@ -266,6 +266,10 @@ impl<T: Read + Seek> FSRead<T> for NTFS<T> {
         let mut data_value = data_item.to_attribute()?.value(&mut self.reader)?;
         data_value.seek(&mut self.reader, SeekFrom::Start(offset))?;
 
+        let len = usize::try_from(bytes_to_read)
+            .unwrap_or(usize::MAX)
+            .min(buf.len());
+        let buf = &mut buf[..len];
         // read() while buffer isn't full or EOF is reached.
         // don't use read_exact() because it would ret an error and fuse always asks 4kb
         let mut bytes_read = 0;
@@ -273,7 +277,7 @@ impl<T: Read + Seek> FSRead<T> for NTFS<T> {
             match data_value.read(&mut self.reader, &mut buf[bytes_read..]) {
                 Ok(size) => {
                     bytes_read += size;
-                    if bytes_read as u64 == bytes_to_read || size == 0 {
+                    if bytes_read == len || size == 0 {
                         return Ok(bytes_read as u64);
                     }
                 }
@@ -364,5 +368,13 @@ mod tests {
         let mut buf = vec![0; 6];
         reader.read_file("/dir/again.txt", &mut buf, 0, 6).unwrap();
         assert_eq!(&buf, b"second");
+        // A buffer larger than asked: nothing more is read
+        let mut buf = vec![0; 64];
+        assert_eq!(
+            reader.read_file("/dir/file.txt", &mut buf, 6, 2).unwrap(),
+            2
+        );
+        assert_eq!(&buf[..2], b"nt");
+        assert!(buf[2..].iter().all(|&b| b == 0));
     }
 }
