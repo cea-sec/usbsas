@@ -440,7 +440,7 @@ impl<T: Read + Write + Seek> FatFs<T> {
     pub fn remove_file(&mut self, path: &str) -> Result<(), io::Error> {
         let fname = str_to_utf16(path)?;
         if unsafe { ff_c::f_unlink(fname.as_ptr()) } != ff_c::FRESULT_FR_OK {
-            return Err(io::Error::other("ff f_mkdir error"));
+            return Err(io::Error::other("ff f_unlink error"));
         }
         Ok(())
     }
