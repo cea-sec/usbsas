@@ -11,14 +11,26 @@ env:
 
 jobs:
 
-  fmt:
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: install toolchain from rust-toolchain.toml
-        run: rustup toolchain install
+      - name: install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkgconf clang cmake protobuf-compiler \
+            libfuse3-dev libssl-dev libkrb5-dev libdbus-1-dev \
+            libudev-dev libseccomp-dev
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
       - name: cargo fmt
         run: cargo fmt --all --check
+      - name: cargo clippy
+        run: cargo clippy --workspace --locked
+      - name: build
+        run: cargo build --release --workspace --locked
+      - name: tests
+        run: cargo test --release --workspace --locked --exclude usbsas-usbsas
 
   audit:
     runs-on: ubuntu-latest
@@ -31,83 +43,21 @@ jobs:
       - name: cargo audit
         run: cargo audit
 
-
-  docker-image:
+  integration-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: build docker image
         run: docker build -t usbsas-builder:debian -f debian/Dockerfile .
-      - name: save docker image
-        run: docker save --output /tmp/usbsas-builder.tar usbsas-builder
-      - uses: actions/upload-artifact@v4
-        with:
-          name: usbsas-builder
-          path: /tmp/usbsas-builder.tar
-
-  clippy:
-    runs-on: ubuntu-latest
-    needs: docker-image
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: usbsas-builder
-          path: /tmp
-      - name: load docker image
-        run: docker load --input /tmp/usbsas-builder.tar
-      - name: clippy
-        run: |
-          docker run -t -u $(id -u):$(id -g) -v $(pwd)/:/SRC \
-          --env CARGO_HOME=/SRC/target/.cargo \
-          usbsas-builder:debian \
-          cargo clippy --all
-
-  build-and-tests:
-    runs-on: ubuntu-latest
-    needs: docker-image
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: usbsas-builder
-          path: /tmp
-      - name: load docker image
-        run: docker load --input /tmp/usbsas-builder.tar
       - name: build
         run: |
           docker run -t -u $(id -u):$(id -g) -v $(pwd)/:/SRC \
           --env CARGO_HOME=/SRC/target/.cargo \
           usbsas-builder:debian \
-          cargo build --release --all
-      - name: tests
-        run: |
-          docker run -t -u $(id -u):$(id -g) -v $(pwd)/:/SRC \
-          --env CARGO_HOME=/SRC/target/.cargo \
-          usbsas-builder:debian \
-          cargo test --release --all --exclude usbsas-usbsas
-
-  integration-tests:
-    runs-on: ubuntu-latest
-    needs: docker-image
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: usbsas-builder
-          path: /tmp
-      - name: load docker image
-        run: docker load --input /tmp/usbsas-builder.tar
-      - name: build
-        run: |
-          docker run -t -u $(id -u):$(id -g) -v $(pwd)/:/SRC \
-          --env CARGO_HOME=/SRC/target/.cargo \
-          usbsas-builder:debian \
-          cargo build --release --all --features mock,integration-tests,usbsas-net/allow-http
+          cargo build --release --workspace --locked --features mock,integration-tests,usbsas-net/allow-http
       - name: integration tests
         run: |
           docker run -t -u $(id -u):$(id -g) -v $(pwd)/:/SRC \
           --env CARGO_HOME=/SRC/target/.cargo \
           usbsas-builder:debian \
-          cargo test --release -p usbsas-usbsas --features integration-tests
-
+          cargo test --release -p usbsas-usbsas --locked --features integration-tests
