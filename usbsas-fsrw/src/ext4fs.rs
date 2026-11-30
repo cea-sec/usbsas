@@ -1,5 +1,5 @@
-use crate::FSRead;
 use crate::{Error, Result};
+use crate::{FSRead, check_read_offset};
 use ext4_view::{Ext4Read, FileType as Ext4FileType};
 use std::cell::RefCell;
 use std::io::{Read, Seek, SeekFrom};
@@ -24,6 +24,11 @@ impl<T: Read + Seek> Ext4Read for SharedReader<T> {
     }
 }
 
+/// ext4-view only takes absolute paths: "" is the root dir, like "/".
+fn abs_path(path: &str) -> &str {
+    if path.is_empty() { "/" } else { path }
+}
+
 fn ftype(ft: Ext4FileType) -> FileType {
     match ft {
         Ext4FileType::Regular => FileType::Regular,
@@ -46,13 +51,13 @@ impl<T: Read + Seek + 'static> FSRead<T> for Ext4<T> {
     }
 
     fn get_attr(&mut self, path: &str) -> Result<(FileType, u64, i64)> {
-        let md = self.fs.symlink_metadata(path)?;
+        let md = self.fs.symlink_metadata(abs_path(path))?;
         Ok((ftype(md.file_type()), md.len(), md.modified().seconds()))
     }
 
     fn read_dir(&mut self, path: &str) -> Result<Vec<FileInfo>> {
         let mut files_info = vec![];
-        for entry in self.fs.read_dir(path)? {
+        for entry in self.fs.read_dir(abs_path(path))? {
             let entry = entry?;
             let name = entry.file_name();
             if name == "." || name == ".." || name == "lost+found" {
@@ -84,6 +89,7 @@ impl<T: Read + Seek + 'static> FSRead<T> for Ext4<T> {
         bytes_to_read: u64,
     ) -> Result<u64> {
         let mut file = self.fs.open(path)?;
+        check_read_offset(path, offset, file.metadata().len())?;
         file.seek_to(offset)?;
 
         let len = usize::try_from(bytes_to_read)
@@ -116,5 +122,180 @@ impl<T: Read + Seek + 'static> FSRead<T> for Ext4<T> {
             .borrow_mut()
             .take()
             .ok_or_else(|| Error::FSError("ext4 reader was taken".into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_utils::{big_bin, image};
+    use std::io::Cursor;
+
+    fn mount() -> Ext4<Cursor<Vec<u8>>> {
+        Ext4::new(image("ext4.img"), 512).unwrap()
+    }
+
+    fn sorted(mut files: Vec<FileInfo>) -> Vec<(String, FileType, u64, i64)> {
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        files
+            .into_iter()
+            .map(|f| (f.path.clone(), f.ftype(), f.size, f.timestamp))
+            .collect()
+    }
+
+    #[test]
+    fn read_dir_root() {
+        let mut fs = mount();
+        // ".", ".." and "lost+found" are hidden, the non UTF-8 name is
+        // skipped, the symlink is reported as Other
+        assert_eq!(
+            sorted(fs.read_dir("/").unwrap()),
+            [
+                ("/dir".into(), FileType::Directory, 1024, 1_650_000_000),
+                ("/empty.txt".into(), FileType::Regular, 0, 1_600_000_000),
+                ("/hello.txt".into(), FileType::Regular, 13, 1_700_000_000),
+                ("/link".into(), FileType::Other, 9, 1_700_000_000),
+            ]
+        );
+        // Same with an empty path
+        assert_eq!(
+            sorted(fs.read_dir("").unwrap()),
+            sorted(fs.read_dir("/").unwrap())
+        );
+    }
+
+    #[test]
+    fn read_dir_nested() {
+        let mut fs = mount();
+        assert_eq!(
+            sorted(fs.read_dir("/dir/").unwrap()),
+            [
+                (
+                    "/dir/big.bin".into(),
+                    FileType::Regular,
+                    200 * 1024,
+                    1_650_000_100
+                ),
+                (
+                    "/dir/nested".into(),
+                    FileType::Directory,
+                    1024,
+                    1_650_000_300
+                ),
+            ]
+        );
+        assert_eq!(
+            sorted(fs.read_dir("/dir/nested").unwrap()),
+            [(
+                "/dir/nested/deep.txt".into(),
+                FileType::Regular,
+                5,
+                1_650_000_200
+            )]
+        );
+    }
+
+    #[test]
+    fn read_dir_errors() {
+        let mut fs = mount();
+        assert!(fs.read_dir("/nope").is_err());
+        assert!(fs.read_dir("/hello.txt").is_err());
+    }
+
+    #[test]
+    fn get_attr() {
+        let mut fs = mount();
+        assert_eq!(
+            fs.get_attr("/hello.txt").unwrap(),
+            (FileType::Regular, 13, 1_700_000_000)
+        );
+        assert_eq!(
+            fs.get_attr("/dir/nested/deep.txt").unwrap(),
+            (FileType::Regular, 5, 1_650_000_200)
+        );
+        assert_eq!(fs.get_attr("/dir").unwrap().0, FileType::Directory);
+        assert_eq!(fs.get_attr("/").unwrap().0, FileType::Directory);
+        assert_eq!(fs.get_attr("").unwrap(), fs.get_attr("/").unwrap());
+        // Not followed
+        assert_eq!(fs.get_attr("/link").unwrap().0, FileType::Other);
+        assert!(fs.get_attr("/nope").is_err());
+        assert!(fs.get_attr("/hello.txt/nope").is_err());
+    }
+
+    #[test]
+    fn read_file() {
+        let mut fs = mount();
+        let mut buf = vec![0; 13];
+        assert_eq!(fs.read_file("/hello.txt", &mut buf, 0, 13).unwrap(), 13);
+        assert_eq!(&buf, b"hello usbsas\n");
+
+        // Offset, and less than asked at the end of the file
+        let mut buf = vec![0; 64];
+        assert_eq!(fs.read_file("/hello.txt", &mut buf, 6, 64).unwrap(), 7);
+        assert_eq!(&buf[..7], b"usbsas\n");
+
+        // At and past the end of the file
+        assert_eq!(fs.read_file("/hello.txt", &mut buf, 13, 64).unwrap(), 0);
+        assert!(fs.read_file("/hello.txt", &mut buf, 14, 64).is_err());
+        assert!(fs.read_file("/hello.txt", &mut buf, u64::MAX, 64).is_err());
+
+        assert_eq!(fs.read_file("/empty.txt", &mut buf, 0, 64).unwrap(), 0);
+    }
+
+    #[test]
+    fn read_file_bounded() {
+        let mut fs = mount();
+        // A buffer larger than asked: nothing more is read
+        let mut buf = vec![0; 64];
+        assert_eq!(fs.read_file("/hello.txt", &mut buf, 0, 5).unwrap(), 5);
+        assert_eq!(&buf[..5], b"hello");
+        assert!(buf[5..].iter().all(|&b| b == 0));
+
+        // A buffer smaller than asked: bounded by the buffer
+        let mut buf = vec![0; 4];
+        assert_eq!(fs.read_file("/hello.txt", &mut buf, 0, 13).unwrap(), 4);
+        assert_eq!(&buf, b"hell");
+    }
+
+    #[test]
+    fn read_big_file_in_chunks() {
+        let mut fs = mount();
+        let expected = big_bin();
+        // Chunks not aligned on the 1 KiB blocks
+        let mut content = Vec::new();
+        let mut buf = vec![0; 3000];
+        loop {
+            let n = fs
+                .read_file("/dir/big.bin", &mut buf, content.len() as u64, 3000)
+                .unwrap();
+            if n == 0 {
+                break;
+            }
+            content.extend_from_slice(&buf[..n as usize]);
+        }
+        assert_eq!(content, expected);
+    }
+
+    #[test]
+    fn read_file_errors() {
+        let mut fs = mount();
+        let mut buf = vec![0; 64];
+        assert!(fs.read_file("/nope", &mut buf, 0, 64).is_err());
+        assert!(fs.read_file("/dir", &mut buf, 0, 64).is_err());
+    }
+
+    #[test]
+    fn unmount_returns_reader() {
+        let img = image("ext4.img");
+        let len = img.get_ref().len();
+        let fs = Ext4::new(img, 512).unwrap();
+        let back = Box::new(fs).unmount_fs().unwrap();
+        assert_eq!(back.get_ref().len(), len);
+    }
+
+    #[test]
+    fn not_ext4() {
+        assert!(Ext4::new(Cursor::new(vec![0u8; 1024 * 1024]), 512).is_err());
+        assert!(Ext4::new(Cursor::new(vec![]), 512).is_err());
     }
 }

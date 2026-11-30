@@ -21,3 +21,6 @@ positioned-io2 = { version = "0.3", default-features = false }
 thiserror = "2.0"
 time = "0.3"
 usbsas-proto = { path = "../usbsas-proto" }
+
+[dev-dependencies]
+flate2 = { version = "1.1", features = ["zlib-rs"], default-features = false }

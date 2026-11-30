@@ -324,7 +324,8 @@ impl<T: Read + Seek> FatFs<T> {
     }
 
     /// Read at most `bytes_to_read` (bounded by `buf.len()`) at `offset` from
-    /// file in `path `into `buf`. Returns the number of bytes read.
+    /// file in `path `into `buf`. Returns the number of bytes read. An
+    /// `offset` past the end of the file is an error.
     pub fn read_file(
         &self,
         path: &str,
@@ -349,6 +350,12 @@ impl<T: Read + Seek> FatFs<T> {
         }
         // closed on drop
         let mut file = FatFile::<T>::new(fp);
+        if offset > file.inner.obj.objsize {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "ff read_file: offset past the end of the file",
+            ));
+        }
         if unsafe { ff_c::f_lseek(&mut file.inner, offset) } != ff_c::FRESULT_FR_OK {
             return Err(io::Error::other("ff f_lseek error"));
         }
@@ -440,7 +447,7 @@ impl<T: Read + Write + Seek> FatFs<T> {
     pub fn remove_file(&mut self, path: &str) -> Result<(), io::Error> {
         let fname = str_to_utf16(path)?;
         if unsafe { ff_c::f_unlink(fname.as_ptr()) } != ff_c::FRESULT_FR_OK {
-            return Err(io::Error::other("ff f_mkdir error"));
+            return Err(io::Error::other("ff f_unlink error"));
         }
         Ok(())
     }
@@ -624,6 +631,21 @@ mod tests {
             .unwrap();
         assert_eq!(n, 100);
         assert!(buf.iter().all(|&b| b == 0x42));
+    }
+
+    #[test]
+    fn read_file_end() {
+        let _l = lock();
+        let fs = FatFs::new(make_image(b"0123456789"), SS).unwrap();
+        let mut buf = vec![0; 100];
+        // Less than asked at the end, nothing at the end, error past it
+        assert_eq!(fs.read_file("/dir/file.txt", &mut buf, 8, 100).unwrap(), 2);
+        assert_eq!(&buf[..2], b"89");
+        assert_eq!(fs.read_file("/dir/file.txt", &mut buf, 10, 100).unwrap(), 0);
+        let err = fs
+            .read_file("/dir/file.txt", &mut buf, 11, 100)
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
     }
 
     #[test]

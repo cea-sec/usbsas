@@ -1,5 +1,5 @@
 use crate::{Error, Result};
-use crate::{FSRead, FSWrite, WriteSeek};
+use crate::{FSRead, FSWrite, WriteSeek, check_read_offset};
 use ntfs::NtfsReadSeek;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -76,10 +76,11 @@ fn ntfs_file_from_path<'a, T: Read + Seek>(
     path: &str,
     file_cache: &mut HashMap<String, u64>,
 ) -> Result<ntfs::NtfsFile<'a>> {
+    let path = path.trim_end_matches('/');
     if let Some(file_record_number) = file_cache.get(path) {
         return Ok(fs.file(reader, *file_record_number)?);
     }
-    let split_path = path.trim_end_matches('/').split('/');
+    let split_path = path.split('/');
     let mut cur_file = fs.root_directory(reader)?;
     let mut absolute_cur_path = String::from("");
 
@@ -174,6 +175,11 @@ fn ntfs_file_size<T: Read + Seek>(ntfs_file: &ntfs::NtfsFile, reader: &mut T) ->
 
 impl<T: Read + Seek> FSRead<T> for NTFS<T> {
     fn new(mut reader: T, _sector_size: u32) -> Result<Self> {
+        // The ntfs crate panics (unreachable!) instead of returning an error
+        // when the boot sector is truncated
+        if reader.seek(SeekFrom::End(0))? < 512 {
+            return Err(Error::FSError("ntfs: volume too small".into()));
+        }
         let fs = ntfs::Ntfs::new(&mut reader)?;
         let mut file_cache = HashMap::new();
         let root_dir = fs.root_directory(&mut reader)?;
@@ -264,6 +270,7 @@ impl<T: Read + Seek> FSRead<T> for NTFS<T> {
             }
         };
         let mut data_value = data_item.to_attribute()?.value(&mut self.reader)?;
+        check_read_offset(path, offset, data_value.len())?;
         data_value.seek(&mut self.reader, SeekFrom::Start(offset))?;
 
         let len = usize::try_from(bytes_to_read)
@@ -376,5 +383,120 @@ mod tests {
         );
         assert_eq!(&buf[..2], b"nt");
         assert!(buf[2..].iter().all(|&b| b == 0));
+    }
+
+    /// /hello.txt, /dir/big.bin (non resident data), /empty
+    fn make_image() -> NTFS<Cursor<Vec<u8>>> {
+        let disk = Cursor::new(vec![0u8; SIZE as usize]);
+        let mut writer = Box::new(NTFS3G::mkfs(disk, 512, SIZE / 512, None).unwrap());
+        writer.newdir("/dir", 1_650_000_000).unwrap();
+        {
+            let mut file = writer.newfile("/dir/big.bin", 1_650_000_100).unwrap();
+            file.write_all(&crate::test_utils::big_bin()).unwrap();
+        }
+        {
+            let mut file = writer.newfile("/hello.txt", 1_700_000_000).unwrap();
+            file.write_all(b"hello usbsas\n").unwrap();
+        }
+        writer.newfile("/empty", 1_600_000_000).unwrap();
+        let mut disk = writer.unmount_fs().unwrap();
+        disk.set_position(0);
+        NTFS::new(disk, 512).unwrap()
+    }
+
+    #[test]
+    fn read_big_file_in_chunks() {
+        let mut reader = make_image();
+        assert_eq!(
+            reader.get_attr("/dir/big.bin").unwrap(),
+            (FileType::Regular, 200 * 1024, 1_650_000_100)
+        );
+        let mut content = Vec::new();
+        let mut buf = vec![0; 3000];
+        loop {
+            let n = reader
+                .read_file("/dir/big.bin", &mut buf, content.len() as u64, 3000)
+                .unwrap();
+            if n == 0 {
+                break;
+            }
+            content.extend_from_slice(&buf[..n as usize]);
+        }
+        assert_eq!(content, crate::test_utils::big_bin());
+    }
+
+    #[test]
+    fn read_file() {
+        let mut reader = make_image();
+        let mut buf = vec![0; 64];
+        // Less than asked at the end of the file
+        assert_eq!(reader.read_file("/hello.txt", &mut buf, 6, 64).unwrap(), 7);
+        assert_eq!(&buf[..7], b"usbsas\n");
+        // At and past the end of the file
+        assert_eq!(reader.read_file("/hello.txt", &mut buf, 13, 64).unwrap(), 0);
+        assert!(reader.read_file("/hello.txt", &mut buf, 14, 64).is_err());
+        assert!(reader.read_file("/empty", &mut buf, 1, 64).is_err());
+        assert_eq!(reader.read_file("/empty", &mut buf, 0, 64).unwrap(), 0);
+        // A buffer smaller than asked: bounded by the buffer
+        let mut buf = vec![0; 4];
+        assert_eq!(reader.read_file("/hello.txt", &mut buf, 0, 13).unwrap(), 4);
+        assert_eq!(&buf, b"hell");
+
+        assert!(reader.read_file("/nope", &mut buf, 0, 4).is_err());
+        assert!(reader.read_file("/dir", &mut buf, 0, 4).is_err());
+    }
+
+    #[test]
+    fn get_attr_and_read_dir() {
+        let mut reader = make_image();
+        assert_eq!(reader.get_attr("/").unwrap().0, FileType::Directory);
+        assert_eq!(
+            reader.get_attr("/hello.txt").unwrap(),
+            (FileType::Regular, 13, 1_700_000_000)
+        );
+        assert_eq!(
+            reader.get_attr("/empty").unwrap(),
+            (FileType::Regular, 0, 1_600_000_000)
+        );
+        // Trailing slash
+        assert_eq!(
+            reader.get_attr("/dir/").unwrap(),
+            (FileType::Directory, 0, 1_650_000_000)
+        );
+        let mut root: Vec<_> = reader
+            .read_dir("")
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.path, f.size))
+            .collect();
+        root.sort();
+        assert_eq!(
+            root,
+            [
+                ("/dir".into(), 0),
+                ("/empty".into(), 0),
+                ("/hello.txt".into(), 13)
+            ]
+        );
+        assert!(reader.read_dir("/nope").is_err());
+        assert!(reader.read_dir("/hello.txt").is_err());
+    }
+
+    #[test]
+    fn writer_errors() {
+        let disk = Cursor::new(vec![0u8; SIZE as usize]);
+        let mut writer = NTFS3G::mkfs(disk, 512, SIZE / 512, None).unwrap();
+        assert!(writer.newdir("/a/b", 0).is_err());
+        assert!(writer.newfile("/a/b", 0).is_err());
+        assert!(writer.removefile("/nope").is_err());
+        // Volume too small
+        let disk = Cursor::new(vec![0u8; 64 * 1024]);
+        assert!(NTFS3G::mkfs(disk, 512, 128, None).is_err());
+    }
+
+    #[test]
+    fn not_ntfs() {
+        assert!(NTFS::new(Cursor::new(vec![0u8; 1024 * 1024]), 512).is_err());
+        assert!(NTFS::new(Cursor::new(vec![]), 512).is_err());
     }
 }

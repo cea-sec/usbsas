@@ -125,12 +125,187 @@ impl<T: Read + Write + Seek> FSWrite<T> for ExFatFsWriter<T> {
         log::trace!("set timestamp");
         self.fs
             .set_timestamp(path, timestamp)
-            .map_err(|err| Error::FSError(format!("Couldn't rm file {path}: {err}")))?;
+            .map_err(|err| Error::FSError(format!("Couldn't set timestamp of {path}: {err}")))?;
         Ok(())
     }
 
     fn unmount_fs(self: Box<Self>) -> Result<T> {
         log::trace!("unmount_fs");
         Ok(self.fs.into_inner()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{io::Cursor, sync::Mutex};
+
+    // ff has a single global volume: serialize tests
+    static LOCK: Mutex<()> = Mutex::new(());
+
+    fn lock() -> std::sync::MutexGuard<'static, ()> {
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    const SS: u64 = 512;
+    const COUNT: u64 = 16384; // 8 MiB
+
+    fn mkfs() -> ExFatFsWriter<Cursor<Vec<u8>>> {
+        let disk = Cursor::new(vec![0; (SS * COUNT) as usize]);
+        ExFatFsWriter::mkfs(disk, SS, COUNT, Some(FsType::Exfat)).unwrap()
+    }
+
+    /// /dir/, /dir/file.txt, /dir/nested/, /root.txt (FAT timestamps have a
+    /// 2 seconds resolution)
+    fn make_image() -> Cursor<Vec<u8>> {
+        let mut writer = mkfs();
+        writer.newdir("/dir", 1_650_000_000).unwrap();
+        writer.newdir("/dir/nested", 1_650_000_100).unwrap();
+        {
+            let mut file = writer.newfile("/dir/file.txt", 0).unwrap();
+            file.write_all(b"hello exfat").unwrap();
+        }
+        writer.settimestamp("/dir/file.txt", 1_700_000_000).unwrap();
+        {
+            let mut file = writer.newfile("/root.txt", 0).unwrap();
+            file.write_all(b"root").unwrap();
+        }
+        writer.settimestamp("/root.txt", 1_600_000_000).unwrap();
+        let mut disk = Box::new(writer).unmount_fs().unwrap();
+        disk.set_position(0);
+        disk
+    }
+
+    fn sorted(mut files: Vec<FileInfo>) -> Vec<(String, FileType, u64, i64)> {
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        files
+            .into_iter()
+            .map(|f| (f.path.clone(), f.ftype(), f.size, f.timestamp))
+            .collect()
+    }
+
+    #[test]
+    fn mkfs_rejects_non_exfat() {
+        let _l = lock();
+        for fstype in [None, Some(FsType::Fat), Some(FsType::Ntfs)] {
+            let disk = Cursor::new(vec![0; (SS * COUNT) as usize]);
+            assert!(ExFatFsWriter::mkfs(disk, SS, COUNT, fstype).is_err());
+        }
+        // Sizes that don't fit in u32
+        let disk = Cursor::new(vec![0; (SS * COUNT) as usize]);
+        assert!(ExFatFsWriter::mkfs(disk, SS, u64::MAX, Some(FsType::Exfat)).is_err());
+    }
+
+    #[test]
+    fn roundtrip() {
+        let _l = lock();
+        let mut reader = ExFatFsReader::new(make_image(), SS as u32).unwrap();
+
+        assert_eq!(
+            sorted(reader.read_dir("/").unwrap()),
+            [
+                ("/dir".into(), FileType::Directory, 0, 1_650_000_000),
+                ("/root.txt".into(), FileType::Regular, 4, 1_600_000_000),
+            ]
+        );
+        assert_eq!(
+            sorted(reader.read_dir("/dir/").unwrap()),
+            [
+                ("/dir/file.txt".into(), FileType::Regular, 11, 1_700_000_000),
+                ("/dir/nested".into(), FileType::Directory, 0, 1_650_000_100),
+            ]
+        );
+        assert!(reader.read_dir("/dir/nested").unwrap().is_empty());
+
+        // Root dir can't be stat'ed by ff
+        assert_eq!(reader.get_attr("/").unwrap(), (FileType::Directory, 0, 0));
+        assert_eq!(reader.get_attr("").unwrap(), (FileType::Directory, 0, 0));
+        assert_eq!(
+            reader.get_attr("/dir/file.txt").unwrap(),
+            (FileType::Regular, 11, 1_700_000_000)
+        );
+        assert_eq!(
+            reader.get_attr("/dir").unwrap(),
+            (FileType::Directory, 0, 1_650_000_000)
+        );
+
+        let mut buf = vec![0; 64];
+        assert_eq!(
+            reader.read_file("/dir/file.txt", &mut buf, 6, 64).unwrap(),
+            5
+        );
+        assert_eq!(&buf[..5], b"exfat");
+        // At and past the end of the file
+        assert_eq!(
+            reader.read_file("/dir/file.txt", &mut buf, 11, 64).unwrap(),
+            0
+        );
+        assert!(reader.read_file("/dir/file.txt", &mut buf, 12, 64).is_err());
+        // A buffer larger than asked: nothing more is read
+        let mut buf = vec![0; 64];
+        assert_eq!(
+            reader.read_file("/dir/file.txt", &mut buf, 0, 5).unwrap(),
+            5
+        );
+        assert_eq!(&buf[..5], b"hello");
+        assert!(buf[5..].iter().all(|&b| b == 0));
+
+        let back = Box::new(reader).unmount_fs().unwrap();
+        assert_eq!(back.get_ref().len(), (SS * COUNT) as usize);
+    }
+
+    #[test]
+    fn errors() {
+        let _l = lock();
+        let mut reader = ExFatFsReader::new(make_image(), SS as u32).unwrap();
+        let mut buf = vec![0; 64];
+        assert!(reader.get_attr("/nope").is_err());
+        assert!(reader.read_dir("/nope").is_err());
+        assert!(reader.read_dir("/root.txt").is_err());
+        assert!(reader.read_file("/nope", &mut buf, 0, 64).is_err());
+        assert!(reader.read_file("/dir", &mut buf, 0, 64).is_err());
+    }
+
+    #[test]
+    fn writer_errors() {
+        let _l = lock();
+        let mut writer = mkfs();
+        // Parent doesn't exist
+        assert!(writer.newdir("/a/b", 0).is_err());
+        assert!(writer.newfile("/a/b", 0).is_err());
+        assert!(writer.removefile("/nope").is_err());
+        assert!(writer.settimestamp("/nope", 0).is_err());
+        // Creating an existing directory is not an error
+        writer.newdir("/a", 0).unwrap();
+        writer.newdir("/a", 0).unwrap();
+    }
+
+    #[test]
+    fn remove_file() {
+        let _l = lock();
+        let mut writer = mkfs();
+        {
+            let mut file = writer.newfile("/a.txt", 0).unwrap();
+            file.write_all(b"bye").unwrap();
+        }
+        writer.removefile("/a.txt").unwrap();
+        // Created again with the same name
+        {
+            let mut file = writer.newfile("/a.txt", 0).unwrap();
+            file.write_all(b"again").unwrap();
+        }
+        let mut disk = Box::new(writer).unmount_fs().unwrap();
+        disk.set_position(0);
+
+        let mut reader = ExFatFsReader::new(disk, SS as u32).unwrap();
+        assert_eq!(reader.read_dir("/").unwrap().len(), 1);
+        assert_eq!(reader.get_attr("/a.txt").unwrap().1, 5);
+    }
+
+    #[test]
+    fn not_exfat() {
+        let _l = lock();
+        let disk = Cursor::new(vec![0; (SS * COUNT) as usize]);
+        assert!(ExFatFsReader::new(disk, SS as u32).is_err());
     }
 }

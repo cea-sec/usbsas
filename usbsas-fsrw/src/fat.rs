@@ -1,7 +1,7 @@
 //! FAT12/16/32 filesystem
 
 use crate::{Error, Result};
-use crate::{FSRead, FSWrite, WriteSeek};
+use crate::{FSRead, FSWrite, WriteSeek, check_read_offset};
 use fscommon::BufStream;
 use std::{
     cell::{Cell, RefCell},
@@ -267,6 +267,10 @@ impl<T: Read + Seek> FSRead<T> for FatReader<T> {
             .root_dir()
             .open_file(path)
             .map_err(|err| Error::FSError(format!("fatfs: couldn't open {path}: {err}")))?;
+        let size = file
+            .seek(SeekFrom::End(0))
+            .map_err(|err| Error::FSError(format!("fatfs: couldn't seek in {path}: {err}")))?;
+        check_read_offset(path, offset, size)?;
         file.seek(SeekFrom::Start(offset))
             .map_err(|err| Error::FSError(format!("fatfs: couldn't seek in {path}: {err}")))?;
 
@@ -477,5 +481,226 @@ mod tests {
         let mut reader = FatReader::new(disk, 512).unwrap();
         assert!(reader.get_attr("/a.txt").is_err());
         assert!(reader.read_dir("/").unwrap().is_empty());
+    }
+
+    fn dt(y: u16, mo: u16, d: u16, h: u16, mi: u16, sec: u16) -> fatfs::DateTime {
+        fatfs::DateTime {
+            date: fatfs::Date {
+                year: y,
+                month: mo,
+                day: d,
+            },
+            time: fatfs::Time {
+                hour: h,
+                min: mi,
+                sec,
+                millis: 0,
+            },
+        }
+    }
+
+    fn fields(dt: fatfs::DateTime) -> (u16, u16, u16, u16, u16, u16) {
+        (
+            dt.date.year,
+            dt.date.month,
+            dt.date.day,
+            dt.time.hour,
+            dt.time.min,
+            dt.time.sec,
+        )
+    }
+
+    #[test]
+    fn datetime_conversions() {
+        // 2023-11-14 22:13:20 UTC
+        assert_eq!(
+            fields(unix_ts_to_fat_datetime(1_700_000_000)),
+            (2023, 11, 14, 22, 13, 20)
+        );
+        assert_eq!(
+            fat_datetime_to_unix_ts(dt(2023, 11, 14, 22, 13, 20)),
+            1_700_000_000
+        );
+        assert_eq!(
+            fat_datetime_to_unix_ts(unix_ts_to_fat_datetime(DOS_EPOCH)),
+            DOS_EPOCH
+        );
+        // Years out of the FAT range are clamped (only the year)
+        assert_eq!(fields(unix_ts_to_fat_datetime(0)), (1980, 1, 1, 0, 0, 0));
+        assert_eq!(fields(unix_ts_to_fat_datetime(5_000_000_000)).0, 2107);
+        // Not representable at all: the FAT epoch
+        assert_eq!(
+            fields(unix_ts_to_fat_datetime(i64::MAX)),
+            (1980, 1, 1, 0, 0, 0)
+        );
+        assert_eq!(
+            fields(unix_ts_to_fat_datetime(i64::MIN)),
+            (1980, 1, 1, 0, 0, 0)
+        );
+        // Invalid values read from a (malicious) file system don't panic:
+        // invalid month falls back to January, invalid time of day to
+        // midnight, invalid date to 1980-01-01
+        assert_eq!(
+            fat_datetime_to_unix_ts(dt(2023, 13, 14, 22, 13, 20)),
+            fat_datetime_to_unix_ts(dt(2023, 1, 14, 22, 13, 20))
+        );
+        assert_eq!(
+            fat_datetime_to_unix_ts(dt(2023, 11, 14, 24, 60, 60)),
+            fat_datetime_to_unix_ts(dt(2023, 11, 14, 0, 0, 0))
+        );
+        assert_eq!(fat_datetime_to_unix_ts(dt(2023, 2, 30, 0, 0, 0)), DOS_EPOCH);
+    }
+
+    /// /dir/, /dir/nested/, /dir/nested/deep.txt, /dir/big.bin (spans several
+    /// clusters), /Hello.txt
+    fn make_image() -> FatReader<Cursor<Vec<u8>>> {
+        let mut writer = mkfs();
+        writer.newdir("/dir", 1_650_000_000).unwrap();
+        writer.newdir("/dir/nested", 1_650_000_100).unwrap();
+        {
+            let mut f = writer
+                .newfile("/dir/nested/deep.txt", 1_650_000_200)
+                .unwrap();
+            f.write_all(b"deep\n").unwrap();
+        }
+        {
+            let mut f = writer.newfile("/dir/big.bin", 1_650_000_300).unwrap();
+            f.write_all(&crate::test_utils::big_bin()).unwrap();
+        }
+        {
+            let mut f = writer.newfile("/Hello.txt", 1_700_000_000).unwrap();
+            f.write_all(b"hello usbsas\n").unwrap();
+        }
+        let disk = Box::new(writer).unmount_fs().unwrap();
+        FatReader::new(disk, 512).unwrap()
+    }
+
+    /// Sorted (path, type, size, timestamp). Timestamps of directories are
+    /// left out (0), see `dir_timestamp_kept`.
+    fn sorted(mut files: Vec<FileInfo>) -> Vec<(String, FileType, u64, i64)> {
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        files
+            .into_iter()
+            .map(|f| {
+                let ts = if f.ftype() == FileType::Directory {
+                    0
+                } else {
+                    f.timestamp
+                };
+                (f.path.clone(), f.ftype(), f.size, ts)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn read_dir_nested() {
+        let mut reader = make_image();
+        assert_eq!(
+            sorted(reader.read_dir("").unwrap()),
+            sorted(reader.read_dir("/").unwrap())
+        );
+        // "." and ".." are hidden
+        assert_eq!(
+            sorted(reader.read_dir("/dir/").unwrap()),
+            [
+                (
+                    "/dir/big.bin".into(),
+                    FileType::Regular,
+                    200 * 1024,
+                    1_650_000_300
+                ),
+                ("/dir/nested".into(), FileType::Directory, 0, 0),
+            ]
+        );
+        assert_eq!(
+            sorted(reader.read_dir("/dir/nested").unwrap()),
+            [(
+                "/dir/nested/deep.txt".into(),
+                FileType::Regular,
+                5,
+                1_650_000_200
+            )]
+        );
+        assert!(reader.read_dir("/nope").is_err());
+        assert!(reader.read_dir("/Hello.txt").is_err());
+    }
+
+    #[test]
+    fn get_attr() {
+        let mut reader = make_image();
+        assert_eq!(reader.get_attr("/").unwrap(), (FileType::Directory, 0, 0));
+        assert_eq!(reader.get_attr("").unwrap(), (FileType::Directory, 0, 0));
+        assert_eq!(
+            reader.get_attr("/dir/nested/deep.txt").unwrap(),
+            (FileType::Regular, 5, 1_650_000_200)
+        );
+        // Trailing slash on a dir
+        assert_eq!(
+            reader.get_attr("/dir/nested/").unwrap().0,
+            FileType::Directory
+        );
+        // FAT names are case insensitive
+        assert_eq!(reader.get_attr("/hello.TXT").unwrap().1, 13);
+        assert!(reader.get_attr("/nope").is_err());
+        assert!(reader.get_attr("/nope/deep.txt").is_err());
+    }
+
+    #[test]
+    fn read_file() {
+        let mut reader = make_image();
+        let mut buf = vec![0; 64];
+        // Less than asked at the end of the file
+        assert_eq!(reader.read_file("/Hello.txt", &mut buf, 6, 64).unwrap(), 7);
+        assert_eq!(&buf[..7], b"usbsas\n");
+        // At and past the end of the file
+        assert_eq!(reader.read_file("/Hello.txt", &mut buf, 13, 64).unwrap(), 0);
+        assert!(reader.read_file("/Hello.txt", &mut buf, 14, 64).is_err());
+        assert!(
+            reader
+                .read_file("/Hello.txt", &mut buf, u64::MAX, 64)
+                .is_err()
+        );
+        // A buffer smaller than asked: bounded by the buffer
+        let mut buf = vec![0; 4];
+        assert_eq!(reader.read_file("/Hello.txt", &mut buf, 0, 13).unwrap(), 4);
+        assert_eq!(&buf, b"hell");
+
+        assert!(reader.read_file("/nope", &mut buf, 0, 4).is_err());
+        assert!(reader.read_file("/dir", &mut buf, 0, 4).is_err());
+    }
+
+    #[test]
+    fn read_big_file_in_chunks() {
+        let mut reader = make_image();
+        let mut content = Vec::new();
+        let mut buf = vec![0; 3000];
+        loop {
+            let n = reader
+                .read_file("/dir/big.bin", &mut buf, content.len() as u64, 3000)
+                .unwrap();
+            if n == 0 {
+                break;
+            }
+            content.extend_from_slice(&buf[..n as usize]);
+        }
+        assert_eq!(content, crate::test_utils::big_bin());
+    }
+
+    #[test]
+    fn writer_errors() {
+        let mut writer = mkfs();
+        assert!(writer.newdir("/a/b", 0).is_err());
+        assert!(writer.newfile("/a/b", 0).is_err());
+        assert!(writer.removefile("/nope").is_err());
+        // Sector size doesn't fit in u16, sector count in u32
+        let disk = Cursor::new(vec![0u8; 1024 * 1024]);
+        assert!(FatWriter::mkfs(disk.clone(), 1 << 16, 2048, Some(FsType::Fat)).is_err());
+        assert!(FatWriter::mkfs(disk, 512, u64::MAX, Some(FsType::Fat)).is_err());
+    }
+
+    #[test]
+    fn not_fat() {
+        assert!(FatReader::new(Cursor::new(vec![0u8; 1024 * 1024]), 512).is_err());
+        assert!(FatReader::new(Cursor::new(vec![]), 512).is_err());
     }
 }
