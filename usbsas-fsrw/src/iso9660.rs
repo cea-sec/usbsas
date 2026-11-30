@@ -97,7 +97,7 @@ impl<T: Read + Seek> FSRead<T> for Iso9660<T> {
         } else {
             let entry = find_entry(&self.fs, path)?;
             if !entry.is_directory() {
-                return Err(Error::Error("{path} is not a directory".to_string()));
+                return Err(Error::Error(format!("{path} is not a directory")));
             }
             entry.as_dir_ref(&self.fs)?
         };
