@@ -222,7 +222,7 @@ impl GUI {
                 return self.status_stream();
             }
             Response::Report(res) => {
-                self.report = ok_or_err!(self, res);
+                self.report = ok_or_err!(self, res).map(|report| *report);
                 if let Some(ref report) = self.report {
                     log::debug!("{:#?}", report);
                     if let Some(ref report_conf) = self.config.report
@@ -568,7 +568,7 @@ impl GUI {
                             chunks.into_report()
                         }
                         .await;
-                        Response::Report(res.map_err(err_str))
+                        Response::Report(res.map(|report| report.map(Box::new)).map_err(err_str))
                     });
                 }
             }

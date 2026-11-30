@@ -14,17 +14,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions-rs/toolchain@v1
-        with:
-          toolchain: stable
       - name: Build packages and live ISO
         run: |
-          cd debian && \
-          docker build -t usbsas-builder:debian -f Dockerfile . && \
-          docker run -t -u $(id -u):$(id -g) -v $(pwd)/../:/SRC  \
+          docker build -t usbsas-builder:debian -f debian/Dockerfile . && \
+          docker run -t -u $(id -u):$(id -g) -v $(pwd):/SRC  \
             --env CARGO_HOME=/SRC/target/.cargo usbsas-builder:debian \
             make -C debian pkgs && \
-          docker run -t --privileged -v $(pwd)/../:/SRC  \
+          docker run -t --privileged -v $(pwd):/SRC  \
             --env CARGO_HOME=/SRC/target/.cargo usbsas-builder:debian \
             make SU= -C debian
       - name: Upload deb packages

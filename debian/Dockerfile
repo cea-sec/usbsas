@@ -21,7 +21,10 @@ RUN set -eux; \
     clamav-daemon \
     clamav-freshclam && \
     cargo install cargo-deb && \
-    rustup component add clippy; \
     freshclam
+
+# Install the toolchain pinned in rust-toolchain.toml
+COPY rust-toolchain.toml /tmp/toolchain/
+RUN cd /tmp/toolchain && rustup toolchain install && rm -rf /tmp/toolchain
 
 WORKDIR /SRC
