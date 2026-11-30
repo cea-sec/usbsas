@@ -122,7 +122,7 @@ integration and for releases (Debian trixie with all the dependencies,
 same result as the official packages, without installing anything on the host:
 
 ```shell
-$ docker build -t usbsas-builder:debian -f debian/Dockerfile debian
+$ docker build -t usbsas-builder:debian -f debian/Dockerfile .
 $ docker run -t -u $(id -u):$(id -g) -v $(pwd):/SRC \
       --env CARGO_HOME=/SRC/target/.cargo \
       usbsas-builder:debian \

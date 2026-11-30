@@ -15,10 +15,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: stable
-          components: rustfmt
+      - name: install toolchain from rust-toolchain.toml
+        run: rustup toolchain install
       - name: cargo fmt
         run: cargo fmt --all --check
 
@@ -26,9 +24,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: stable
+      - name: install toolchain from rust-toolchain.toml
+        run: rustup toolchain install
       - name: install cargo audit
         run: cargo install cargo-audit
       - name: cargo audit
@@ -40,7 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: build docker image
-        run: cd debian && docker build -t usbsas-builder:debian -f Dockerfile .
+        run: docker build -t usbsas-builder:debian -f debian/Dockerfile .
       - name: save docker image
         run: docker save --output /tmp/usbsas-builder.tar usbsas-builder
       - uses: actions/upload-artifact@v4
