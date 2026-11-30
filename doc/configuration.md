@@ -478,6 +478,12 @@ rejected files, each file read from the source with its size and SHA-256, the
 analysis results and the outcome of the transfer. Each session has an id
 (`USBSAS_SESSION_ID`), also written in the reports.
 
+Log messages contain strings coming from the devices and servers (file names,
+USB descriptor strings, error messages). To prevent them from forging log lines
+or messing with the terminal, line breaks, tabs and other control characters
+(including ESC), Unicode line separators and bidirectional text controls are
+escaped in every message: a newline is logged as `\n`, ESC as `\u{1b}`.
+
 Built with the `usbsas-utils/log-json` feature (see [build](./build.md#options)),
 processes log one JSON object per line, with the session id in a `transfer_id`
 field, which eases sending logs to a central log server.

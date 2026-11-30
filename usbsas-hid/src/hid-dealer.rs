@@ -287,7 +287,7 @@ fn handle_udev_events(
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    env_logger::init_from_env(env_logger::Env::default().filter_or("RUST_LOG", "info"));
+    usbsas_utils::log::init_logger_with("info");
 
     let matches = usbsas_utils::clap::new_usbsas_cmd("hid-dealer")
         .add_config_arg()

@@ -8,7 +8,6 @@ description = "Graphical User Interface for usbsas"
 [dependencies]
 bytesize = "2.7"
 clap = { version = "4.6", features = ["string"] }
-env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "thread-pool", "advanced", "image", "smol", "svg", "wayland", "canvas"] }
 libc = "0.2"
 log = "0.4"
