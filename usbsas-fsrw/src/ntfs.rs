@@ -76,10 +76,11 @@ fn ntfs_file_from_path<'a, T: Read + Seek>(
     path: &str,
     file_cache: &mut HashMap<String, u64>,
 ) -> Result<ntfs::NtfsFile<'a>> {
+    let path = path.trim_end_matches('/');
     if let Some(file_record_number) = file_cache.get(path) {
         return Ok(fs.file(reader, *file_record_number)?);
     }
-    let split_path = path.trim_end_matches('/').split('/');
+    let split_path = path.split('/');
     let mut cur_file = fs.root_directory(reader)?;
     let mut absolute_cur_path = String::from("");
 
