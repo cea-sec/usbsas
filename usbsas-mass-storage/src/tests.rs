@@ -536,6 +536,25 @@ fn comm_read_empty() {
     assert_eq!(ms.seek, 100);
 }
 
+#[test]
+fn comm_seek() {
+    let (mut ms, _dev2scsi) = comm(image(512), 512);
+    partition(&mut ms, 0, 10);
+    assert_eq!(ms.seek(SeekFrom::Start(1000)).unwrap(), 1000);
+    assert_eq!(ms.seek(SeekFrom::Current(24)).unwrap(), 1024);
+    assert_eq!(ms.seek(SeekFrom::Current(-1000)).unwrap(), 24);
+    assert_eq!(ms.seek(SeekFrom::Current(-24)).unwrap(), 0);
+    assert_eq!(ms.seek(SeekFrom::End(0)).unwrap(), 5120);
+    assert_eq!(ms.seek(SeekFrom::End(-120)).unwrap(), 5000);
+    assert_eq!(ms.stream_position().unwrap(), 5000);
+    // before the start: refused, the position doesn't move
+    assert!(ms.seek(SeekFrom::Current(-5001)).is_err());
+    assert!(ms.seek(SeekFrom::End(-5121)).is_err());
+    assert_eq!(ms.seek, 5000);
+    ms.seek(SeekFrom::Start(u64::MAX)).unwrap();
+    assert!(ms.seek(SeekFrom::Current(1)).is_err());
+}
+
 // MassStorageComm: cache
 
 #[test]

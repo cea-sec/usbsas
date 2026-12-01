@@ -328,7 +328,7 @@ impl Seek for MassStorageComm {
             SeekFrom::Start(pos) => {
                 self.seek = pos;
             }
-            SeekFrom::Current(pos) => match self.seek.checked_add(pos as u64) {
+            SeekFrom::Current(pos) => match self.seek.checked_add_signed(pos) {
                 Some(result) => {
                     self.seek = result;
                 }
