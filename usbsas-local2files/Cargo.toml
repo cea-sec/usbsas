@@ -15,4 +15,5 @@ usbsas-sandbox = { path = "../usbsas-sandbox" }
 usbsas-utils = { path = "../usbsas-utils" }
 
 [dev-dependencies]
+libc = "0.2"
 tempfile = "3.27"

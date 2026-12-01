@@ -6493,6 +6493,7 @@ dependencies = [
 name = "usbsas-local2files"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "log",
  "tempfile",
  "thiserror 2.0.21",
