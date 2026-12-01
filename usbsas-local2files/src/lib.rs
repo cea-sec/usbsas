@@ -3,11 +3,18 @@
 //!
 //! States: `Init` (read configuration, sandbox, wait for `OpenLocalDir`) ->
 //! `Running` (`GetAttr`, `ReadDir`, `ReadFile`) -> `End`.
+//!
+//! Request paths are relative to the opened directory and can't leave it: `..`
+//! components and symlinks are refused (symlinks aren't listed either), and only
+//! regular files are read. Landlock restricts the process to the configured
+//! directories on top of that.
 
-use log::{error, trace};
+use log::{error, trace, warn};
 use std::{
-    fs::{self, File},
+    fs::{self, File, Metadata},
     io::{Read, Seek, SeekFrom},
+    os::unix::fs::OpenOptionsExt,
+    path::PathBuf,
 };
 use thiserror::Error;
 use usbsas_comm::{ComRpFiles, ProtoRespCommon, ProtoRespFiles, ToFd};
@@ -126,8 +133,34 @@ impl RunningState {
         Ok(State::End)
     }
 
+    /// Path on the local file system of `path`, relative to the opened
+    /// directory `basename`, and its metadata. `..` components and symlinks
+    /// are refused.
+    ///
+    /// Every component is checked with `lstat`, a symlink swapped in after the
+    /// check is still followed (landlock confines it to the configured
+    /// directories).
+    fn local_path(basename: &str, path: &str) -> Result<(PathBuf, Metadata)> {
+        let mut local = PathBuf::from(basename);
+        let mut metadata = fs::metadata(&local)?;
+        for component in path.split('/') {
+            match component {
+                "" | "." => continue,
+                ".." => return Err(Error::Error(format!("invalid path '{path}'"))),
+                name => {
+                    local.push(name);
+                    metadata = fs::symlink_metadata(&local)?;
+                    if metadata.file_type().is_symlink() {
+                        return Err(Error::Error(format!("'{path}': symlink not supported")));
+                    }
+                }
+            }
+        }
+        Ok((local, metadata))
+    }
+
     fn getattr(&self, comm: &mut ComRpFiles, path: String) -> Result<()> {
-        let metadata = fs::metadata(format!("{}/{}", self.basename.trim_end_matches('/'), path))?;
+        let (_, metadata) = Self::local_path(&self.basename, &path)?;
         if let Ok(time) = metadata.modified()
             && (metadata.is_file() || metadata.is_dir())
         {
@@ -149,18 +182,25 @@ impl RunningState {
         let page = self
             .readdir_cache
             .page(&req, PAGE_MAX_SIZE as usize, |path| {
-                Self::read_dir(basename, path)
+                let (local, _) = Self::local_path(basename, path)?;
+                Self::read_dir(local, path)
             })?;
         comm.readdir(page)?;
         Ok(())
     }
 
-    /// Entries of `path` (relative to `basename`), sorted by path.
-    fn read_dir(basename: &str, path: &str) -> Result<Vec<FileInfo>> {
+    /// Entries of the directory `local`, whose path in the opened directory is
+    /// `path`, sorted by path. Only files and directories are listed (symlinks
+    /// aren't followed), and names that aren't valid UTF-8 are skipped.
+    fn read_dir(local: PathBuf, path: &str) -> Result<Vec<FileInfo>> {
         let mut filesinfo = vec![];
-        for entry in fs::read_dir(format!("{}/{}", basename.trim_end_matches('/'), path))? {
-            if let Ok(entry) = entry
-                && let Ok(metadata) = entry.metadata()
+        for entry in fs::read_dir(local)? {
+            let Ok(entry) = entry else { continue };
+            let Ok(name) = entry.file_name().into_string() else {
+                warn!("'{path}': skipped entry with a non UTF-8 name");
+                continue;
+            };
+            if let Ok(metadata) = entry.metadata()
                 && let Ok(time) = metadata.modified()
                 && (metadata.is_file() || metadata.is_dir())
             {
@@ -168,11 +208,7 @@ impl RunningState {
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or(std::time::Duration::new(0, 0));
                 filesinfo.push(FileInfo {
-                    path: format!(
-                        "{}/{}",
-                        path.trim_end_matches('/'),
-                        entry.file_name().into_string().unwrap()
-                    ),
+                    path: format!("{}/{name}", path.trim_end_matches('/')),
                     ftype: FileType::from(metadata.file_type()).into(),
                     size: metadata.len(),
                     timestamp: ts.as_secs() as i64,
@@ -200,7 +236,15 @@ impl RunningState {
         {
             file
         } else {
-            File::open(format!("{}/{}", self.basename.trim_end_matches('/'), path))?
+            let (local, _) = Self::local_path(&self.basename, &path)?;
+            let file = File::options()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(local)?;
+            if !file.metadata()?.is_file() {
+                return Err(Error::Error(format!("'{path}': not a regular file")));
+            }
+            file
         };
 
         file.seek(SeekFrom::Start(offset))?;
@@ -267,52 +311,4 @@ impl Local2Files {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::{Seek, SeekFrom};
-    use usbsas_comm::{Comm, SendRecv};
-
-    /// Running state on a temp dir holding `file` (1 KiB), and a comm whose
-    /// output is a temp file.
-    fn running() -> (tempfile::TempDir, RunningState, ComRpFiles) {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("file"), vec![0x42; 1024]).unwrap();
-        let state = RunningState {
-            basename: dir.path().to_string_lossy().into(),
-            opened_file: None,
-            readdir_cache: ReadDirCache::default(),
-        };
-        let comm = Comm::new(tempfile::tempfile().unwrap(), tempfile::tempfile().unwrap());
-        (dir, state, comm)
-    }
-
-    /// Responses written by the state.
-    fn responses(comm: &ComRpFiles) -> Vec<proto::files::Response> {
-        let mut output = comm.output().try_clone().unwrap();
-        output.seek(SeekFrom::Start(0)).unwrap();
-        let mut rx: Comm<(), File, File> = Comm::new(output, tempfile::tempfile().unwrap());
-        std::iter::from_fn(|| rx.recv().ok()).collect()
-    }
-
-    #[test]
-    fn readfile_max_size() {
-        let (_dir, mut state, mut comm) = running();
-        let err = state
-            .readfile(&mut comm, "file".into(), 0, READ_FILE_MAX_SIZE + 1)
-            .unwrap_err();
-        assert_eq!(err.to_string(), "max read size exceeded");
-        assert!(responses(&comm).is_empty());
-        // A read within the limit still works
-        state.readfile(&mut comm, "file".into(), 0, 1024).unwrap();
-        let resps = responses(&comm);
-        let [
-            proto::files::Response {
-                msg: Some(proto::files::response::Msg::ReadFile(rep)),
-            },
-        ] = resps.as_slice()
-        else {
-            panic!("unexpected responses: {resps:?}");
-        };
-        assert_eq!(rep.data, vec![0x42; 1024]);
-    }
-}
+mod tests;
