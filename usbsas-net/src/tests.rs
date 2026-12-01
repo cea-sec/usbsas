@@ -254,3 +254,24 @@ fn writer_progress_empty_write() {
     let statuses = statuses(rq, writer.comm);
     assert!(statuses.len() <= 1);
 }
+
+// Kerberos
+
+#[cfg(feature = "authkrb")]
+#[test]
+fn negotiate_header() {
+    let token = |value: &str| negotiate_token(&HeaderValue::from_str(value).unwrap());
+    assert_eq!(token("Negotiate dG9rZW4=").unwrap(), b"token");
+    assert_eq!(token("negotiate  dG9rZW4= ").unwrap(), b"token");
+    // shorter than "Negotiate " used to panic
+    for bad in [
+        "",
+        "N",
+        "Negotiate",
+        "Negotiat x",
+        "Basic dG9rZW4=",
+        "Negotiate ***",
+    ] {
+        assert!(token(bad).is_err(), "{bad:?}");
+    }
+}

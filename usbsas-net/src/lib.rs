@@ -259,6 +259,16 @@ pub(crate) fn read_body_limited(resp: Response) -> Result<Vec<u8>> {
     Ok(body)
 }
 
+/// Token of a `WWW-Authenticate: Negotiate <base64 token>` header.
+#[cfg(feature = "authkrb")]
+fn negotiate_token(header: &HeaderValue) -> Result<Vec<u8>> {
+    let (scheme, token) = header.to_str()?.split_once(' ').ok_or(Error::Nego)?;
+    if !scheme.eq_ignore_ascii_case("Negotiate") {
+        return Err(Error::Nego);
+    }
+    Ok(b64eng::general_purpose::STANDARD.decode(token.trim())?)
+}
+
 // Wrapper around reqwest::Client to transparently perform kerberos authentication
 pub(crate) struct HttpClient {
     client: Client,
@@ -363,10 +373,7 @@ impl HttpClient {
                         }
                         let authenticate_h =
                             resp.headers().get("www-authenticate").ok_or(Error::Nego)?;
-                        server_token = Some(
-                            b64eng::general_purpose::STANDARD
-                                .decode(&authenticate_h.to_str()?[10..])?,
-                        );
+                        server_token = Some(negotiate_token(authenticate_h)?);
                         resp_ret = Some(resp);
                     }
                     Err(err) => {
