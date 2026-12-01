@@ -8,6 +8,7 @@ use std::{
     io,
     os::{fd::OwnedFd, unix::ffi::OsStrExt},
     path::{Path, PathBuf},
+    sync::mpsc,
     thread::{self, JoinHandle},
     time::{Duration, SystemTime},
 };
@@ -65,6 +66,17 @@ impl Tree {
         // SAFETY: valid C string
         assert_eq!(unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) }, 0);
     }
+}
+
+/// Run `f` in a thread and fail if it doesn't return in time (instead of
+/// blocking the test suite forever).
+fn timeout<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(Duration::from_secs(10))
+        .expect("no response from local2files")
 }
 
 // Running the process
@@ -446,6 +458,19 @@ fn readfile_max_size() {
         vec![0x42; size]
     );
     local2files.end();
+}
+
+#[test]
+fn readfile_fifo() {
+    let tree = Tree::new();
+    tree.mkfifo("fifo");
+    let root = tree.root();
+    // opening a FIFO without a writer would block forever
+    timeout(move || {
+        let mut local2files = Running::opened(&root);
+        assert_err(local2files.readfile("/fifo", 0, 1), "not a regular file");
+        local2files.end();
+    });
 }
 
 // Paths outside of the opened directory

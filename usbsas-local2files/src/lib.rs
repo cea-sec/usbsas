@@ -5,8 +5,9 @@
 //! `Running` (`GetAttr`, `ReadDir`, `ReadFile`) -> `End`.
 //!
 //! Request paths are relative to the opened directory and can't leave it: `..`
-//! components and symlinks are refused (symlinks aren't listed either).
-//! Landlock restricts the process to the configured directories on top of that.
+//! components and symlinks are refused (symlinks aren't listed either), and only
+//! regular files are read. Landlock restricts the process to the configured
+//! directories on top of that.
 
 use log::{error, trace, warn};
 use std::{
@@ -236,10 +237,14 @@ impl RunningState {
             file
         } else {
             let (local, _) = Self::local_path(&self.basename, &path)?;
-            File::options()
+            let file = File::options()
                 .read(true)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(local)?
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(local)?;
+            if !file.metadata()?.is_file() {
+                return Err(Error::Error(format!("'{path}': not a regular file")));
+            }
+            file
         };
 
         file.seek(SeekFrom::Start(offset))?;
