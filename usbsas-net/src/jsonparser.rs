@@ -112,6 +112,15 @@ pub struct JsonParser {
     state: State,
 }
 
+#[cfg(test)]
+impl JsonParser {
+    /// Parser already running, without sandbox.
+    pub(crate) fn running(comm: ComRpJsonParser) -> Self {
+        let state = State::Running(RunningState {});
+        JsonParser { comm, state }
+    }
+}
+
 impl JsonParser {
     /// New JSON parser.
     pub fn new(comm: ComRpJsonParser) -> Result<Self> {
@@ -137,3 +146,6 @@ impl JsonParser {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

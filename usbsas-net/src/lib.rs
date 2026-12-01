@@ -67,6 +67,15 @@ const KRB5_PATHS_RO: &[&str] = &[
 #[cfg(feature = "authkrb")]
 const KRB_AS_PORT: u16 = 88;
 
+/// Progress of `offset` in percent of `size` (100 if `size` is 0).
+fn percent(offset: u64, size: u64) -> u64 {
+    if size == 0 {
+        100
+    } else {
+        (u128::from(offset) * 100 / u128::from(size)) as u64
+    }
+}
+
 /// File reader sending `Status` responses to the parent (at most one per
 /// percent), used as upload body.
 struct FileReaderProgress<T> {
@@ -79,11 +88,14 @@ struct FileReaderProgress<T> {
 
 impl<T: ProtoRespCommon> Read for FileReaderProgress<T> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let old_pct = self.offset * 100 / self.filesize;
         let size_read = self.file.read(buf)?;
+        if size_read == 0 {
+            return Ok(0);
+        }
+        let old_pct = percent(self.offset, self.filesize);
         self.offset += size_read as u64;
         // Limit number of status sent
-        let new_pct = self.offset * 100 / self.filesize;
+        let new_pct = percent(self.offset, self.filesize);
         if new_pct > old_pct || self.offset == self.filesize {
             self.comm
                 .status(self.offset, self.filesize, false, self.status)?;
@@ -104,10 +116,13 @@ struct FileWriterProgress<T> {
 
 impl<T: ProtoRespCommon> Write for FileWriterProgress<T> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let old_pct = self.offset * 100 / self.filesize;
         let size_written = self.file.write(buf)?;
+        if size_written == 0 {
+            return Ok(0);
+        }
+        let old_pct = percent(self.offset, self.filesize);
         self.offset += size_written as u64;
-        let new_pct = self.offset * 100 / self.filesize;
+        let new_pct = percent(self.offset, self.filesize);
         if new_pct > old_pct || self.offset == self.filesize {
             self.comm
                 .status(self.offset, self.filesize, false, self.status)?;
@@ -188,10 +203,17 @@ fn transfer_timeout(size: u64) -> Duration {
     BASE_TIMEOUT + Duration::from_secs(size / MIN_THROUGHPUT)
 }
 
-/// Check that a configured URL uses https. Plain http is only accepted when
-/// built with the `allow-http` feature.
+/// Whether plain http is accepted: only when built with the `allow-http`
+/// feature, and in unit tests (which use local http servers).
+const ALLOW_HTTP: bool = cfg!(any(test, feature = "allow-http"));
+
+/// Check that a configured URL uses https (see `ALLOW_HTTP`).
 pub(crate) fn check_url(url: &str) -> Result<()> {
-    if url::Url::parse(url)?.scheme() == "https" || cfg!(feature = "allow-http") {
+    check_url_scheme(url, ALLOW_HTTP)
+}
+
+fn check_url_scheme(url: &str, allow_http: bool) -> Result<()> {
+    if url::Url::parse(url)?.scheme() == "https" || allow_http {
         Ok(())
     } else {
         Err(Error::InsecureUrl(url.to_string()))
@@ -237,6 +259,16 @@ pub(crate) fn read_body_limited(resp: Response) -> Result<Vec<u8>> {
     Ok(body)
 }
 
+/// Token of a `WWW-Authenticate: Negotiate <base64 token>` header.
+#[cfg(feature = "authkrb")]
+fn negotiate_token(header: &HeaderValue) -> Result<Vec<u8>> {
+    let (scheme, token) = header.to_str()?.split_once(' ').ok_or(Error::Nego)?;
+    if !scheme.eq_ignore_ascii_case("Negotiate") {
+        return Err(Error::Nego);
+    }
+    Ok(b64eng::general_purpose::STANDARD.decode(token.trim())?)
+}
+
 // Wrapper around reqwest::Client to transparently perform kerberos authentication
 pub(crate) struct HttpClient {
     client: Client,
@@ -246,15 +278,30 @@ pub(crate) struct HttpClient {
 }
 
 impl HttpClient {
+    /// Client accepting only https with TLS 1.3 (see `ALLOW_HTTP`).
     fn new(#[cfg(feature = "authkrb")] krb_service_name: Option<String>) -> Result<Self> {
+        Self::with_http(
+            ALLOW_HTTP,
+            #[cfg(feature = "authkrb")]
+            krb_service_name,
+        )
+    }
+
+    fn with_http(
+        allow_http: bool,
+        #[cfg(feature = "authkrb")] krb_service_name: Option<String>,
+    ) -> Result<Self> {
         let builder = Client::builder()
             .connect_timeout(BASE_TIMEOUT)
             .tcp_user_timeout(BASE_TIMEOUT)
             .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS));
-        #[cfg(not(feature = "allow-http"))]
-        let builder = builder
-            .https_only(true)
-            .tls_version_min(reqwest::tls::Version::TLS_1_3);
+        let builder = if allow_http {
+            builder
+        } else {
+            builder
+                .https_only(true)
+                .tls_version_min(reqwest::tls::Version::TLS_1_3)
+        };
         let client = builder.build()?;
         Ok(Self {
             client,
@@ -326,10 +373,7 @@ impl HttpClient {
                         }
                         let authenticate_h =
                             resp.headers().get("www-authenticate").ok_or(Error::Nego)?;
-                        server_token = Some(
-                            b64eng::general_purpose::STANDARD
-                                .decode(&authenticate_h.to_str()?[10..])?,
-                        );
+                        server_token = Some(negotiate_token(authenticate_h)?);
                         resp_ret = Some(resp);
                     }
                     Err(err) => {
@@ -445,86 +489,6 @@ impl HttpClient {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Serve one HTTP response with a body of `size` bytes, chunked (no
-    /// Content-Length) or not.
-    fn serve(size: usize, chunked: bool) -> String {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 1024];
-            let _ = stream.read(&mut buf);
-            let body = vec![b'a'; size];
-            if chunked {
-                let _ = stream.write_all(
-                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
-                );
-                for chunk in body.chunks(1024 * 1024) {
-                    let _ = stream.write_all(format!("{:x}\r\n", chunk.len()).as_bytes());
-                    let _ = stream.write_all(chunk);
-                    let _ = stream.write_all(b"\r\n");
-                }
-                let _ = stream.write_all(b"0\r\n\r\n");
-            } else {
-                let _ = stream.write_all(
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
-                    )
-                    .as_bytes(),
-                );
-                let _ = stream.write_all(&body);
-            }
-        });
-        format!("http://{addr}/")
-    }
-
-    #[test]
-    fn body_limit() {
-        let max = MAX_RESP_BODY_SIZE as usize;
-        let get = |url: String| Client::new().get(url).send().unwrap();
-        // Exactly at the limit
-        let body = read_body_limited(get(serve(max, false))).unwrap();
-        assert_eq!(body.len(), max);
-        // Announced too large
-        assert!(matches!(
-            read_body_limited(get(serve(max + 1, false))),
-            Err(Error::ResponseTooLarge(_))
-        ));
-        // Not announced, too large once read
-        assert!(matches!(
-            read_body_limited(get(serve(max + 1, true))),
-            Err(Error::ResponseTooLarge(_))
-        ));
-    }
-
-    #[test]
-    fn url_scheme() {
-        assert!(check_url("https://example.org/api").is_ok());
-        assert!(check_url("not an url").is_err());
-        let http = check_url("http://example.org/api");
-        if cfg!(feature = "allow-http") {
-            assert!(http.is_ok());
-        } else {
-            assert!(matches!(http, Err(Error::InsecureUrl(_))));
-        }
-    }
-
-    #[test]
-    fn url_segment() {
-        for ok in ["user", "User-01", "a.b_c~d", "...", "user@REALM", "a+b"] {
-            assert!(check_url_segment(ok).is_ok(), "{ok}");
-        }
-        for bad in [
-            "", ".", "..", "a/b", "../admin", "a?b=c", "a#b", "a%2fb", "a b", "a\\b", "a\nb",
-            "a\0", "é", "a;b", "http://x",
-        ] {
-            assert!(
-                matches!(check_url_segment(bad), Err(Error::InvalidPathSegment(_))),
-                "{bad:?}"
-            );
-        }
-    }
-}
+mod test_utils;
+#[cfg(test)]
+mod tests;

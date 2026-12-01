@@ -264,8 +264,10 @@ impl<R: Read> LimitedReader<R> {
 
 impl<R: Read> Read for LimitedReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        // Never read more than one byte past the limit
-        let max = usize::try_from(self.limit - self.read + 1).unwrap_or(usize::MAX);
+        // Never read more than one byte past the limit (the limit can be
+        // u64::MAX, the size announced by the server)
+        let max = usize::try_from(self.limit.saturating_sub(self.read).saturating_add(1))
+            .unwrap_or(usize::MAX);
         let len = buf.len().min(max);
         let size_read = self.inner.read(&mut buf[..len])?;
         self.read += size_read as u64;
@@ -338,70 +340,4 @@ impl Downloader {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use flate2::{Compression, write::GzEncoder};
-    use std::io::Write;
-
-    fn read_all<R: Read>(mut reader: R) -> io::Result<Vec<u8>> {
-        let mut out = Vec::new();
-        reader.read_to_end(&mut out)?;
-        Ok(out)
-    }
-
-    #[test]
-    fn limited_reader() {
-        let data = vec![1u8; 1000];
-        assert_eq!(
-            read_all(LimitedReader::new(&data[..], 1000)).unwrap().len(),
-            1000
-        );
-        assert_eq!(
-            read_all(LimitedReader::new(&data[..], 999))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::InvalidData
-        );
-        assert_eq!(
-            read_all(LimitedReader::new(&data[..0], 0)).unwrap().len(),
-            0
-        );
-    }
-
-    #[test]
-    fn gzip_size_bound() {
-        // Incompressible data, in several gzip members
-        let mut state = 0x1234_5678_u32;
-        let data: Vec<u8> = (0..4 * 1024 * 1024)
-            .map(|_| {
-                state ^= state << 13;
-                state ^= state >> 17;
-                state ^= state << 5;
-                state as u8
-            })
-            .collect();
-        let mut gz = Vec::new();
-        for chunk in data.chunks(1024 * 1024) {
-            let mut enc = GzEncoder::new(Vec::new(), Compression::best());
-            enc.write_all(chunk).unwrap();
-            gz.extend(enc.finish().unwrap());
-        }
-        let max = max_gzip_size(data.len() as u64);
-        assert!(gz.len() as u64 > data.len() as u64);
-        assert!(gz.len() as u64 <= max);
-        let out = read_all(LimitedReader::new(
-            MultiGzDecoder::new(LimitedReader::new(&gz[..], max)),
-            data.len() as u64,
-        ))
-        .unwrap();
-        assert_eq!(out, data);
-        // Decompresses to more than expected
-        assert!(
-            read_all(LimitedReader::new(
-                MultiGzDecoder::new(&gz[..]),
-                data.len() as u64 - 1
-            ))
-            .is_err()
-        );
-    }
-}
+mod tests;
