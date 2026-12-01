@@ -264,8 +264,10 @@ impl<R: Read> LimitedReader<R> {
 
 impl<R: Read> Read for LimitedReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        // Never read more than one byte past the limit
-        let max = usize::try_from(self.limit - self.read + 1).unwrap_or(usize::MAX);
+        // Never read more than one byte past the limit (the limit can be
+        // u64::MAX, the size announced by the server)
+        let max = usize::try_from(self.limit.saturating_sub(self.read).saturating_add(1))
+            .unwrap_or(usize::MAX);
         let len = buf.len().min(max);
         let size_read = self.inner.read(&mut buf[..len])?;
         self.read += size_read as u64;

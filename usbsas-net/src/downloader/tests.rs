@@ -336,6 +336,23 @@ fn download_error_status() {
     dl.end();
 }
 
+/// The server announces the largest size, the download fails cleanly.
+#[test]
+fn download_size_u64_max() {
+    let gzipped = gzip(b"data");
+    for get in [
+        chunked("200 OK", &[], b"data"),
+        chunked("200 OK", &[("Content-Encoding", "gzip")], &gzipped),
+    ] {
+        let (dl, _server, res) = download(u64::MAX, get);
+        assert_eq!(
+            res.unwrap_err().to_string(),
+            format!("Downloaded 4 bytes, expected {}", u64::MAX)
+        );
+        dl.end();
+    }
+}
+
 #[test]
 fn download_then_wait_end() {
     let (mut dl, _server, res) = download(4, response("200 OK", &[], b"data"));
@@ -343,6 +360,20 @@ fn download_then_wait_end() {
     let err = dl.rq.download(RequestDownload {}).unwrap_err();
     assert_eq!(err.to_string(), "bad request");
     dl.end();
+}
+
+#[test]
+fn limited_reader_large_limit() {
+    let data = vec![1u8; 1000];
+    assert_eq!(
+        read_all(LimitedReader::new(&data[..], u64::MAX)).unwrap(),
+        data
+    );
+    // a read after an error doesn't panic either
+    let mut reader = LimitedReader::new(&data[..], 10);
+    let mut buf = [0; 100];
+    assert!(reader.read(&mut buf).is_err());
+    assert!(reader.read(&mut buf).is_err());
 }
 
 #[test]
