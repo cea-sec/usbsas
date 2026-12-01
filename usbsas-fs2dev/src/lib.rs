@@ -20,13 +20,13 @@ use thiserror::Error;
 use usbsas_comm::{ComRpFs2Dev, ProtoRespCommon, ProtoRespFs2Dev};
 use usbsas_proto::{self as proto, common::Status};
 use usbsas_utils::SECTOR_SIZE;
-#[cfg(not(feature = "mock"))]
+#[cfg(not(any(test, feature = "mock")))]
 use {
     std::os::unix::io::AsRawFd,
     usbsas_comm::ToFd,
     usbsas_mass_storage::{self, MassStorage},
 };
-#[cfg(feature = "mock")]
+#[cfg(any(test, feature = "mock"))]
 use {
     std::{env, fs::OpenOptions},
     usbsas_mock::mass_storage::MockMassStorage as MassStorage,
@@ -166,14 +166,14 @@ impl InitState {
         debug!("unlocked with busnum={busnum} devnum={devnum}");
 
         if busnum == 0 && devnum == 0 {
-            #[cfg(not(feature = "mock"))]
+            #[cfg(not(any(test, feature = "mock")))]
             usbsas_sandbox::fs2dev::seccomp(comm.input_fd(), comm.output_fd(), None, None)?;
             return Ok(State::WaitEnd(WaitEndState));
         }
 
         let fs = File::open(self.fs_fname)?;
 
-        #[cfg(not(feature = "mock"))]
+        #[cfg(not(any(test, feature = "mock")))]
         let (device_file, device_fd) = {
             let device_path = format!("/dev/bus/usb/{busnum:03}/{devnum:03}");
             match std::fs::OpenOptions::new()
@@ -193,7 +193,7 @@ impl InitState {
             }
         };
 
-        #[cfg(feature = "mock")]
+        #[cfg(any(test, feature = "mock"))]
         let device_file = OpenOptions::new()
             .read(false)
             .write(true)
@@ -201,7 +201,7 @@ impl InitState {
 
         let mass_storage = MassStorage::from_opened_file(device_file)?;
 
-        #[cfg(not(feature = "mock"))]
+        #[cfg(not(any(test, feature = "mock")))]
         usbsas_sandbox::fs2dev::seccomp(
             comm.input_fd(),
             comm.output_fd(),
@@ -389,14 +389,19 @@ impl BitVecLoadedState {
 }
 
 impl WaitEndState {
+    /// Answer every request with an error until `End` is received.
     fn run(self, comm: &mut ComRpFs2Dev) -> Result<State> {
-        match comm.recv_req()? {
-            Msg::End(_) => {
-                comm.end()?;
-            }
-            _ => {
-                error!("bad request");
-                comm.error("bad request")?;
+        trace!("wait end state");
+        loop {
+            match comm.recv_req()? {
+                Msg::End(_) => {
+                    comm.end()?;
+                    break;
+                }
+                _ => {
+                    error!("bad request");
+                    comm.error("bad request")?;
+                }
             }
         }
         Ok(State::End)
@@ -434,3 +439,6 @@ impl Fs2Dev {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
