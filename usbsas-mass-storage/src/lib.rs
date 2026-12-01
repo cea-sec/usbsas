@@ -193,8 +193,12 @@ impl MassStorage {
 
 impl<H: UsbTransport> Read for MassStorage<H> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let end = self
+            .pos
+            .checked_add(buf.len() as u64)
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "read beyond u64"))?;
         self.read_aligned(self.pos, buf)?;
-        self.pos += buf.len() as u64;
+        self.pos = end;
         Ok(buf.len())
     }
 }
@@ -303,10 +307,13 @@ impl MassStorageComm {
 
     /// Read `buf.len()` bytes at byte position `pos` of the partition.
     fn read_partition(&self, pos: u64, buf: &mut [u8]) -> io::Result<()> {
+        let invalid = |msg: &str| io::Error::new(ErrorKind::InvalidInput, msg.to_string());
         let block_size = u64::from(self.block_size);
         let read_offset = pos % block_size;
         let sectors_to_read = (read_offset + buf.len() as u64).div_ceil(block_size);
-        let offset = pos / block_size + self.partition_sector_start;
+        let offset = (pos / block_size)
+            .checked_add(self.partition_sector_start)
+            .ok_or_else(|| invalid("read beyond u64"))?;
         let data = self.read_sectors(offset, sectors_to_read)?;
         let read_offset = read_offset as usize;
         buf.copy_from_slice(&data[read_offset..read_offset + buf.len()]);
@@ -316,8 +323,12 @@ impl MassStorageComm {
 
 impl Read for MassStorageComm {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let end = self
+            .seek
+            .checked_add(buf.len() as u64)
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "read beyond u64"))?;
         self.read_partition(self.seek, buf)?;
-        self.seek += buf.len() as u64;
+        self.seek = end;
         Ok(buf.len())
     }
 }

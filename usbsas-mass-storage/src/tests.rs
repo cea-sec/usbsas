@@ -377,6 +377,15 @@ fn seek_unsupported() {
 }
 
 #[test]
+fn read_beyond_u64() {
+    let (mut ms, dev) = mass_storage(512, 100);
+    ms.seek(SeekFrom::Start(u64::MAX - 511)).unwrap();
+    let mut buf = vec![0; 512];
+    assert!(ms.read(&mut buf).is_err());
+    assert!(dev.io().is_empty());
+}
+
+#[test]
 fn read_at() {
     let (ms, dev) = mass_storage(2048, 100);
     let mut buf = vec![0; 3 * 2048];
@@ -553,6 +562,18 @@ fn comm_seek() {
     assert_eq!(ms.seek, 5000);
     ms.seek(SeekFrom::Start(u64::MAX)).unwrap();
     assert!(ms.seek(SeekFrom::Current(1)).is_err());
+}
+
+#[test]
+fn comm_read_beyond_u64() {
+    let (mut ms, dev2scsi) = comm(image(512), 512);
+    ms.seek(SeekFrom::Start(u64::MAX - 10)).unwrap();
+    let mut buf = [0; 20];
+    assert!(ms.read(&mut buf).is_err());
+    // partition start from an untrusted partition table
+    partition(&mut ms, u64::MAX - 1, 10);
+    assert!(ms.read_exact_at(1024, &mut buf).is_err());
+    assert!(dev2scsi.requests().is_empty());
 }
 
 // MassStorageComm: cache
