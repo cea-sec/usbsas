@@ -35,6 +35,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// Reads of at most this number of sectors are cached by [`MassStorageComm`].
 pub const MAX_SECTORS_COUNT_CACHE: u64 = 8;
+/// Maximum size of the data cached by [`MassStorageComm`].
+pub const CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
 const MSC_SUBCLASS_RBC: u8 = 0x1; // Reduced Block Commands
 const MSC_SUBCLASS_MMC5: u8 = 0x2; // Multi-Media Commands (CD/DVD)
 const MSC_SUBCLASS_SCSI_TR: u8 = 0x6; // SCSI transparent command set
@@ -254,7 +256,44 @@ pub struct MassStorageComm {
     // RwLock because we need to impl ReadAt which takes a non mut ref
     pub comm: Arc<RwLock<ComRqScsi>>,
     /// Small cache to avoid reading the same sectors multiple time
-    pub cache: RwLock<lru::LruCache<(u64, u64), Vec<u8>>>,
+    cache: RwLock<ReadCache>,
+}
+
+/// LRU cache of small reads, keyed by `(offset, count)` and bounded by the
+/// size of the cached data (the number of entries depends on the sector size).
+struct ReadCache {
+    lru: lru::LruCache<(u64, u64), Vec<u8>>,
+    bytes: usize,
+    max_bytes: usize,
+}
+
+impl ReadCache {
+    fn new(max_bytes: usize) -> Self {
+        ReadCache {
+            lru: lru::LruCache::unbounded(),
+            bytes: 0,
+            max_bytes,
+        }
+    }
+
+    fn get(&mut self, key: &(u64, u64)) -> Option<Vec<u8>> {
+        self.lru.get(key).cloned()
+    }
+
+    fn put(&mut self, key: (u64, u64), data: Vec<u8>) {
+        if data.len() > self.max_bytes {
+            return;
+        }
+        self.bytes += data.len();
+        if let Some(old) = self.lru.put(key, data) {
+            self.bytes -= old.len();
+        }
+        while self.bytes > self.max_bytes
+            && let Some((_, old)) = self.lru.pop_lru()
+        {
+            self.bytes -= old.len();
+        }
+    }
 }
 
 impl MassStorageComm {
@@ -268,11 +307,7 @@ impl MassStorageComm {
             partition_sector_start: 0,
             partition_size: 0,
             comm: Arc::new(RwLock::new(comm)),
-            cache: RwLock::new(lru::LruCache::new(
-                // TODO: add an option to change this value in the configuration file
-                // 32768 * 8 * 512 = 128MB (at most, count isn't always MAX_SECTORS_COUNT_CACHE)
-                std::num::NonZeroUsize::new(32768).unwrap(),
-            )),
+            cache: RwLock::new(ReadCache::new(CACHE_MAX_BYTES)),
         }
     }
 
@@ -286,16 +321,17 @@ impl MassStorageComm {
     /// Read `count` sectors starting at sector `offset` of the device (not of
     /// the partition).
     pub fn read_sectors(&self, offset: u64, count: u64) -> io::Result<Vec<u8>> {
+        let cache = || {
+            self.cache
+                .write()
+                .map_err(|err| io::Error::other(format!("cache lock error: {err}")))
+        };
         // Don't cache data if we're reading a lot of sectors,
         // it's probably a file (only read once) and not FS stuff
         if count <= MAX_SECTORS_COUNT_CACHE
-            && let Some(data) = self
-                .cache
-                .write()
-                .map_err(|err| io::Error::other(format!("cache lock error: {err}")))?
-                .get(&(offset, count))
+            && let Some(data) = cache()?.get(&(offset, count))
         {
-            return Ok(data.clone());
+            return Ok(data);
         }
         let rep = self
             .comm
@@ -314,10 +350,7 @@ impl MassStorageComm {
             ));
         }
         if count <= MAX_SECTORS_COUNT_CACHE {
-            self.cache
-                .write()
-                .map_err(|err| io::Error::other(format!("cache lock error: {err}")))?
-                .put((offset, count), rep.data.clone());
+            cache()?.put((offset, count), rep.data.clone());
         }
         Ok(rep.data)
     }

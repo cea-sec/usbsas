@@ -657,3 +657,32 @@ fn comm_cache() {
     assert_eq!(big, img[512..10 * 512]);
     assert_eq!(dev2scsi.requests(), [(1, 1), (1, 8), (1, 9), (1, 9)]);
 }
+
+#[test]
+fn read_cache_bounded() {
+    let mut cache = ReadCache::new(4096);
+    for i in 0..4 {
+        cache.put((i, 2), vec![i as u8; 1024]);
+    }
+    assert_eq!(cache.bytes, 4096);
+    assert_eq!(cache.get(&(0, 2)), Some(vec![0; 1024]));
+    // evicts the least recently used: 1 (0 was just used)
+    cache.put((4, 2), vec![4; 1024]);
+    assert_eq!(cache.bytes, 4096);
+    assert_eq!(cache.get(&(1, 2)), None);
+    assert!(cache.get(&(0, 2)).is_some());
+    // a large entry evicts as many as needed
+    cache.put((5, 6), vec![5; 3072]);
+    assert_eq!(cache.bytes, 4096);
+    assert_eq!(cache.lru.len(), 2);
+    assert!(cache.get(&(5, 6)).is_some());
+    assert!(cache.get(&(0, 2)).is_some());
+    // replacing an entry
+    cache.put((0, 2), vec![9; 512]);
+    assert_eq!(cache.bytes, 3584);
+    assert_eq!(cache.get(&(0, 2)), Some(vec![9; 512]));
+    // larger than the cache: not cached, nothing evicted
+    cache.put((6, 8), vec![6; 4097]);
+    assert_eq!(cache.get(&(6, 8)), None);
+    assert_eq!(cache.bytes, 3584);
+}
