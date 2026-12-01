@@ -220,3 +220,6 @@ impl Uploader {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

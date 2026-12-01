@@ -303,3 +303,6 @@ impl Analyzer {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
