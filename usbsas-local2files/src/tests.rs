@@ -436,6 +436,25 @@ fn readfile_max_size() {
 // Paths outside of the opened directory
 
 #[test]
+fn parent_dir_refused() {
+    let tree = Tree::new();
+    let mut local2files = Running::opened(&tree.root());
+    for path in [
+        "/../secret",
+        "../secret",
+        "/dir/../../secret",
+        "/dir/sub/../../../secret",
+    ] {
+        assert_err(local2files.getattr(path), "invalid path");
+        assert_err(local2files.readfile(path, 0, 6), "invalid path");
+    }
+    for path in ["/..", "..", "/dir/../..", "/dir/.."] {
+        assert_err(local2files.readdir(path), "invalid path");
+    }
+    local2files.end();
+}
+
+#[test]
 fn dot_components() {
     let tree = Tree::new();
     let mut local2files = Running::opened(&tree.root());

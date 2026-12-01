@@ -3,11 +3,16 @@
 //!
 //! States: `Init` (read configuration, sandbox, wait for `OpenLocalDir`) ->
 //! `Running` (`GetAttr`, `ReadDir`, `ReadFile`) -> `End`.
+//!
+//! Request paths are relative to the opened directory and can't leave it: `..`
+//! components are refused. Landlock restricts the process to the configured
+//! directories on top of that.
 
 use log::{error, trace};
 use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
+    path::PathBuf,
 };
 use thiserror::Error;
 use usbsas_comm::{ComRpFiles, ProtoRespCommon, ProtoRespFiles, ToFd};
@@ -126,8 +131,22 @@ impl RunningState {
         Ok(State::End)
     }
 
+    /// Path on the local file system of `path`, relative to the opened
+    /// directory `basename`. `..` components are refused.
+    fn local_path(basename: &str, path: &str) -> Result<PathBuf> {
+        let mut local = PathBuf::from(basename);
+        for component in path.split('/') {
+            match component {
+                "" | "." => continue,
+                ".." => return Err(Error::Error(format!("invalid path '{path}'"))),
+                name => local.push(name),
+            }
+        }
+        Ok(local)
+    }
+
     fn getattr(&self, comm: &mut ComRpFiles, path: String) -> Result<()> {
-        let metadata = fs::metadata(format!("{}/{}", self.basename.trim_end_matches('/'), path))?;
+        let metadata = fs::metadata(Self::local_path(&self.basename, &path)?)?;
         if let Ok(time) = metadata.modified()
             && (metadata.is_file() || metadata.is_dir())
         {
@@ -149,16 +168,17 @@ impl RunningState {
         let page = self
             .readdir_cache
             .page(&req, PAGE_MAX_SIZE as usize, |path| {
-                Self::read_dir(basename, path)
+                Self::read_dir(Self::local_path(basename, path)?, path)
             })?;
         comm.readdir(page)?;
         Ok(())
     }
 
-    /// Entries of `path` (relative to `basename`), sorted by path.
-    fn read_dir(basename: &str, path: &str) -> Result<Vec<FileInfo>> {
+    /// Entries of the directory `local`, whose path in the opened directory is
+    /// `path`, sorted by path.
+    fn read_dir(local: PathBuf, path: &str) -> Result<Vec<FileInfo>> {
         let mut filesinfo = vec![];
-        for entry in fs::read_dir(format!("{}/{}", basename.trim_end_matches('/'), path))? {
+        for entry in fs::read_dir(local)? {
             if let Ok(entry) = entry
                 && let Ok(metadata) = entry.metadata()
                 && let Ok(time) = metadata.modified()
@@ -200,7 +220,7 @@ impl RunningState {
         {
             file
         } else {
-            File::open(format!("{}/{}", self.basename.trim_end_matches('/'), path))?
+            File::open(Self::local_path(&self.basename, &path)?)?
         };
 
         file.seek(SeekFrom::Start(offset))?;
