@@ -360,3 +360,6 @@ impl ReadAt for MassStorageComm {
         self.read_partition(pos, buf)
     }
 }
+
+#[cfg(test)]
+mod tests;
