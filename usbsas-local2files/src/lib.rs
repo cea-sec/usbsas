@@ -5,13 +5,14 @@
 //! `Running` (`GetAttr`, `ReadDir`, `ReadFile`) -> `End`.
 //!
 //! Request paths are relative to the opened directory and can't leave it: `..`
-//! components are refused. Landlock restricts the process to the configured
-//! directories on top of that.
+//! components and symlinks are refused (symlinks aren't listed either).
+//! Landlock restricts the process to the configured directories on top of that.
 
 use log::{error, trace};
 use std::{
-    fs::{self, File},
+    fs::{self, File, Metadata},
     io::{Read, Seek, SeekFrom},
+    os::unix::fs::OpenOptionsExt,
     path::PathBuf,
 };
 use thiserror::Error;
@@ -132,21 +133,33 @@ impl RunningState {
     }
 
     /// Path on the local file system of `path`, relative to the opened
-    /// directory `basename`. `..` components are refused.
-    fn local_path(basename: &str, path: &str) -> Result<PathBuf> {
+    /// directory `basename`, and its metadata. `..` components and symlinks
+    /// are refused.
+    ///
+    /// Every component is checked with `lstat`, a symlink swapped in after the
+    /// check is still followed (landlock confines it to the configured
+    /// directories).
+    fn local_path(basename: &str, path: &str) -> Result<(PathBuf, Metadata)> {
         let mut local = PathBuf::from(basename);
+        let mut metadata = fs::metadata(&local)?;
         for component in path.split('/') {
             match component {
                 "" | "." => continue,
                 ".." => return Err(Error::Error(format!("invalid path '{path}'"))),
-                name => local.push(name),
+                name => {
+                    local.push(name);
+                    metadata = fs::symlink_metadata(&local)?;
+                    if metadata.file_type().is_symlink() {
+                        return Err(Error::Error(format!("'{path}': symlink not supported")));
+                    }
+                }
             }
         }
-        Ok(local)
+        Ok((local, metadata))
     }
 
     fn getattr(&self, comm: &mut ComRpFiles, path: String) -> Result<()> {
-        let metadata = fs::metadata(Self::local_path(&self.basename, &path)?)?;
+        let (_, metadata) = Self::local_path(&self.basename, &path)?;
         if let Ok(time) = metadata.modified()
             && (metadata.is_file() || metadata.is_dir())
         {
@@ -168,14 +181,16 @@ impl RunningState {
         let page = self
             .readdir_cache
             .page(&req, PAGE_MAX_SIZE as usize, |path| {
-                Self::read_dir(Self::local_path(basename, path)?, path)
+                let (local, _) = Self::local_path(basename, path)?;
+                Self::read_dir(local, path)
             })?;
         comm.readdir(page)?;
         Ok(())
     }
 
     /// Entries of the directory `local`, whose path in the opened directory is
-    /// `path`, sorted by path.
+    /// `path`, sorted by path. Only files and directories are listed (symlinks
+    /// aren't followed).
     fn read_dir(local: PathBuf, path: &str) -> Result<Vec<FileInfo>> {
         let mut filesinfo = vec![];
         for entry in fs::read_dir(local)? {
@@ -220,7 +235,11 @@ impl RunningState {
         {
             file
         } else {
-            File::open(Self::local_path(&self.basename, &path)?)?
+            let (local, _) = Self::local_path(&self.basename, &path)?;
+            File::options()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(local)?
         };
 
         file.seek(SeekFrom::Start(offset))?;

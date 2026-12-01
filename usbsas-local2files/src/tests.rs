@@ -455,6 +455,43 @@ fn parent_dir_refused() {
 }
 
 #[test]
+fn symlinks_refused() {
+    let tree = Tree::new();
+    tree.symlink(tree.tmp.path().join("secret"), "link_secret");
+    tree.symlink(tree.tmp.path(), "link_parent");
+    tree.symlink("a", "link_a");
+    tree.symlink("dir", "link_dir");
+    let mut local2files = Running::opened(&tree.root());
+    for path in [
+        "/link_secret",
+        "/link_parent/secret",
+        "/link_a",
+        "/link_dir/c",
+    ] {
+        assert_err(local2files.getattr(path), "symlink");
+        assert_err(local2files.readfile(path, 0, 1), "symlink");
+    }
+    for path in ["/link_parent", "/link_dir"] {
+        assert_err(local2files.getattr(path), "symlink");
+        assert_err(local2files.readdir(path), "symlink");
+    }
+    local2files.end();
+}
+
+#[test]
+fn symlink_swapped_after_open() {
+    let tree = Tree::new();
+    let mut local2files = Running::opened(&tree.root());
+    assert_eq!(local2files.readfile("/a", 0, 5).unwrap(), b"hello");
+    // the file is replaced by a symlink after being opened: the next read
+    // on another path re-checks
+    fs::remove_file(tree.path("dir/c")).unwrap();
+    tree.symlink(tree.tmp.path().join("secret"), "dir/c");
+    assert_err(local2files.readfile("/dir/c", 0, 1), "symlink");
+    local2files.end();
+}
+
+#[test]
 fn dot_components() {
     let tree = Tree::new();
     let mut local2files = Running::opened(&tree.root());

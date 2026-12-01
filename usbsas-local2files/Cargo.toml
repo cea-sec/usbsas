@@ -6,6 +6,7 @@ edition = "2024"
 license = "GPL-3.0"
 
 [dependencies]
+libc = "0.2"
 log = "0.4"
 thiserror = "2.0"
 usbsas-comm = { path = "../usbsas-comm" }
@@ -15,5 +16,4 @@ usbsas-sandbox = { path = "../usbsas-sandbox" }
 usbsas-utils = { path = "../usbsas-utils" }
 
 [dev-dependencies]
-libc = "0.2"
 tempfile = "3.27"
