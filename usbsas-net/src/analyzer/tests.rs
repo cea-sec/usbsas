@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     JsonParser,
-    test_utils::{REPORT, Server, channel, json, random, tmpfile},
+    test_utils::{REPORT, Server, channel, json, random, response, tmpfile},
 };
 use std::{io, process::Command, thread};
 use usbsas_comm::{ComRqAnalyzer, ProtoReqAnalyzer};
@@ -36,6 +36,7 @@ impl Running {
             comm: rp,
             state: State::Running(RunningState {
                 file: Some(tar.reopen().unwrap()),
+                uploaded: false,
                 url: url.into(),
                 poll_timeout: Duration::from_secs(poll_timeout),
                 http_client: HttpClient::new(
@@ -120,6 +121,76 @@ fn analyze_polls() {
     assert_eq!(report.unwrap().id, "b1");
     assert_eq!(server.requests().len(), 3);
     analyzer.end();
+}
+
+#[test]
+fn analyze_timeout() {
+    let processing = json(r#"{"id": "b1", "status": "processing"}"#);
+    let server = Server::new(vec![uploaded("b1"), processing]);
+    let mut analyzer = Running::new(b"data", &server.url, 0);
+    let (_, report) = analyzer.analyze("user");
+    assert_eq!(
+        report.unwrap_err().to_string(),
+        "Analysis result not received after 0s"
+    );
+    analyzer.end();
+}
+
+#[test]
+fn analyze_remote_errors() {
+    for (upload, poll, msg) in [
+        (
+            response("500 Internal Server Error", &[], b""),
+            None,
+            "Remote server error",
+        ),
+        (
+            json("not json"),
+            None,
+            "couldn't parse response from server",
+        ),
+        (
+            json(r#"{"status": "uploaded"}"#),
+            None,
+            "data uploaded but no analysis ID returned",
+        ),
+        (
+            uploaded("b1"),
+            Some(response("404 Not Found", &[], b"")),
+            "Remote server error",
+        ),
+        (
+            uploaded("b1"),
+            Some(json(r#"{"id": "b1", "status": "error"}"#)),
+            "Remote server error",
+        ),
+        (
+            uploaded("b1"),
+            Some(json(r#"{"id": "b1", "status": "scanned", "files": 3}"#)),
+            "couldn't parse analyze report from server",
+        ),
+    ] {
+        let server = Server::new([Some(upload), poll].into_iter().flatten().collect());
+        let mut analyzer = Running::new(b"data", &server.url, 10);
+        let (_, report) = analyzer.analyze("user");
+        let err = report.unwrap_err().to_string();
+        assert!(err.ends_with(msg), "'{err}' doesn't end with '{msg}'");
+        analyzer.end();
+    }
+}
+
+/// The analysis id comes from the server and is put in the next URL.
+#[test]
+fn analyze_bad_id_from_server() {
+    for id in ["../../admin", "b1/x", "..", "b1?x=1", ""] {
+        let server = Server::new(vec![uploaded(id)]);
+        let mut analyzer = Running::new(b"data", &server.url, 10);
+        let (_, report) = analyzer.analyze("user");
+        let err = report.unwrap_err().to_string();
+        assert!(err.starts_with("Invalid URL path segment"), "{id}: {err}");
+        assert_eq!(server.requests().len(), 1);
+        analyzer.end();
+    }
 }
 
 #[test]

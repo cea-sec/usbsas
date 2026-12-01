@@ -52,6 +52,7 @@ struct InitState {
 
 struct RunningState {
     file: Option<File>,
+    uploaded: bool,
     url: String,
     poll_timeout: Duration,
     http_client: HttpClient,
@@ -96,6 +97,7 @@ impl InitState {
         let file = File::open(&self.tarpath)?;
         Ok(State::Running(RunningState {
             file: Some(file),
+            uploaded: false,
             url: conf.url,
             poll_timeout: Duration::from_secs(conf.poll_timeout),
             http_client: HttpClient::new(
@@ -113,7 +115,8 @@ impl RunningState {
         loop {
             match comm.recv_req()? {
                 Msg::Analyze(req) => match self.analyze(comm, &req.id) {
-                    Ok(rep) => report = Some(rep),
+                    Ok(rep) => report = Some(Ok(rep)),
+                    Err(err) if self.uploaded => report = Some(Err(err)),
                     Err(err) => comm.error(err)?,
                 },
                 Msg::End(_) => {
@@ -121,16 +124,19 @@ impl RunningState {
                     comm.end()?;
                     return Ok(State::End);
                 }
-                Msg::Report(_) => {
-                    if let Some(report) = report {
+                Msg::Report(_) => match report.take() {
+                    Some(Ok(report)) => {
                         comm.report(proto::analyzer::ResponseReport {
-                            report: Some(report.clone()),
+                            report: Some(report),
                         })?;
                         break;
-                    } else {
-                        comm.error("Files not analyzed yet")?;
-                    };
-                }
+                    }
+                    Some(Err(err)) => {
+                        comm.error(err)?;
+                        break;
+                    }
+                    None => comm.error("Files not analyzed yet")?,
+                },
             };
         }
         self.json_parser.comm.end()?;
@@ -195,6 +201,7 @@ impl RunningState {
             .resp
             .ok_or(Error::Upload("error uploading bundle for analysis".into()))?;
         comm.done(Status::UploadAv)?;
+        self.uploaded = true;
         Ok(response)
     }
 
