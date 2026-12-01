@@ -98,17 +98,31 @@ impl<H: UsbTransport> MassStorage<H> {
     }
 
     /// Write `count` sectors starting at sector `offset` then read back the
-    /// last one to check it.
+    /// last one to check it. `buffer` must be exactly `count` sectors long.
     pub fn scsi_write(&mut self, buffer: &[u8], offset: u64, count: u64) -> Result<()> {
+        let block_size = self.block_size as usize;
+        if count == 0
+            || usize::try_from(count)
+                .ok()
+                .and_then(|count| count.checked_mul(block_size))
+                != Some(buffer.len())
+        {
+            return Err(Error::Error(format!(
+                "write of {} bytes isn't {count} sectors of {block_size} bytes",
+                buffer.len()
+            )));
+        }
+        let last = offset
+            .checked_add(count - 1)
+            .ok_or_else(|| Error::Error("write beyond the last sector".into()))?;
         self.scsiusb()?.write_blocks(buffer, offset, count)?;
         // Read last sector of what we've just written and verify it's ok.
         // Apparently, some devices requires reads between writes to avoid
         // overwriting cache of previous write call. Read call will wait for the
         // cache to be written before returning.
-        let mut buf_check = vec![0; self.block_size as usize];
-        self.scsiusb()?
-            .read_blocks(&mut buf_check, offset + count - 1, 1)?;
-        if buf_check != buffer[(buffer.len() - buf_check.len())..] {
+        let mut buf_check = vec![0; block_size];
+        self.scsiusb()?.read_blocks(&mut buf_check, last, 1)?;
+        if buf_check != buffer[(buffer.len() - block_size)..] {
             return Err(Error::Error("write check failed".into()));
         }
         Ok(())

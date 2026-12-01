@@ -432,6 +432,25 @@ fn scsi_write_check_failed() {
     assert_eq!(err.to_string(), "write check failed");
 }
 
+#[test]
+fn scsi_write_bad_length() {
+    let (mut ms, dev) = mass_storage(4096, 100);
+    // nothing to write
+    assert!(ms.scsi_write(&[], 0, 0).is_err());
+    assert!(ms.scsi_write(&[0; 4096], 0, 0).is_err());
+    // 512 bytes sectors (as fs2dev counts them) on a 4K device
+    assert!(ms.scsi_write(&[0; 8 * 512], 0, 8).is_err());
+    assert!(ms.scsi_write(&[0; 512], 0, 1).is_err());
+    // shorter or longer than `count` sectors
+    assert!(ms.scsi_write(&[0; 4096], 0, 2).is_err());
+    assert!(ms.scsi_write(&[0; 3 * 4096], 0, 2).is_err());
+    assert!(ms.scsi_write(&[0; 4096], 0, u64::MAX).is_err());
+    // last sector beyond u64
+    assert!(ms.scsi_write(&[0; 2 * 4096], u64::MAX, 2).is_err());
+    // nothing was sent
+    assert!(dev.io().is_empty());
+}
+
 // MassStorageComm: fake dev2scsi
 
 /// How the fake dev2scsi answers.
