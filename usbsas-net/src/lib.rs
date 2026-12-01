@@ -67,6 +67,15 @@ const KRB5_PATHS_RO: &[&str] = &[
 #[cfg(feature = "authkrb")]
 const KRB_AS_PORT: u16 = 88;
 
+/// Progress of `offset` in percent of `size` (100 if `size` is 0).
+fn percent(offset: u64, size: u64) -> u64 {
+    if size == 0 {
+        100
+    } else {
+        (u128::from(offset) * 100 / u128::from(size)) as u64
+    }
+}
+
 /// File reader sending `Status` responses to the parent (at most one per
 /// percent), used as upload body.
 struct FileReaderProgress<T> {
@@ -79,11 +88,14 @@ struct FileReaderProgress<T> {
 
 impl<T: ProtoRespCommon> Read for FileReaderProgress<T> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let old_pct = self.offset * 100 / self.filesize;
         let size_read = self.file.read(buf)?;
+        if size_read == 0 {
+            return Ok(0);
+        }
+        let old_pct = percent(self.offset, self.filesize);
         self.offset += size_read as u64;
         // Limit number of status sent
-        let new_pct = self.offset * 100 / self.filesize;
+        let new_pct = percent(self.offset, self.filesize);
         if new_pct > old_pct || self.offset == self.filesize {
             self.comm
                 .status(self.offset, self.filesize, false, self.status)?;
@@ -104,10 +116,13 @@ struct FileWriterProgress<T> {
 
 impl<T: ProtoRespCommon> Write for FileWriterProgress<T> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let old_pct = self.offset * 100 / self.filesize;
         let size_written = self.file.write(buf)?;
+        if size_written == 0 {
+            return Ok(0);
+        }
+        let old_pct = percent(self.offset, self.filesize);
         self.offset += size_written as u64;
-        let new_pct = self.offset * 100 / self.filesize;
+        let new_pct = percent(self.offset, self.filesize);
         if new_pct > old_pct || self.offset == self.filesize {
             self.comm
                 .status(self.offset, self.filesize, false, self.status)?;

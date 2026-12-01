@@ -167,6 +167,40 @@ fn statuses(mut rq: ComRqUploader, rp: ComRpUploader) -> Vec<ResponseStatus> {
 }
 
 #[test]
+fn reader_progress() {
+    let data = crate::test_utils::random(10_000);
+    let file = tmpfile(&data);
+    let (rq, rp): (ComRqUploader, ComRpUploader) = channel();
+    let mut reader = FileReaderProgress {
+        comm: rp,
+        file: file.reopen().unwrap(),
+        filesize: data.len() as u64,
+        offset: 0,
+        status: Status::UploadDst,
+    };
+    let mut out = Vec::new();
+    let mut buf = [0; 7];
+    loop {
+        let n = reader.read(&mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    assert_eq!(out, data);
+    let statuses = statuses(rq, reader.comm);
+    // one per percent
+    assert_eq!(statuses.len(), 100);
+    assert!(statuses.windows(2).all(|w| w[0].current < w[1].current));
+    let last = statuses.last().unwrap();
+    assert_eq!(
+        (last.current, last.total, last.done),
+        (10_000, 10_000, false)
+    );
+    assert_eq!(last.status, Status::UploadDst as i32);
+}
+
+#[test]
 fn writer_progress() {
     let data = crate::test_utils::random(10_000);
     let file = tmpfile(b"");
@@ -186,4 +220,37 @@ fn writer_progress() {
     let statuses = statuses(rq, writer.comm);
     assert_eq!(statuses.len(), 100);
     assert_eq!(statuses.last().unwrap().current, 10_000);
+}
+
+#[test]
+fn reader_progress_empty_file() {
+    let file = tmpfile(b"");
+    let (rq, rp): (ComRqUploader, ComRpUploader) = channel();
+    let mut reader = FileReaderProgress {
+        comm: rp,
+        file: file.reopen().unwrap(),
+        filesize: 0,
+        offset: 0,
+        status: Status::UploadDst,
+    };
+    assert_eq!(reader.read(&mut [0; 16]).unwrap(), 0);
+    assert_eq!(reader.read(&mut [0; 16]).unwrap(), 0);
+    let statuses = statuses(rq, reader.comm);
+    assert!(statuses.len() <= 1);
+}
+
+#[test]
+fn writer_progress_empty_write() {
+    let file = tmpfile(b"");
+    let (rq, rp): (ComRqUploader, ComRpUploader) = channel();
+    let mut writer = FileWriterProgress {
+        comm: rp,
+        file: file.reopen().unwrap(),
+        filesize: 0,
+        offset: 0,
+        status: Status::DlSrc,
+    };
+    assert_eq!(writer.write(&[]).unwrap(), 0);
+    let statuses = statuses(rq, writer.comm);
+    assert!(statuses.len() <= 1);
 }
