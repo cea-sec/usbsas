@@ -16,7 +16,7 @@ use std::{
 use thiserror::Error;
 use usbsas_comm::{ComRqScsi, ProtoReqScsi};
 use usbsas_proto as proto;
-use usbsas_scsi::ScsiUsb;
+use usbsas_scsi::{ScsiUsb, UsbTransport};
 
 /// Errors of this crate.
 #[derive(Error, Debug)]
@@ -44,8 +44,8 @@ const MSC_PROTOCOL_CLASS_BULK_ONLY: u8 = 0x50;
 ///
 /// USB mass storage device accessed with SCSI commands over bulk transfers.
 /// Reads (`Read`, `ReadAt`) must be sector aligned.
-pub struct MassStorage {
-    scsiusb: RwLock<ScsiUsb<DeviceHandle<GlobalContext>>>,
+pub struct MassStorage<H: UsbTransport = DeviceHandle<GlobalContext>> {
+    scsiusb: RwLock<ScsiUsb<H>>,
     /// Last logical block address
     pub max_lba: u64,
     /// Sector size in bytes
@@ -58,10 +58,10 @@ pub struct MassStorage {
     _inner: Option<File>,
 }
 
-impl MassStorage {
+impl<H: UsbTransport> MassStorage<H> {
     /// Initialize the device (reset and retry once on failure) and read its
     /// capacity.
-    fn new(mut scsiusb: ScsiUsb<DeviceHandle<GlobalContext>>, file: Option<File>) -> Result<Self> {
+    fn new(mut scsiusb: ScsiUsb<H>, file: Option<File>) -> Result<Self> {
         let capacity = match scsiusb.init_mass_storage() {
             Ok(capacity) => capacity,
             Err(err) => {
@@ -83,6 +83,61 @@ impl MassStorage {
         })
     }
 
+    /// Lock the device.
+    fn scsiusb(&self) -> io::Result<std::sync::RwLockWriteGuard<'_, ScsiUsb<H>>> {
+        self.scsiusb
+            .write()
+            .map_err(|err| io::Error::other(format!("lock error: {err}")))
+    }
+
+    /// Read `count` sectors starting at sector `offset`.
+    pub fn read_sectors(&mut self, offset: u64, count: u64, block_size: usize) -> Result<Vec<u8>> {
+        Ok(self.scsiusb()?.read_sectors(offset, count, block_size)?)
+    }
+
+    /// Write `count` sectors starting at sector `offset` then read back the
+    /// last one to check it.
+    pub fn scsi_write(&mut self, buffer: &[u8], offset: u64, count: u64) -> Result<()> {
+        self.scsiusb()?.write_blocks(buffer, offset, count)?;
+        // Read last sector of what we've just written and verify it's ok.
+        // Apparently, some devices requires reads between writes to avoid
+        // overwriting cache of previous write call. Read call will wait for the
+        // cache to be written before returning.
+        let mut buf_check = vec![0; self.block_size as usize];
+        self.scsiusb()?
+            .read_blocks(&mut buf_check, offset + count - 1, 1)?;
+        if buf_check != buffer[(buffer.len() - buf_check.len())..] {
+            return Err(Error::Error("write check failed".into()));
+        }
+        Ok(())
+    }
+
+    /// Read whole sectors at byte position `pos` into `buf`.
+    fn read_aligned(&self, pos: u64, buf: &mut [u8]) -> io::Result<()> {
+        let block_size = u64::from(self.block_size);
+        if !pos.is_multiple_of(block_size) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "Read on non sector aligned",
+            ));
+        }
+        if !(buf.len() as u64).is_multiple_of(block_size) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "Read on non sector size",
+            ));
+        }
+        let data = self.scsiusb()?.read_sectors(
+            pos / block_size,
+            buf.len() as u64 / block_size,
+            self.block_size as usize,
+        )?;
+        buf.copy_from_slice(&data);
+        Ok(())
+    }
+}
+
+impl MassStorage {
     /// Use an opened `/dev/bus/usb/BBB/DDD` file: find a bulk only mass storage
     /// interface (SCSI transparent, RBC or MMC-5), detach the kernel driver,
     /// claim the interface and initialize the device.
@@ -134,70 +189,17 @@ impl MassStorage {
         }
         Err(Error::Error("Couldn't init libusb with opened file".into()))
     }
-
-    /// Read `count` sectors starting at sector `offset`.
-    pub fn read_sectors(&mut self, offset: u64, count: u64, block_size: usize) -> Result<Vec<u8>> {
-        Ok(self
-            .scsiusb
-            .write()
-            .map_err(|err| Error::Error(format!("write lock error: {err}")))?
-            .read_sectors(offset, count, block_size)?)
-    }
-
-    /// Write `count` sectors starting at sector `offset` then read back the
-    /// last one to check it.
-    pub fn scsi_write(&mut self, buffer: &[u8], offset: u64, count: u64) -> Result<()> {
-        self.scsiusb
-            .write()
-            .map_err(|err| io::Error::other(format!("lock error: {err}")))?
-            .write_blocks(buffer, offset, count)?;
-        // Read last sector of what we've just written and verify it's ok.
-        // Apparently, some devices requires reads between writes to avoid
-        // overwriting cache of previous write call. Read call will wait for the
-        // cache to be written before returning.
-        let mut buf_check = vec![0; self.block_size as usize];
-        self.scsiusb
-            .write()
-            .map_err(|err| io::Error::other(format!("lock error: {err}")))?
-            .read_blocks(&mut buf_check, offset + count - 1, 1)?;
-        if buf_check != buffer[(buffer.len() - buf_check.len())..] {
-            return Err(Error::Error("write check failed".into()));
-        }
-        Ok(())
-    }
 }
 
-impl Read for MassStorage {
+impl<H: UsbTransport> Read for MassStorage<H> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if !self.pos.is_multiple_of(self.block_size as u64) {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                "Read on non sector aligned",
-            ));
-        }
-        if !buf.len().is_multiple_of(self.block_size as usize) {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                "Read on non sector size",
-            ));
-        }
-        let offset = self.pos / (self.block_size as u64);
-        let sectors = (buf.len() / (self.block_size as usize)) as u64;
-        let data = self
-            .scsiusb
-            .write()
-            .map_err(|err| io::Error::other(format!("lock error: {err}")))?
-            .read_sectors(offset, sectors, self.block_size as usize)?;
-
+        self.read_aligned(self.pos, buf)?;
         self.pos += buf.len() as u64;
-        for (i, c) in data.iter().enumerate() {
-            buf[i] = *c;
-        }
         Ok(buf.len())
     }
 }
 
-impl Seek for MassStorage {
+impl<H: UsbTransport> Seek for MassStorage<H> {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
         match pos {
             SeekFrom::Start(pos) => {
@@ -211,39 +213,14 @@ impl Seek for MassStorage {
     }
 }
 
-impl ReadAt for MassStorage {
+impl<H: UsbTransport> ReadAt for MassStorage<H> {
     fn read_at(&self, pos: u64, buf: &mut [u8]) -> io::Result<usize> {
         self.read_exact_at(pos, buf)?;
         Ok(buf.len())
     }
 
     fn read_exact_at(&self, pos: u64, buf: &mut [u8]) -> io::Result<()> {
-        if !pos.is_multiple_of(self.block_size as u64) {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                "Read on non sector aligned",
-            ));
-        }
-
-        if !buf.len().is_multiple_of(self.block_size as usize) {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                "Read on non sector size",
-            ));
-        }
-        let offset = pos / (self.block_size as u64);
-        let sectors = (buf.len() / (self.block_size as usize)) as u64;
-        let data = self
-            .scsiusb
-            .write()
-            .map_err(|err| io::Error::other(format!("lock error: {err}")))?
-            .read_sectors(offset, sectors, self.block_size as usize)?;
-
-        for (i, c) in data.iter().enumerate() {
-            buf[i] = *c;
-        }
-
-        Ok(())
+        self.read_aligned(pos, buf)
     }
 }
 
@@ -323,25 +300,24 @@ impl MassStorageComm {
         }
         Ok(rep.data)
     }
+
+    /// Read `buf.len()` bytes at byte position `pos` of the partition.
+    fn read_partition(&self, pos: u64, buf: &mut [u8]) -> io::Result<()> {
+        let block_size = u64::from(self.block_size);
+        let read_offset = pos % block_size;
+        let sectors_to_read = (read_offset + buf.len() as u64).div_ceil(block_size);
+        let offset = pos / block_size + self.partition_sector_start;
+        let data = self.read_sectors(offset, sectors_to_read)?;
+        let read_offset = read_offset as usize;
+        buf.copy_from_slice(&data[read_offset..read_offset + buf.len()]);
+        Ok(())
+    }
 }
 
 impl Read for MassStorageComm {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let count = buf.len() as u64;
-        let block_size = self.block_size as u64;
-        let read_offset = self.seek % block_size;
-        let sectors_to_read = (read_offset + count).div_ceil(block_size);
-        let offset = self.seek / block_size;
-
-        let data = self.read_sectors(offset + self.partition_sector_start, sectors_to_read)?;
-
+        self.read_partition(self.seek, buf)?;
         self.seek += buf.len() as u64;
-
-        let data = data[(read_offset as usize)..(read_offset as usize + count as usize)].to_vec();
-
-        for (i, c) in data.iter().enumerate() {
-            buf[i] = *c;
-        }
         Ok(buf.len())
     }
 }
@@ -381,16 +357,6 @@ impl ReadAt for MassStorageComm {
     }
 
     fn read_exact_at(&self, pos: u64, buf: &mut [u8]) -> io::Result<()> {
-        let count = buf.len() as u64;
-        let block_size = self.block_size as u64;
-        let read_offset = pos % block_size;
-        let sectors_to_read = (read_offset + count).div_ceil(block_size);
-        let offset = pos / block_size;
-        let data = self.read_sectors(offset + self.partition_sector_start, sectors_to_read)?;
-        let data = data[(read_offset as usize)..(read_offset as usize + count as usize)].to_vec();
-        for (i, c) in data.iter().enumerate() {
-            buf[i] = *c;
-        }
-        Ok(())
+        self.read_partition(pos, buf)
     }
 }
