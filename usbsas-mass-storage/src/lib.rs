@@ -173,9 +173,9 @@ impl MassStorage {
 
         let context = rusb::GlobalContext::default();
         let handle = unsafe { context.open_device_with_fd(file.as_raw_fd())? };
-        let mut endpoints: [Option<u8>; 2] = [None; 2];
         for interface in handle.device().active_config_descriptor()?.interfaces() {
             for desc in interface.descriptors() {
+                let mut endpoints: [Option<u8>; 2] = [None; 2];
                 if desc.class_code() == rusb::constants::LIBUSB_CLASS_MASS_STORAGE
                     && (desc.sub_class_code() == MSC_SUBCLASS_RBC
                         || desc.sub_class_code() == MSC_SUBCLASS_MMC5
