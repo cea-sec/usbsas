@@ -309,6 +309,9 @@ impl MassStorageComm {
     fn read_partition(&self, pos: u64, buf: &mut [u8]) -> io::Result<()> {
         let invalid = |msg: &str| io::Error::new(ErrorKind::InvalidInput, msg.to_string());
         let block_size = u64::from(self.block_size);
+        if block_size == 0 {
+            return Err(invalid("unknown sector size"));
+        }
         let read_offset = pos % block_size;
         let sectors_to_read = (read_offset + buf.len() as u64).div_ceil(block_size);
         let offset = (pos / block_size)

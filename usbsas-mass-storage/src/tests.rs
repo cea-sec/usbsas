@@ -576,6 +576,16 @@ fn comm_read_beyond_u64() {
     assert!(dev2scsi.requests().is_empty());
 }
 
+#[test]
+fn comm_unknown_block_size() {
+    let (mut ms, dev2scsi) = comm(image(512), 512);
+    ms.block_size = 0;
+    let mut buf = [0; 10];
+    assert!(ms.read(&mut buf).is_err());
+    assert!(ms.read_exact_at(0, &mut buf).is_err());
+    assert!(dev2scsi.requests().is_empty());
+}
+
 // MassStorageComm: cache
 
 #[test]
