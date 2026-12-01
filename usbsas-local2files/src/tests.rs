@@ -4,6 +4,7 @@
 
 use super::*;
 use std::{
+    ffi::OsStr,
     io,
     os::{fd::OwnedFd, unix::ffi::OsStrExt},
     path::{Path, PathBuf},
@@ -368,6 +369,20 @@ fn readdir_errors() {
             index: 10,
         }),
         "readdir index out of range",
+    );
+    local2files.end();
+}
+
+#[test]
+fn readdir_non_utf8_name() {
+    let tree = Tree::new();
+    fs::write(tree.path("dir/sub").join(OsStr::from_bytes(b"bad\xff")), "").unwrap();
+    fs::write(tree.path("dir/sub/good"), "").unwrap();
+    let mut local2files = Running::opened(&tree.root());
+    // the name can't be sent, it is skipped
+    assert_eq!(
+        names(&local2files.readdir("/dir/sub").unwrap()),
+        ["/dir/sub/good"]
     );
     local2files.end();
 }

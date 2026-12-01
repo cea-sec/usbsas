@@ -8,7 +8,7 @@
 //! components and symlinks are refused (symlinks aren't listed either).
 //! Landlock restricts the process to the configured directories on top of that.
 
-use log::{error, trace};
+use log::{error, trace, warn};
 use std::{
     fs::{self, File, Metadata},
     io::{Read, Seek, SeekFrom},
@@ -190,12 +190,16 @@ impl RunningState {
 
     /// Entries of the directory `local`, whose path in the opened directory is
     /// `path`, sorted by path. Only files and directories are listed (symlinks
-    /// aren't followed).
+    /// aren't followed), and names that aren't valid UTF-8 are skipped.
     fn read_dir(local: PathBuf, path: &str) -> Result<Vec<FileInfo>> {
         let mut filesinfo = vec![];
         for entry in fs::read_dir(local)? {
-            if let Ok(entry) = entry
-                && let Ok(metadata) = entry.metadata()
+            let Ok(entry) = entry else { continue };
+            let Ok(name) = entry.file_name().into_string() else {
+                warn!("'{path}': skipped entry with a non UTF-8 name");
+                continue;
+            };
+            if let Ok(metadata) = entry.metadata()
                 && let Ok(time) = metadata.modified()
                 && (metadata.is_file() || metadata.is_dir())
             {
@@ -203,11 +207,7 @@ impl RunningState {
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or(std::time::Duration::new(0, 0));
                 filesinfo.push(FileInfo {
-                    path: format!(
-                        "{}/{}",
-                        path.trim_end_matches('/'),
-                        entry.file_name().into_string().unwrap()
-                    ),
+                    path: format!("{}/{name}", path.trim_end_matches('/')),
                     ftype: FileType::from(metadata.file_type()).into(),
                     size: metadata.len(),
                     timestamp: ts.as_secs() as i64,
