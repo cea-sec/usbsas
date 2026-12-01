@@ -132,6 +132,12 @@ impl<H: UsbTransport> MassStorage<H> {
             buf.len() as u64 / block_size,
             self.block_size as usize,
         )?;
+        if data.len() != buf.len() {
+            return Err(io::Error::new(
+                ErrorKind::UnexpectedEof,
+                format!("read {} bytes instead of {}", data.len(), buf.len()),
+            ));
+        }
         buf.copy_from_slice(&data);
         Ok(())
     }
@@ -296,6 +302,17 @@ impl MassStorageComm {
             .write()
             .map_err(|err| io::Error::other(format!("comm lock error: {err}")))?
             .readsectors(proto::scsi::RequestReadSectors { offset, count })?;
+        let expected = count.checked_mul(u64::from(self.block_size));
+        if expected != Some(rep.data.len() as u64) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                format!(
+                    "dev2scsi sent {} bytes for {count} sectors of {} bytes",
+                    rep.data.len(),
+                    self.block_size
+                ),
+            ));
+        }
         if count <= MAX_SECTORS_COUNT_CACHE {
             self.cache
                 .write()

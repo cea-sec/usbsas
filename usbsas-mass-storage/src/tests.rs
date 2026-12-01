@@ -9,7 +9,7 @@ use std::{
     sync::{Mutex, MutexGuard},
     thread,
 };
-use usbsas_comm::{ComRpScsi, Comm, ProtoRespScsi};
+use usbsas_comm::{ComRpScsi, Comm, ProtoRespCommon, ProtoRespScsi};
 use usbsas_proto::scsi::request::Msg;
 
 const EP_IN: u8 = 0x81;
@@ -434,9 +434,21 @@ fn scsi_write_check_failed() {
 
 // MassStorageComm: fake dev2scsi
 
+/// How the fake dev2scsi answers.
+#[derive(Clone, Copy, PartialEq)]
+enum Answer {
+    Ok,
+    /// One byte less than asked
+    Short,
+    /// One byte more than asked
+    Long,
+    Error,
+}
+
 /// dev2scsi serving an image in a thread, which exits when the pipe is closed.
 struct FakeDev2Scsi {
     requests: Arc<Mutex<Vec<(u64, u64)>>>,
+    answer: Arc<Mutex<Answer>>,
 }
 
 fn pipe_files() -> (File, File) {
@@ -450,7 +462,8 @@ fn comm(image: Vec<u8>, block_size: u32) -> (MassStorageComm, FakeDev2Scsi) {
     let (rq_in, rp_out) = pipe_files();
     let (rp_in, rq_out) = pipe_files();
     let requests = Arc::new(Mutex::new(Vec::new()));
-    let reqs = requests.clone();
+    let answer = Arc::new(Mutex::new(Answer::Ok));
+    let (reqs, ans) = (requests.clone(), answer.clone());
     thread::spawn(move || {
         let mut rp: ComRpScsi = Comm::new(rp_in, rp_out);
         let bs = block_size as usize;
@@ -459,7 +472,18 @@ fn comm(image: Vec<u8>, block_size: u32) -> (MassStorageComm, FakeDev2Scsi) {
             reqs.lock().unwrap().push((req.offset, req.count));
             let start = req.offset as usize * bs;
             let end = start + req.count as usize * bs;
-            let data = image.get(start..end).unwrap_or_default().to_vec();
+            let mut data = image.get(start..end).unwrap_or_default().to_vec();
+            match *ans.lock().unwrap() {
+                Answer::Ok => (),
+                Answer::Short => {
+                    data.pop();
+                }
+                Answer::Long => data.push(0),
+                Answer::Error => {
+                    rp.error("dev2scsi error").unwrap();
+                    continue;
+                }
+            }
             rp.readsectors(proto::scsi::ResponseReadSectors { data })
                 .unwrap();
         }
@@ -467,7 +491,7 @@ fn comm(image: Vec<u8>, block_size: u32) -> (MassStorageComm, FakeDev2Scsi) {
     let mut ms = MassStorageComm::new(Comm::new(rq_in, rq_out));
     ms.block_size = block_size;
     ms.dev_size = image_len(block_size);
-    (ms, FakeDev2Scsi { requests })
+    (ms, FakeDev2Scsi { requests, answer })
 }
 
 const IMAGE_SECTORS: u64 = 64;
@@ -485,6 +509,10 @@ fn image(block_size: u32) -> Vec<u8> {
 impl FakeDev2Scsi {
     fn requests(&self) -> Vec<(u64, u64)> {
         std::mem::take(&mut self.requests.lock().unwrap())
+    }
+
+    fn answer(&self, answer: Answer) {
+        *self.answer.lock().unwrap() = answer;
     }
 }
 
@@ -584,6 +612,28 @@ fn comm_unknown_block_size() {
     assert!(ms.read(&mut buf).is_err());
     assert!(ms.read_exact_at(0, &mut buf).is_err());
     assert!(dev2scsi.requests().is_empty());
+}
+
+#[test]
+fn comm_bad_answers() {
+    let img = image(512);
+    let (ms, dev2scsi) = comm(img.clone(), 512);
+    let mut buf = vec![0; 600];
+    for answer in [Answer::Short, Answer::Long] {
+        dev2scsi.answer(answer);
+        let err = ms.read_exact_at(0, &mut buf).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidData);
+        // a single sector read, cached when valid
+        assert!(ms.read_exact_at(0, &mut buf[..10]).is_err());
+    }
+    dev2scsi.answer(Answer::Error);
+    let err = ms.read_exact_at(0, &mut buf).unwrap_err();
+    assert_eq!(err.to_string(), "dev2scsi error");
+    // the bad answers weren't cached
+    dev2scsi.answer(Answer::Ok);
+    ms.read_exact_at(0, &mut buf).unwrap();
+    assert_eq!(buf, img[..600]);
+    assert_eq!(ms.seek, 0);
 }
 
 // MassStorageComm: cache
