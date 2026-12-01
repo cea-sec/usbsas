@@ -46,9 +46,9 @@ pub struct MbrPartitionEntry {
 /// Convert a LBA to the (head, sector, cylinder) bytes of a partition entry,
 /// with 255 heads and 63 sectors per track. LBAs beyond CHS addressing are
 /// encoded as the maximum value.
-fn lba_to_encoded_chs(lba: u32) -> (u8, u8, u8) {
-    const HEADS_PER_CYLINDER: u32 = 255;
-    const SECTORS_PER_TRACK: u32 = 63;
+fn lba_to_encoded_chs(lba: u64) -> (u8, u8, u8) {
+    const HEADS_PER_CYLINDER: u64 = 255;
+    const SECTORS_PER_TRACK: u64 = 63;
 
     let cylinder = lba / (HEADS_PER_CYLINDER * SECTORS_PER_TRACK);
 
@@ -71,9 +71,14 @@ impl MbrPartitionEntry {
     /// New entry of type `partition_type` starting at sector `start_in_lba`
     /// and `size_in_lba` sectors long.
     pub fn new(partition_type: u8, start_in_lba: u32, size_in_lba: u32) -> Self {
-        let (start_head, start_sector, start_cylinder) = lba_to_encoded_chs(start_in_lba);
-        let (end_head, end_sector, end_cylinder) =
-            lba_to_encoded_chs(start_in_lba + size_in_lba - 1);
+        let start = u64::from(start_in_lba);
+        // The last sector can be beyond u32 (and CHS). An empty partition ends
+        // where it starts.
+        let last = (start + u64::from(size_in_lba))
+            .saturating_sub(1)
+            .max(start);
+        let (start_head, start_sector, start_cylinder) = lba_to_encoded_chs(start);
+        let (end_head, end_sector, end_cylinder) = lba_to_encoded_chs(last);
 
         Self {
             boot_indicator: 0,
@@ -90,7 +95,7 @@ impl MbrPartitionEntry {
     }
 
     /// parse a single mbr partition entry from bytes
-    pub fn from_bytes(bytes: &[u8]) -> MbrPartitionEntry {
+    pub fn from_bytes(bytes: &[u8; 16]) -> MbrPartitionEntry {
         MbrPartitionEntry {
             boot_indicator: bytes[0],
             start_head: bytes[1],
@@ -133,14 +138,21 @@ impl MbrPartitionEntry {
 
 /// parse an mbr partition table
 ///
-/// `buffer` is the first sector of the device. Empty entries are skipped.
+/// `buffer` is the first sector of the device (at least `MBR_SIZE` bytes).
+/// Empty entries are skipped.
 pub fn parse_partition_table(buffer: &[u8]) -> Result<Vec<MbrPartitionEntry>, io::Error> {
-    if buffer[510..512] != MBR_SIGNATURE {
+    let Some(mbr) = buffer.get(..MBR_SIZE) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("mbr too short ({} bytes)", buffer.len()),
+        ));
+    };
+    if mbr[510..512] != MBR_SIGNATURE {
         return Err(io::Error::other("Bad mbr signature"));
     }
     let mut partition_table = Vec::new();
-    for i in 0..4 {
-        let raw_bytes = &buffer[446 + 16 * (i)..446 + 16 * (i + 1)];
+    let (raw_entries, _) = mbr[446..510].as_chunks::<16>();
+    for raw_bytes in raw_entries {
         let entry = MbrPartitionEntry::from_bytes(raw_bytes);
         if entry.partition_type != 0x00 && entry.size_in_lba != 0 {
             partition_table.push(entry);
@@ -157,3 +169,6 @@ where
 {
     file.write_all(&partition.to_bytes()?)
 }
+
+#[cfg(test)]
+mod tests;
