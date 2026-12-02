@@ -152,10 +152,6 @@ fn signed_item_value(value: u32, size: u8) -> i32 {
     }
 }
 
-fn get_item_value_i32(size: u8, buffer: &mut Vec<u8>) -> Result<i32, Error> {
-    get_item_value_u32(size, buffer).map(|value| signed_item_value(value, size))
-}
-
 fn gen_space(indent: usize) -> String {
     "    ".repeat(indent)
 }
@@ -491,6 +487,12 @@ impl HidItem {
     }
 }
 
+/// Prefix of a long item (bTag 0xF, bType 3, bSize 2).
+const LONG_ITEM_PREFIX: u8 = 0xFE;
+
+/// Parse a HID report descriptor (`buffer` is reversed, the next item is at
+/// its end). The device is untrusted: malformed descriptors are errors, never
+/// panics.
 fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize)>, Error> {
     let mut total_report_size: usize = 0;
     let mut local_report_size: Option<usize> = None;
@@ -506,376 +508,253 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
     let mut reports = HashMap::new();
     let mut report_id = 0;
 
-    while let Some(value) = buffer.pop() {
-        let item = ItemHdr([value]);
-        //println!("Value {:#?}", item);
-        match item.btype() {
-            0 => {
-                // Main
-                match item.btag() {
-                    0b1000 => {
-                        // INPUT
-                        let value = get_item_value_u32(item.bsize(), &mut buffer)?;
-                        let specs = parse_items_attr_to_str(value);
-                        let (coordinatestate,) = parse_items_attr(value);
-                        log::debug!("{}INPUT({value}) ({specs})", gen_space(indent));
-                        log::debug!("");
-                        match (local_report_count, local_report_size) {
-                            (Some(report_count), Some(report_size)) => {
-                                if report_count > MAX_REPORT_COUNT {
-                                    return Err(Error::other(format!(
-                                        "Strange report count {report_count:?}"
-                                    )));
-                                }
-                                if report_size > 32 {
-                                    return Err(Error::other(format!(
-                                        "Strange report size {report_size:?}"
-                                    )));
-                                }
+    while let Some(prefix) = buffer.pop() {
+        if prefix == LONG_ITEM_PREFIX {
+            // Long items are reserved, skip them
+            let size = buffer
+                .pop()
+                .ok_or_else(|| Error::other("Buffer too short"))?;
+            let _tag = buffer
+                .pop()
+                .ok_or_else(|| Error::other("Buffer too short"))?;
+            let size = usize::from(size);
+            if buffer.len() < size {
+                return Err(Error::other("Buffer too short"));
+            }
+            buffer.truncate(buffer.len() - size);
+            log::debug!("Skipped long item of {size} bytes");
+            continue;
+        }
 
-                                //assert!(report_count == usages.len());
-                                let item = HidItem {
-                                    offset: total_report_size,
-                                    usage_page: usage_page
-                                        .clone()
-                                        .ok_or_else(|| Error::other("No usage page"))?,
-                                    usage: usages.clone(),
-                                    logical_min: logical_min
-                                        .ok_or_else(|| Error::other("No logical min"))?,
-                                    logical_max: logical_max
-                                        .ok_or_else(|| Error::other("No logical max"))?,
-                                    coordinatestate,
-                                    count: report_count as u8,
-                                    size: report_size as u8,
-                                    itemtype: HidItemType::Input,
-                                };
-                                if report_count != 0 {
-                                    items.push(item);
-                                }
-                                total_report_size += report_size * report_count;
-                                usages.clear();
-                            }
-                            report => {
-                                return Err(Error::other(format!(
-                                    "Report size or Report count not set {report:?}"
-                                )));
-                            }
+        let item = ItemHdr([prefix]);
+        let value = get_item_value_u32(item.bsize(), &mut buffer)?;
+
+        match (item.btype(), item.btag()) {
+            // Main items
+            (0, 0b1000) => {
+                // INPUT
+                let specs = parse_items_attr_to_str(value);
+                let (coordinatestate,) = parse_items_attr(value);
+                log::debug!("{}INPUT({value}) ({specs})", gen_space(indent));
+                match (local_report_count, local_report_size) {
+                    (Some(report_count), Some(report_size)) => {
+                        if report_count > MAX_REPORT_COUNT {
+                            return Err(Error::other(format!(
+                                "Strange report count {report_count:?}"
+                            )));
                         }
-                    }
+                        if report_size > 32 {
+                            return Err(Error::other(format!(
+                                "Strange report size {report_size:?}"
+                            )));
+                        }
 
-                    0b1001 => {
-                        // OUTPUT
-                        let value = get_item_value_u32(item.bsize(), &mut buffer)?;
-                        log::debug!("{}OUTPUT({})", gen_space(indent), value);
-                    }
-
-                    0b1010 => {
-                        // USAGE
-                        let value = get_item_value_u32(item.bsize(), &mut buffer)?;
-                        let description = match value {
-                            0x00 => "Physical".to_string(),
-                            0x01 => "Application".to_string(),
-                            0x02 => "Logical".to_string(),
-                            0x03 => "Report".to_string(),
-                            0x04 => "Named Array".to_string(),
-                            0x05 => "Usage Switch".to_string(),
-                            0x06 => "Usage Modified".to_string(),
-                            value => format!("Unknown: {value}"),
+                        let item = HidItem {
+                            offset: total_report_size,
+                            usage_page: usage_page
+                                .clone()
+                                .ok_or_else(|| Error::other("No usage page"))?,
+                            usage: usages.clone(),
+                            logical_min: logical_min
+                                .ok_or_else(|| Error::other("No logical min"))?,
+                            logical_max: logical_max
+                                .ok_or_else(|| Error::other("No logical max"))?,
+                            coordinatestate,
+                            count: report_count as u8,
+                            size: report_size as u8,
+                            itemtype: HidItemType::Input,
                         };
-
-                        log::debug!("{}Collection({})", gen_space(indent), description);
-                        indent += 1;
+                        if report_count != 0 {
+                            items.push(item);
+                        }
+                        total_report_size += report_size * report_count;
                         usages.clear();
                     }
-
-                    0b1011 => {
-                        // FEATURE
-                        let value = get_item_value_u32(item.bsize(), &mut buffer)?;
-                        let specs = parse_items_attr_to_str(value);
-                        let (coordinatestate,) = parse_items_attr(value);
-                        log::debug!("{}Feature({value:?}) ({specs})", gen_space(indent));
-                        log::debug!("{}", gen_space(indent));
-
-                        match (local_report_count, local_report_size) {
-                            (Some(report_count), Some(report_size)) => {
-                                if report_count > MAX_REPORT_COUNT {
-                                    return Err(Error::other(format!(
-                                        "Strange report count {report_count:?}"
-                                    )));
-                                }
-                                if report_size > 32 {
-                                    return Err(Error::other(format!(
-                                        "Strange report size {report_size:?}"
-                                    )));
-                                }
-
-                                //assert!(report_count == usages.len());
-                                let item = HidItem {
-                                    offset: total_report_size,
-                                    usage_page: usage_page
-                                        .clone()
-                                        .ok_or_else(|| Error::other("No usage page"))?,
-                                    usage: usages.clone(),
-                                    logical_min: logical_min
-                                        .ok_or_else(|| Error::other("No logical min"))?,
-                                    logical_max: logical_max
-                                        .ok_or_else(|| Error::other("No logical max"))?,
-                                    coordinatestate,
-                                    count: report_count as u8,
-                                    size: report_size as u8,
-                                    itemtype: HidItemType::Feature,
-                                };
-                                if report_count != 0 {
-                                    items.push(item);
-                                }
-                                total_report_size += report_size * report_count;
-                                usages.clear();
-                            }
-                            report => {
-                                return Err(Error::other(format!(
-                                    "Report size or Report count not set {report:?}"
-                                )));
-                            }
-                        }
-                    }
-
-                    0b1100 => {
-                        // END_COLLECTION
-                        if item.bsize() != 0 {
-                            return Err(Error::other("END_COLLECTION size must be 0"));
-                        };
-                        indent -= 1;
-                        log::debug!("{}END_COLLECTION()", gen_space(indent));
-                        log::debug!("{}", gen_space(indent));
-                    }
-
-                    btag => {
-                        panic!("Unknown btag {btag:b}");
+                    report => {
+                        return Err(Error::other(format!(
+                            "Report size or Report count not set {report:?}"
+                        )));
                     }
                 }
             }
+            (0, 0b1001) => {
+                // OUTPUT
+                log::debug!("{}OUTPUT({})", gen_space(indent), value);
+            }
+            (0, 0b1010) => {
+                // COLLECTION
+                let description = match value {
+                    0x00 => "Physical".to_string(),
+                    0x01 => "Application".to_string(),
+                    0x02 => "Logical".to_string(),
+                    0x03 => "Report".to_string(),
+                    0x04 => "Named Array".to_string(),
+                    0x05 => "Usage Switch".to_string(),
+                    0x06 => "Usage Modified".to_string(),
+                    value => format!("Unknown: {value}"),
+                };
+                log::debug!("{}Collection({})", gen_space(indent), description);
+                indent += 1;
+                usages.clear();
+            }
+            (0, 0b1011) => {
+                // FEATURE
+                let specs = parse_items_attr_to_str(value);
+                let (coordinatestate,) = parse_items_attr(value);
+                log::debug!("{}Feature({value:?}) ({specs})", gen_space(indent));
+                match (local_report_count, local_report_size) {
+                    (Some(report_count), Some(report_size)) => {
+                        if report_count > MAX_REPORT_COUNT {
+                            return Err(Error::other(format!(
+                                "Strange report count {report_count:?}"
+                            )));
+                        }
+                        if report_size > 32 {
+                            return Err(Error::other(format!(
+                                "Strange report size {report_size:?}"
+                            )));
+                        }
 
-            1 => {
-                // Global
-                match item.btag() {
-                    0b0000 => {
-                        // USAGE_PAGE
-                        let value = get_item_value_u32(item.bsize(), &mut buffer)?;
-                        let description = match value {
-                            0x1 => "Generic Desktop Controls".to_string(),
-                            0x02 => "Simulation Controls".to_string(),
-                            0x03 => "VR Controls".to_string(),
-                            0x04 => "Sport Controls".to_string(),
-                            0x05 => "Game Controls".to_string(),
-                            0x06 => "Generic Device Controls".to_string(),
-                            0x07 => "Keyboard/Keypad".to_string(),
-                            0x08 => "LEDs".to_string(),
-                            0x09 => "Button".to_string(),
-                            0x0A => "Ordinal".to_string(),
-                            0x0B => "Telephony".to_string(),
-                            0x0C => "Consumer".to_string(),
-                            0x0D => "Digitizer".to_string(),
-                            0x0E => "Reserved".to_string(),
-                            0x0F => "PID Page".to_string(),
-                            0x10 => "Unicode".to_string(),
-                            value => format!("Unknown: {value}"),
+                        let item = HidItem {
+                            offset: total_report_size,
+                            usage_page: usage_page
+                                .clone()
+                                .ok_or_else(|| Error::other("No usage page"))?,
+                            usage: usages.clone(),
+                            logical_min: logical_min
+                                .ok_or_else(|| Error::other("No logical min"))?,
+                            logical_max: logical_max
+                                .ok_or_else(|| Error::other("No logical max"))?,
+                            coordinatestate,
+                            count: report_count as u8,
+                            size: report_size as u8,
+                            itemtype: HidItemType::Feature,
                         };
-                        log::debug!("{}Usage_Page({})", gen_space(indent), description);
-
-                        usage_page = Some(HidUsagePage::from_value(value as u16));
-                    }
-
-                    0b0001 => {
-                        // LOGICAL_MINIMUM
-                        let value = get_item_value_i32(item.bsize(), &mut buffer)?;
-                        logical_min = Some(value);
-                        log::debug!("{}LOGICAL_MINIMUM({})", gen_space(indent), value);
-                    }
-
-                    0b0010 => {
-                        // LOGICAL_MAXIMUM
-                        let value = get_item_value_i32(item.bsize(), &mut buffer)?;
-                        logical_max = Some(value);
-                        log::debug!("{}LOGICAL_MAXIMUM({})", gen_space(indent), value);
-                    }
-
-                    0b0011 => {
-                        // PHYSICAL_MINIMUM
-                        let value = get_item_value_i32(item.bsize(), &mut buffer)?;
-                        log::debug!("{}PHYSICAL_MINIMUM({})", gen_space(indent), value);
-                    }
-
-                    0b0100 => {
-                        // PHYSICAL_MAXIMUM
-                        let value = get_item_value_i32(item.bsize(), &mut buffer)?;
-                        log::debug!("{}PHYSICAL_MAXIMUM({})", gen_space(indent), value);
-                    }
-
-                    0b0101 => {
-                        // UNIT_EXPONENT
-                        let value = get_item_value_i32(item.bsize(), &mut buffer)?;
-                        log::debug!("{}UNIT_EXPONENT({:?})", gen_space(indent), value);
-                    }
-
-                    0b0110 => {
-                        // UNITS
-                        let value = get_item_value_u32(item.bsize(), &mut buffer)?;
-
-                        let unit_system = value & 0xF;
-                        let unit_length = (value >> 4) & 0xF;
-                        let unit_mass = (value >> 8) & 0xF;
-                        let unit_time = (value >> 12) & 0xF;
-                        let unit_temperature = (value >> 16) & 0xF;
-                        let unit_current = (value >> 20) & 0xF;
-                        let unit_luminosity = (value >> 24) & 0xF;
-
-                        if unit_length != 0 {
-                            log::debug!(
-                                "{}UNITS(length: {} {})",
-                                gen_space(indent),
-                                match unit_length {
-                                    0 => "None",
-                                    1 => "Centimeter",
-                                    2 => "Radians",
-                                    3 => "Inch",
-                                    4 => "Degrees",
-                                    _ => "Unknown",
-                                },
-                                unit_system,
-                            );
+                        if report_count != 0 {
+                            items.push(item);
                         }
-
-                        if unit_mass != 0 {
-                            log::debug!(
-                                "{}UNITS(length: {} {})",
-                                gen_space(indent),
-                                unit_length,
-                                unit_mass,
-                            );
-                        }
-
-                        if unit_time != 0 {
-                            log::debug!(
-                                "{}UNITS(length: {} {})",
-                                gen_space(indent),
-                                unit_length,
-                                unit_time,
-                            );
-                        }
-
-                        if unit_temperature != 0 {
-                            log::debug!(
-                                "{}UNITS(length: {} {})",
-                                gen_space(indent),
-                                unit_temperature,
-                                unit_system,
-                            );
-                        }
-
-                        if unit_current != 0 {
-                            log::debug!(
-                                "{}UNITS(length: {} {})",
-                                gen_space(indent),
-                                unit_current,
-                                unit_system,
-                            );
-                        }
-
-                        if unit_luminosity != 0 {
-                            log::debug!(
-                                "{}UNITS(length: {} {})",
-                                gen_space(indent),
-                                unit_luminosity,
-                                unit_system,
-                            );
-                        }
+                        total_report_size += report_size * report_count;
+                        usages.clear();
                     }
-
-                    0b0111 => {
-                        // REPORT_SIZE
-                        let value = get_item_value_u32(item.bsize(), &mut buffer)?;
-                        log::debug!("{}REPORT_SIZE({})", gen_space(indent), value);
-                        local_report_size = Some(value as usize);
-                    }
-
-                    0b1000 => {
-                        // REPORT_ID
-                        if !items.is_empty() && controller_ok {
-                            reports.insert(report_id, (items.clone(), total_report_size));
-                        }
-
-                        let value = get_item_value_u32(item.bsize(), &mut buffer)?;
-                        log::debug!("{}REPORT_ID({:?})", gen_space(indent), value);
-                        report_id = value;
-                        items.clear();
-                        total_report_size = 8;
-                        controller_ok = true;
-                    }
-
-                    0b1001 => {
-                        // REPORT_COUNT
-                        let value = get_item_value_u32(item.bsize(), &mut buffer)?;
-                        log::debug!("{}REPORT_COUNT({})", gen_space(indent), value);
-                        local_report_count = Some(value as usize);
-                    }
-
-                    btag => {
-                        panic!("Unknown btag {btag:b}");
+                    report => {
+                        return Err(Error::other(format!(
+                            "Report size or Report count not set {report:?}"
+                        )));
                     }
                 }
             }
-            2 => {
-                // Local
-                match item.btag() {
-                    0b0000 => {
-                        // USAGE
-                        let value = get_item_value_u32(item.bsize(), &mut buffer)?;
-                        let usage = match &usage_page {
-                            Some(HidUsagePage::GenericDesktopControls) => {
-                                let desktop_usage = HidUsage::GenericDesktop(
-                                    HidUsageGenericDesktop::from_value(value as u8),
-                                );
-                                // Filter keyboards
-                                if desktop_usage
-                                    == HidUsage::GenericDesktop(HidUsageGenericDesktop::Keyboard)
-                                {
-                                    controller_ok = false;
-                                }
-                                desktop_usage
-                            }
-                            Some(HidUsagePage::Consumer) => HidUsage::Consumer(value as u8),
-                            Some(HidUsagePage::Digitizer) => {
-                                HidUsage::Digitizer(HidUsageDigitizer::from_value(value as u8))
-                            }
-                            Some(HidUsagePage::Vendor) => HidUsage::Unknown(value as u16),
-                            _ => {
-                                log::debug!("Unknown usage: {value:?}");
-                                HidUsage::Unknown(value as u16)
-                            }
-                        };
-                        log::debug!("{}Usage({:?})", gen_space(indent), usage);
-                        usages.push(usage);
-                    }
-
-                    0b0001 => {
-                        // USAGE_MINIMUM
-                        let value = get_item_value_i32(item.bsize(), &mut buffer)?;
-                        log::debug!("{}USAGE_MINIMUM({})", gen_space(indent), value);
-                    }
-
-                    0b0010 => {
-                        // USAGE_MAXIMUM
-                        let value = get_item_value_i32(item.bsize(), &mut buffer)?;
-                        log::debug!("{}USAGE_MAXIMUM({})", gen_space(indent), value);
-                    }
-
-                    btag => {
-                        panic!("Unknown btag {btag:b}");
-                    }
-                }
+            (0, 0b1100) => {
+                // END_COLLECTION
+                if item.bsize() != 0 {
+                    return Err(Error::other("END_COLLECTION size must be 0"));
+                };
+                indent -= 1;
+                log::debug!("{}END_COLLECTION()", gen_space(indent));
             }
-            _ => {
-                panic!("Unknown btype");
+
+            // Global items
+            (1, 0b0000) => {
+                // USAGE_PAGE
+                let page = HidUsagePage::from_value(value as u16);
+                log::debug!("{}Usage_Page({page:?})", gen_space(indent));
+                usage_page = Some(page);
+            }
+            (1, 0b0001) => {
+                // LOGICAL_MINIMUM
+                let value = signed_item_value(value, item.bsize());
+                log::debug!("{}LOGICAL_MINIMUM({})", gen_space(indent), value);
+                logical_min = Some(value);
+            }
+            (1, 0b0010) => {
+                // LOGICAL_MAXIMUM
+                let value = signed_item_value(value, item.bsize());
+                log::debug!("{}LOGICAL_MAXIMUM({})", gen_space(indent), value);
+                logical_max = Some(value);
+            }
+            (1, 0b0011) => {
+                // PHYSICAL_MINIMUM
+                let value = signed_item_value(value, item.bsize());
+                log::debug!("{}PHYSICAL_MINIMUM({})", gen_space(indent), value);
+            }
+            (1, 0b0100) => {
+                // PHYSICAL_MAXIMUM
+                let value = signed_item_value(value, item.bsize());
+                log::debug!("{}PHYSICAL_MAXIMUM({})", gen_space(indent), value);
+            }
+            (1, 0b0101) => {
+                // UNIT_EXPONENT
+                log::debug!("{}UNIT_EXPONENT({value})", gen_space(indent));
+            }
+            (1, 0b0110) => {
+                // UNIT
+                log::debug!("{}UNIT({value:#x})", gen_space(indent));
+            }
+            (1, 0b0111) => {
+                // REPORT_SIZE
+                log::debug!("{}REPORT_SIZE({})", gen_space(indent), value);
+                local_report_size = Some(value as usize);
+            }
+            (1, 0b1000) => {
+                // REPORT_ID
+                if !items.is_empty() && controller_ok {
+                    reports.insert(report_id, (items.clone(), total_report_size));
+                }
+                log::debug!("{}REPORT_ID({:?})", gen_space(indent), value);
+                report_id = value;
+                items.clear();
+                total_report_size = 8;
+                controller_ok = true;
+            }
+            (1, 0b1001) => {
+                // REPORT_COUNT
+                log::debug!("{}REPORT_COUNT({})", gen_space(indent), value);
+                local_report_count = Some(value as usize);
+            }
+            (1, 0b1010 | 0b1011) => {
+                return Err(Error::other("PUSH and POP are not supported"));
+            }
+
+            // Local items
+            (2, 0b0000) => {
+                // USAGE
+                let usage = match &usage_page {
+                    Some(HidUsagePage::GenericDesktopControls) => {
+                        let desktop_usage = HidUsage::GenericDesktop(
+                            HidUsageGenericDesktop::from_value(value as u8),
+                        );
+                        // Filter keyboards
+                        if desktop_usage
+                            == HidUsage::GenericDesktop(HidUsageGenericDesktop::Keyboard)
+                        {
+                            controller_ok = false;
+                        }
+                        desktop_usage
+                    }
+                    Some(HidUsagePage::Consumer) => HidUsage::Consumer(value as u8),
+                    Some(HidUsagePage::Digitizer) => {
+                        HidUsage::Digitizer(HidUsageDigitizer::from_value(value as u8))
+                    }
+                    _ => HidUsage::Unknown(value as u16),
+                };
+                log::debug!("{}Usage({:?})", gen_space(indent), usage);
+                usages.push(usage);
+            }
+            (2, 0b0001) => {
+                // USAGE_MINIMUM
+                log::debug!("{}USAGE_MINIMUM({})", gen_space(indent), value);
+            }
+            (2, 0b0010) => {
+                // USAGE_MAXIMUM
+                log::debug!("{}USAGE_MAXIMUM({})", gen_space(indent), value);
+            }
+
+            (btype, btag) => {
+                // Designators, strings, delimiters and reserved items aren't
+                // needed to decode pointers
+                log::debug!(
+                    "{}Ignored item type {btype} tag {btag:#b} ({value})",
+                    gen_space(indent)
+                );
             }
         }
     }
