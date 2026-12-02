@@ -54,6 +54,12 @@ pub enum Error {
 /// Result type of this process.
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Unlock value telling dev2scsi to wait for `End` without opening a device.
+const UNLOCK_NO_DEVICE: u64 = 0;
+
+/// Channel to dev2scsi, shared by the states.
+type Dev2ScsiComm = Arc<RwLock<ComRqScsi>>;
+
 /// States of the process, see the module documentation.
 enum State {
     Init(InitState),
@@ -75,6 +81,19 @@ impl State {
             State::PartitionOpened(s) => s.run(comm),
             State::WaitEnd(s) => s.run(comm),
             State::End => Err(Error::State),
+        }
+    }
+
+    /// Channel to dev2scsi, if it was started and the state has it.
+    fn child_comm(&self) -> Option<Dev2ScsiComm> {
+        match self {
+            State::ChildStarted(ChildStartedState { usb_mass })
+            | State::DevOpened(DevOpenedState { usb_mass })
+            | State::PartitionsListed(PartitionsListedState { usb_mass, .. }) => {
+                Some(usb_mass.comm.clone())
+            }
+            State::WaitEnd(WaitEndState { child_comm }) => child_comm.clone(),
+            _ => None,
         }
     }
 }
@@ -120,7 +139,7 @@ struct PartitionOpenedState {
 
 struct WaitEndState {
     /// dev2scsi, to end it too if it was started
-    child_comm: Option<Arc<RwLock<ComRqScsi>>>,
+    child_comm: Option<Dev2ScsiComm>,
 }
 
 impl ChildStartedState {
@@ -137,24 +156,33 @@ impl ChildStartedState {
             }
             Msg::End(_) => {
                 // unlock and end dev2scsi
-                self.usb_mass.comm()?.write_all(&(0u64.to_le_bytes()))?;
+                self.unlock(UNLOCK_NO_DEVICE)?;
                 self.usb_mass.comm()?.end()?;
                 comm.end()?;
                 return Ok(State::End);
             }
-            _ => return Err(Error::BadRequest),
+            _ => {
+                // dev2scsi must be unlocked to receive End
+                self.unlock(UNLOCK_NO_DEVICE)?;
+                return Err(Error::BadRequest);
+            }
         }
         Ok(State::DevOpened(DevOpenedState {
             usb_mass: self.usb_mass,
         }))
     }
 
+    /// Send its unlock value to dev2scsi.
+    fn unlock(&self, value: u64) -> Result<()> {
+        self.usb_mass.comm()?.write_all(&value.to_le_bytes())?;
+        Ok(())
+    }
+
     /// Unlock dev2scsi with the device to open and forward its response.
     fn opendevice(&mut self, comm: &mut ComRpFiles, busnum: u32, devnum: u32) -> Result<()> {
         trace!("req opendevice");
-        let buf = (u64::from(devnum) << 32) | u64::from(busnum);
         // unlock dev2scsi
-        self.usb_mass.comm()?.write_all(&buf.to_le_bytes())?;
+        self.unlock((u64::from(devnum) << 32) | u64::from(busnum))?;
         let rep: proto::scsi::Response = self.usb_mass.comm()?.recv()?;
         match rep.msg.ok_or(Error::BadRequest)? {
             proto::scsi::response::Msg::OpenDevice(rep) => {
@@ -383,14 +411,22 @@ impl Scsi2Files {
     /// the parent and the process waits for `End`.
     pub fn main_loop(self) -> Result<()> {
         let (mut comm, mut state) = (self.comm, self.state);
+        // Kept to end dev2scsi after an error (the file system reader owns it
+        // once a partition is opened)
+        let mut child_comm = None;
         loop {
+            if let Some(comm) = state.child_comm() {
+                child_comm = Some(comm);
+            }
             state = match state.run(&mut comm) {
                 Ok(State::End) => break,
                 Ok(state) => state,
                 Err(err) => {
                     error!("state run error: {err}, waiting end");
                     comm.error(err)?;
-                    State::WaitEnd(WaitEndState { child_comm: None })
+                    State::WaitEnd(WaitEndState {
+                        child_comm: child_comm.take(),
+                    })
                 }
             }
         }
