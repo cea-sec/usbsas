@@ -231,11 +231,11 @@ enum HidUsageGenericDesktop {
     Vy,
     Vz,
 
-    Unknown(u8),
+    Unknown(u16),
 }
 
 impl HidUsageGenericDesktop {
-    fn from_value(value: u8) -> HidUsageGenericDesktop {
+    fn from_value(value: u16) -> HidUsageGenericDesktop {
         match value {
             0x01 => HidUsageGenericDesktop::Pointer,
             0x02 => HidUsageGenericDesktop::Mouse,
@@ -313,11 +313,11 @@ enum HidUsageDigitizer {
 
     ContactIdentifier,
 
-    Unknown(u8),
+    Unknown(u16),
 }
 
 impl HidUsageDigitizer {
-    fn from_value(value: u8) -> HidUsageDigitizer {
+    fn from_value(value: u16) -> HidUsageDigitizer {
         match value {
             0x01 => HidUsageDigitizer::Digitizer,
             0x02 => HidUsageDigitizer::Pen,
@@ -367,7 +367,7 @@ impl HidUsageDigitizer {
 #[derive(Debug, Clone, std::cmp::PartialEq)]
 enum HidUsage {
     GenericDesktop(HidUsageGenericDesktop),
-    Consumer(u8),
+    Consumer(u16),
     Digitizer(HidUsageDigitizer),
     Unknown(u16),
 }
@@ -392,11 +392,11 @@ pub enum HidUsagePage {
     PIDPage,
     Unicode,
     Vendor,
-    Unknown(u16),
+    Unknown(u32),
 }
 
 impl HidUsagePage {
-    fn from_value(value: u16) -> HidUsagePage {
+    fn from_value(value: u32) -> HidUsagePage {
         match value {
             0x01 => HidUsagePage::GenericDesktopControls,
             0x02 => HidUsagePage::SimulationControls,
@@ -440,7 +440,7 @@ struct HidItem {
     logical_min: i32,
     logical_max: i32,
     coordinatestate: CoordinateState,
-    count: u8,
+    count: usize,
     size: u8,
     itemtype: HidItemType,
 }
@@ -560,7 +560,7 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
                             logical_max: logical_max
                                 .ok_or_else(|| Error::other("No logical max"))?,
                             coordinatestate,
-                            count: report_count as u8,
+                            count: report_count,
                             size: report_size as u8,
                             itemtype: HidItemType::Input,
                         };
@@ -626,7 +626,7 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
                             logical_max: logical_max
                                 .ok_or_else(|| Error::other("No logical max"))?,
                             coordinatestate,
-                            count: report_count as u8,
+                            count: report_count,
                             size: report_size as u8,
                             itemtype: HidItemType::Feature,
                         };
@@ -657,7 +657,7 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
             // Global items
             (1, 0b0000) => {
                 // USAGE_PAGE
-                let page = HidUsagePage::from_value(value as u16);
+                let page = HidUsagePage::from_value(value);
                 log::debug!("{}Usage_Page({page:?})", gen_space(indent));
                 usage_page = Some(page);
             }
@@ -719,11 +719,15 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
             // Local items
             (2, 0b0000) => {
                 // USAGE
-                let usage = match &usage_page {
+                let (page, id) = if item.bsize() == 3 {
+                    (Some(HidUsagePage::from_value(value >> 16)), value as u16)
+                } else {
+                    (usage_page.clone(), value as u16)
+                };
+                let usage = match page {
                     Some(HidUsagePage::GenericDesktopControls) => {
-                        let desktop_usage = HidUsage::GenericDesktop(
-                            HidUsageGenericDesktop::from_value(value as u8),
-                        );
+                        let desktop_usage =
+                            HidUsage::GenericDesktop(HidUsageGenericDesktop::from_value(id));
                         // Filter keyboards
                         if desktop_usage
                             == HidUsage::GenericDesktop(HidUsageGenericDesktop::Keyboard)
@@ -732,11 +736,11 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
                         }
                         desktop_usage
                     }
-                    Some(HidUsagePage::Consumer) => HidUsage::Consumer(value as u8),
+                    Some(HidUsagePage::Consumer) => HidUsage::Consumer(id),
                     Some(HidUsagePage::Digitizer) => {
-                        HidUsage::Digitizer(HidUsageDigitizer::from_value(value as u8))
+                        HidUsage::Digitizer(HidUsageDigitizer::from_value(id))
                     }
-                    _ => HidUsage::Unknown(value as u16),
+                    _ => HidUsage::Unknown(id),
                 };
                 log::debug!("{}Usage({:?})", gen_space(indent), usage);
                 usages.push(usage);
@@ -1056,7 +1060,7 @@ impl PointerProfile {
                 match item.usage_page {
                     HidUsagePage::Button => {
                         if item.size == 1 {
-                            buttons = buttons.max(item.count as usize);
+                            buttons = buttons.max(item.count);
                         }
                     }
                     HidUsagePage::GenericDesktopControls => {
@@ -1356,7 +1360,7 @@ fn parse_generic_desktop_control(
     item: &HidItem,
     buffer: &[u8],
 ) -> Result<(), Error> {
-    for index in 0..item.count as usize {
+    for index in 0..item.count {
         let Some(usage) = item.usage.get(index) else {
             log::debug!("Item has no usage for index {index}: {item:?}");
             break;
@@ -1402,7 +1406,7 @@ fn parse_generic_desktop_control(
 
 fn parse_digitizer(state: &mut ReportState, item: &HidItem, buffer: &[u8]) -> Result<(), Error> {
     log::trace!("item {item:?}");
-    for index in 0..item.count as usize {
+    for index in 0..item.count {
         let Some(usage) = item.usage.get(index) else {
             log::debug!("Item has no usage for index {index}: {item:?}");
             break;
@@ -1431,7 +1435,7 @@ fn parse_button(state: &mut ReportState, item: &HidItem, buffer: &[u8]) -> Resul
     if item.size != 1 {
         return Ok(());
     }
-    for index in 0..item.count as usize {
+    for index in 0..item.count {
         let button_value = item.get_value(index, buffer)?;
         if state.button_index < FORWARDED_BUTTONS {
             state.buttons[state.button_index] = Some(button_value & 1 != 0);
