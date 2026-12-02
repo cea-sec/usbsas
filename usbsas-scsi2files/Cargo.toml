@@ -16,3 +16,6 @@ usbsas-process = { path = "../usbsas-process" }
 usbsas-proto = { path = "../usbsas-proto" }
 usbsas-sandbox = { path = "../usbsas-sandbox" }
 usbsas-utils = { path = "../usbsas-utils" }
+
+[dev-dependencies]
+flate2 = { version = "1.1", features = ["zlib-rs"], default-features = false }

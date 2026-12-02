@@ -6638,6 +6638,7 @@ name = "usbsas-scsi2files"
 version = "0.1.5"
 dependencies = [
  "byteorder",
+ "flate2",
  "log",
  "thiserror 2.0.21",
  "usbsas-comm",
