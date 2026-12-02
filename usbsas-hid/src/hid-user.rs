@@ -648,7 +648,9 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
                 if item.bsize() != 0 {
                     return Err(Error::other("END_COLLECTION size must be 0"));
                 };
-                indent -= 1;
+                indent = indent
+                    .checked_sub(1)
+                    .ok_or_else(|| Error::other("END_COLLECTION without COLLECTION"))?;
                 log::debug!("{}END_COLLECTION()", gen_space(indent));
             }
 
@@ -757,6 +759,10 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
                 );
             }
         }
+    }
+
+    if indent != 0 {
+        return Err(Error::other("Unbalanced collections"));
     }
 
     if !items.is_empty() && controller_ok {
