@@ -1281,10 +1281,6 @@ impl ReportState {
             button_index: 0,
         }
     }
-
-    fn reset(&mut self) {
-        *self = ReportState::new();
-    }
 }
 
 /// Translates the decoded reports into `uinput` events.
@@ -1489,6 +1485,28 @@ fn parse_button(state: &mut ReportState, item: &HidItem, buffer: &[u8]) -> Resul
     Ok(())
 }
 
+/// Decode an input report received from the device. Reports not matching the
+/// descriptor (unknown ID, too short) are errors.
+fn decode_report(buffer: &[u8], reports: &Reports) -> Result<ReportState, Error> {
+    let report = get_associated_report(buffer, reports)?;
+    let mut state = ReportState::new();
+    for item in report
+        .items
+        .iter()
+        .filter(|item| item.itemtype == HidItemType::Input)
+    {
+        match &item.usage_page {
+            HidUsagePage::Button => parse_button(&mut state, item, buffer)?,
+            HidUsagePage::GenericDesktopControls => {
+                parse_generic_desktop_control(&mut state, item, buffer)?
+            }
+            HidUsagePage::Digitizer => parse_digitizer(&mut state, item, buffer)?,
+            value => log::trace!("Unknown: {value:?}"),
+        }
+    }
+    Ok(state)
+}
+
 /// Usages of the feature report switching a Windows touch screen mode.
 const DEVICE_MODE_USAGES: [HidUsage; 2] = [
     HidUsage::Digitizer(HidUsageDigitizer::DeviceMode),
@@ -1586,7 +1604,6 @@ fn main() -> Result<(), Error> {
     usbsas_sandbox::hiduser::seccomp(device.dev_file.as_raw_fd(), pointer.as_raw_fd())
         .map_err(|err| Error::other(format!("Error applying seccomp filter: {err}")))?;
 
-    let mut state = ReportState::new();
     let mut buffer = vec![0; device.ep_in_size as usize];
     loop {
         match device
@@ -1594,33 +1611,14 @@ fn main() -> Result<(), Error> {
             .read_interrupt(device.ep_in, &mut buffer, Duration::from_millis(1000))
         {
             Ok(len) => {
-                state.reset();
-
-                let buffer = &buffer[..len];
-                log::debug!("Read: {buffer:?}");
-                let report = get_associated_report(buffer, &reports)?;
-                for item in report
-                    .items
-                    .iter()
-                    .filter(|item| item.itemtype == HidItemType::Input)
-                {
-                    match &item.usage_page {
-                        HidUsagePage::Button => {
-                            parse_button(&mut state, item, buffer)?;
-                        }
-                        HidUsagePage::GenericDesktopControls => {
-                            parse_generic_desktop_control(&mut state, item, buffer)?;
-                        }
-                        HidUsagePage::Digitizer => {
-                            parse_digitizer(&mut state, item, buffer)?;
-                        }
-                        value => {
-                            log::debug!("Unknown: {value:?}");
-                        }
-                    }
+                let report = &buffer[..len];
+                log::debug!("Read: {report:?}");
+                match decode_report(report, &reports) {
+                    Ok(state) => pointer.emit(&state)?,
+                    // A report not matching the descriptor (keyboard report,
+                    // short read...) is dropped, not fatal
+                    Err(err) => log::debug!("Ignoring report: {err}"),
                 }
-
-                pointer.emit(&state)?;
             }
             Err(rusb::Error::Timeout) => {
                 log::debug!("rusb timeout");
