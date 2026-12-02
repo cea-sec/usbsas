@@ -81,26 +81,46 @@ struct RunningState {
     post_copy_cmd: Option<PostCopy>,
 }
 
-struct WaitEndState {}
+struct WaitEndState {
+    /// Answered to the requests other than `End`
+    error: String,
+}
+
+impl WaitEndState {
+    /// Not needed this session.
+    fn not_needed() -> Self {
+        WaitEndState {
+            error: "bad req, waiting end".into(),
+        }
+    }
+}
 
 impl InitState {
     fn run(mut self, comm: &mut ComRpCmdExec) -> Result<State> {
-        let config = conf_parse(&conf_read(&self.config_path)?)?;
-
         match comm.read_u64::<LittleEndian>()? {
             // Nothing to do, exit
-            0 => return Ok(State::WaitEnd(WaitEndState {})),
+            0 => return Ok(State::WaitEnd(WaitEndState::not_needed())),
             // Use provided tar path
             1 => (),
             // Files of this transfer were analyzed, use clean tar path
             2 => self.out_tar = format!("{}_clean.tar", self.out_tar.trim_end_matches(".tar")),
             _ => {
                 error!("bad unlock value");
-                return Ok(State::WaitEnd(WaitEndState {}));
+                return Ok(State::WaitEnd(WaitEndState::not_needed()));
             }
         }
 
         log::trace!("unlocked, using archive {}", self.out_tar);
+
+        let config = match conf_read(&self.config_path).and_then(|conf| conf_parse(&conf)) {
+            Ok(config) => config,
+            Err(err) => {
+                error!("config error: {err}");
+                return Ok(State::WaitEnd(WaitEndState {
+                    error: format!("config error: {err}, waiting end"),
+                }));
+            }
+        };
 
         Ok(State::Running(RunningState {
             out_tar: self.out_tar,
@@ -145,8 +165,8 @@ impl RunningState {
     }
 
     fn post_copy(&mut self, comm: &mut ComRpCmdExec, outft: i32) -> Result<()> {
-        let cmd = self.post_copy_cmd.take().ok_or(Error::NoCmdConf)?;
         let outft = OutFileType::try_from(outft).map_err(|_| Error::BadRequest)?;
+        let cmd = self.post_copy_cmd.take().ok_or(Error::NoCmdConf)?;
         let args = match outft {
             OutFileType::Fs => replace_arg_source(&cmd.command_args, &self.out_fs),
             OutFileType::Tar => replace_arg_source(&cmd.command_args, &self.out_tar),
@@ -161,6 +181,7 @@ impl RunningState {
         info!("executing {binpath} {args:?}");
         match Command::new(binpath)
             .args(args)
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -168,14 +189,10 @@ impl RunningState {
             Ok(cmd) => match cmd.wait_with_output() {
                 Ok(output) => {
                     if !output.status.success() {
-                        error!("cmd failed");
-                        if let Ok(out_result) = String::from_utf8(output.stdout) {
-                            error!("cmd stdout: {out_result}");
-                        }
-                        if let Ok(err_result) = String::from_utf8(output.stderr) {
-                            error!("cmd stderr: {err_result}");
-                        }
-                        return Err(Error::Exec("Cmd failed".into()));
+                        error!("cmd failed: {}", output.status);
+                        error!("cmd stdout: {}", String::from_utf8_lossy(&output.stdout));
+                        error!("cmd stderr: {}", String::from_utf8_lossy(&output.stderr));
+                        return Err(Error::Exec(format!("Cmd failed ({})", output.status)));
                     }
                     Ok(())
                 }
@@ -197,7 +214,7 @@ impl WaitEndState {
                 }
                 _ => {
                     error!("bad request");
-                    comm.error("bad req, waiting end")?;
+                    comm.error(&self.error)?;
                 }
             }
         }
@@ -241,10 +258,13 @@ impl CmdExec {
                 Err(err) => {
                     error!("state run error: {err}");
                     comm.error(err)?;
-                    State::WaitEnd(WaitEndState {})
+                    State::WaitEnd(WaitEndState::not_needed())
                 }
             };
         }
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
