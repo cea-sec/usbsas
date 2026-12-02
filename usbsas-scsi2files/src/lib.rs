@@ -60,6 +60,9 @@ const UNLOCK_NO_DEVICE: u64 = 0;
 /// Sector sizes of mass storage devices (as checked by dev2scsi).
 const BLOCK_SIZES: [u32; 4] = [0x200, 0x400, 0x800, 0x1000];
 
+/// File systems that can be mounted, as named by dev2scsi.
+const FILESYSTEMS: [&str; 5] = ["EXFAT", "FAT", "NTFS", "Linux/Ext", "ISO9660"];
+
 /// Channel to dev2scsi, shared by the states.
 type Dev2ScsiComm = Arc<RwLock<ComRqScsi>>;
 
@@ -269,44 +272,55 @@ impl DevOpenedState {
 
 impl PartitionsListedState {
     fn run(self, comm: &mut ComRpFiles) -> Result<State> {
-        match comm.recv_req()? {
-            Msg::OpenPartition(req) => {
-                // Keep comm in case of error so we can end dev2scsi properly
-                let comm_bk = self.usb_mass.comm.clone();
-                match self.open_partition(comm, req.index) {
-                    Ok(fs) => Ok(State::PartitionOpened(PartitionOpenedState {
-                        fs,
-                        readdir_cache: ReadDirCache::default(),
-                    })),
-                    Err(err) => {
-                        comm.error(err)?;
-                        Ok(State::WaitEnd(WaitEndState {
-                            child_comm: Some(comm_bk),
-                        }))
-                    }
+        loop {
+            match comm.recv_req()? {
+                Msg::OpenPartition(req) => {
+                    // Errors before mounting keep the device usable
+                    let part_infos = match self.partitions_infos.get(req.index as usize) {
+                        Some(infos) if FILESYSTEMS.contains(&infos.type_str.as_str()) => {
+                            infos.clone()
+                        }
+                        Some(_) => {
+                            comm.error(Error::Partition("Unsupported filesystem".into()))?;
+                            continue;
+                        }
+                        None => {
+                            comm.error(Error::Partition("Partition not found".into()))?;
+                            continue;
+                        }
+                    };
+                    // Keep comm in case of error so we can end dev2scsi properly
+                    let comm_bk = self.usb_mass.comm.clone();
+                    return match self.open_partition(comm, part_infos) {
+                        Ok(fs) => Ok(State::PartitionOpened(PartitionOpenedState {
+                            fs,
+                            readdir_cache: ReadDirCache::default(),
+                        })),
+                        Err(err) => {
+                            error!("err open partition: {err}, waiting end");
+                            comm.error(err)?;
+                            Ok(State::WaitEnd(WaitEndState {
+                                child_comm: Some(comm_bk),
+                            }))
+                        }
+                    };
                 }
+                Msg::End(_) => {
+                    self.usb_mass.comm()?.end()?;
+                    comm.end()?;
+                    return Ok(State::End);
+                }
+                _ => return Err(Error::BadRequest),
             }
-            Msg::End(_) => {
-                self.usb_mass.comm()?.end()?;
-                comm.end()?;
-                Ok(State::End)
-            }
-            _ => Err(Error::BadRequest),
         }
     }
 
-    /// Mount the file system of the partition at `index`.
+    /// Mount the file system of a partition.
     fn open_partition(
         mut self,
         comm: &mut ComRpFiles,
-        index: u32,
+        part_infos: PartitionInfo,
     ) -> Result<Box<dyn FSRead<MassStorageComm>>> {
-        trace!("req open partition {index}");
-        let part_infos = if let Some(infos) = self.partitions_infos.get(index as usize) {
-            infos
-        } else {
-            return Err(Error::Partition("Partition not found".into()));
-        };
         log::info!("Reading partition: {part_infos:?}");
         self.usb_mass.partition_sector_start = part_infos.start;
         self.usb_mass.partition_size = part_infos.size;
