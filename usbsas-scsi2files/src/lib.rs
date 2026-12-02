@@ -181,6 +181,13 @@ impl ChildStartedState {
     /// Unlock dev2scsi with the device to open and forward its response.
     fn opendevice(&mut self, comm: &mut ComRpFiles, busnum: u32, devnum: u32) -> Result<()> {
         trace!("req opendevice");
+        if busnum == 0 || devnum == 0 {
+            // 0-0 would tell dev2scsi to wait for End without answering
+            self.unlock(UNLOCK_NO_DEVICE)?;
+            return Err(Error::Error(format!(
+                "invalid device numbers {busnum}-{devnum}"
+            )));
+        }
         // unlock dev2scsi
         self.unlock((u64::from(devnum) << 32) | u64::from(busnum))?;
         let rep: proto::scsi::Response = self.usb_mass.comm()?.recv()?;
