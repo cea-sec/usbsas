@@ -91,12 +91,12 @@ fn remove_entry(busnum: u8, devnum: u8) {
     let mut sons = HM_SONS.lock().unwrap();
     let key = (busnum, devnum);
     if let Some(mut child) = sons.remove(&key) {
-        log::info!("killing client for {busnum} {devnum}");
+        log::info!("HID device unplugged, killing hid-user for {busnum} {devnum}");
         child.kill().expect("Cannot kill son");
         let result = child.wait();
         log::debug!("wait: {result:?}");
     } else {
-        log::error!("Unknown client {busnum} {devnum}");
+        log::debug!("No hid-user for {busnum} {devnum}");
     }
 }
 
@@ -124,6 +124,21 @@ fn wait_sons() -> ! {
     }
 }
 
+/// (busnum, devnum) of a device, from its udev properties.
+fn busnum_devnum(device: &udev::Device) -> Option<(u8, u8)> {
+    let busnum = device
+        .property_value("BUSNUM")?
+        .to_string_lossy()
+        .parse::<u8>()
+        .ok()?;
+    let devnum = device
+        .property_value("DEVNUM")?
+        .to_string_lossy()
+        .parse::<u8>()
+        .ok()?;
+    Some((busnum, devnum))
+}
+
 /// Check device is HID and is plugged on an allowed port
 /// returns its (busnum, devnum)
 fn checked_busnum_devnum(
@@ -140,16 +155,7 @@ fn checked_busnum_devnum(
         return None;
     }
 
-    let busnum = device
-        .property_value("BUSNUM")?
-        .to_string_lossy()
-        .parse::<u8>()
-        .ok()?;
-    let devnum = device
-        .property_value("DEVNUM")?
-        .to_string_lossy()
-        .parse::<u8>()
-        .ok()?;
+    let (busnum, devnum) = busnum_devnum(device)?;
 
     // Check physical port matches config if specified
     if let Some(ports_hid) = ports_hid {
@@ -265,15 +271,10 @@ fn handle_udev_events(
                             }
                         }
                         udev::EventType::Remove => {
-                            if let Some((busnum, devnum)) =
-                                checked_busnum_devnum(&ev.device(), &ports_hid)
-                            {
-                                log::info!(
-                                    "HID device unplugged: {} - {} / {}",
-                                    busnum,
-                                    devnum,
-                                    dev_info(&ev.device())
-                                );
+                            // The device is gone from sysfs, its port can't be
+                            // checked: stop its hid-user if there is one
+                            if let Some((busnum, devnum)) = busnum_devnum(&ev.device()) {
+                                log::debug!("USB device unplugged: {busnum} - {devnum}");
 
                                 tx.send(DevEvent::Remove(busnum, devnum))?;
                             }
