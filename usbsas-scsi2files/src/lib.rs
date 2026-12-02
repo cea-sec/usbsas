@@ -257,11 +257,9 @@ impl DevOpenedState {
     }
 
     fn read_sectors(&self, comm: &mut ComRpFiles, offset: u64, count: u64) -> Result<()> {
-        let rep = self
-            .usb_mass
-            .comm()?
-            .readsectors(proto::scsi::RequestReadSectors { offset, count })?;
-        comm.readsectors(proto::files::ResponseReadSectors { data: rep.data })?;
+        // Checks that dev2scsi sent `count` sectors
+        let data = self.usb_mass.read_sectors(offset, count)?;
+        comm.readsectors(proto::files::ResponseReadSectors { data })?;
         Ok(())
     }
 }
