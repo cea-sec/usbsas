@@ -19,7 +19,8 @@ const BUTTON_CODES: [u16; 3] = [uinput::BTN_LEFT, uinput::BTN_RIGHT, uinput::BTN
 
 const _: () = assert!(FORWARDED_BUTTONS <= BUTTON_CODES.len());
 
-const MAX_HID_DESCRIPTOR_LENGTH: usize = 1000;
+/// Same limit as the kernel
+const MAX_HID_DESCRIPTOR_LENGTH: usize = 4096;
 const MAX_REPORT_COUNT: usize = 2048;
 
 enum LibusbClassCode {
