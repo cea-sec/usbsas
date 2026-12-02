@@ -474,3 +474,6 @@ impl Scsi2Files {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

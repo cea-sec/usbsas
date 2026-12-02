@@ -30,6 +30,13 @@ in the same state, except when the device can't be opened or the file system
 can't be mounted: the process then answers errors until `End`. `End` is
 forwarded to dev2scsi before exiting, after an error too.
 
+## Tests
+
+`cargo test -p usbsas-scsi2files`: the process runs in a thread, driven over
+pipes as usbsas does, with a fake dev2scsi serving `mock_in_dev.img` of the
+integration tests (NTFS, FAT and ext4 partitions). The fake dev2scsi can fail
+or misbehave (wrong device geometry, wrong read sizes, unreadable partitions).
+
 ## Sandbox
 
 seccomp, applied right after spawning dev2scsi: the process can only talk to
