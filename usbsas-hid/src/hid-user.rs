@@ -1396,7 +1396,8 @@ impl VirtualPointer {
 /// Relative axes are reported as a signed offset around the center of their
 /// logical range (which is 0 for the usual -127..127 mice).
 fn relative_delta(item: &HidItem, value: i32) -> i32 {
-    value - (item.logical_max + item.logical_min) / 2
+    let center = (i64::from(item.logical_max) + i64::from(item.logical_min)) / 2;
+    (i64::from(value) - center).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
 fn parse_generic_desktop_control(
@@ -1421,7 +1422,9 @@ fn parse_generic_desktop_control(
                             state.abs_x = Some(value);
                         }
                     }
-                    CoordinateState::Rel => state.rel_x += relative_delta(item, value),
+                    CoordinateState::Rel => {
+                        state.rel_x = state.rel_x.saturating_add(relative_delta(item, value))
+                    }
                 }
             }
             HidUsage::GenericDesktop(HidUsageGenericDesktop::Y) => {
@@ -1432,12 +1435,14 @@ fn parse_generic_desktop_control(
                             state.abs_y = Some(value);
                         }
                     }
-                    CoordinateState::Rel => state.rel_y += relative_delta(item, value),
+                    CoordinateState::Rel => {
+                        state.rel_y = state.rel_y.saturating_add(relative_delta(item, value))
+                    }
                 }
             }
             HidUsage::GenericDesktop(HidUsageGenericDesktop::Wheel) => {
                 if let CoordinateState::Rel = item.coordinatestate {
-                    state.wheel += relative_delta(item, value);
+                    state.wheel = state.wheel.saturating_add(relative_delta(item, value));
                 }
             }
             usage => {
