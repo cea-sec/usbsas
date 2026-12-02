@@ -1239,16 +1239,18 @@ fn get_hid_descriptor(device: &UsbDevice) -> Result<Vec<u8>, Error> {
     Ok(buffer)
 }
 
+/// Find the report describing an input report received from the device. If
+/// the device uses report IDs, it's the first byte of the report.
 fn get_associated_report<'a>(buffer: &[u8], reports: &'a Reports) -> Result<&'a Report, Error> {
-    let index = if reports.len() == 1 {
-        0u32
+    let report_id = if reports.contains_key(&0) {
+        0
     } else {
-        *buffer.first().ok_or_else(|| Error::other("Empty buffer"))? as u32
+        u32::from(*buffer.first().ok_or_else(|| Error::other("Empty buffer"))?)
     };
 
     reports
-        .get(&index)
-        .ok_or_else(|| Error::other("No default report"))
+        .get(&report_id)
+        .ok_or_else(|| Error::other(format!("Unknown report ID {report_id}")))
 }
 
 /// HID report
