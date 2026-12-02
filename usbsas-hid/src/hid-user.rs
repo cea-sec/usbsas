@@ -487,26 +487,112 @@ impl HidItem {
     }
 }
 
+/// Items of a report ID and its sizes, in bits, including the report ID byte.
+/// Input and feature reports sharing an ID are distinct reports: their items
+/// have their own offsets.
+#[derive(Debug, Clone)]
+struct Report {
+    items: Vec<HidItem>,
+    input_bits: usize,
+    feature_bits: usize,
+}
+
+impl Report {
+    fn new(report_id: u32) -> Report {
+        let header = if report_id == 0 { 0 } else { 8 };
+        Report {
+            items: vec![],
+            input_bits: header,
+            feature_bits: header,
+        }
+    }
+}
+
+/// Reports by ID (0 if the device doesn't use report IDs).
+type Reports = HashMap<u32, Report>;
+
+/// Global items.
+#[derive(Debug, Clone, Default)]
+struct GlobalState {
+    usage_page: Option<HidUsagePage>,
+    logical_min: Option<i32>,
+    logical_max: Option<i32>,
+    report_size: Option<usize>,
+    report_count: Option<usize>,
+    report_id: u32,
+}
+
 /// Prefix of a long item (bTag 0xF, bType 3, bSize 2).
 const LONG_ITEM_PREFIX: u8 = 0xFE;
+
+/// Add an INPUT or FEATURE main item to its report.
+fn add_data_item(
+    reports: &mut Reports,
+    globals: &GlobalState,
+    usages: &[HidUsage],
+    value: u32,
+    itemtype: HidItemType,
+    in_keyboard: bool,
+) -> Result<(), Error> {
+    let (Some(count), Some(size)) = (globals.report_count, globals.report_size) else {
+        return Err(Error::other(format!(
+            "Report size or Report count not set {:?}",
+            (globals.report_count, globals.report_size)
+        )));
+    };
+    if count > MAX_REPORT_COUNT {
+        return Err(Error::other(format!("Strange report count {count:?}")));
+    }
+    if size > 32 {
+        return Err(Error::other(format!("Strange report size {size:?}")));
+    }
+
+    let report = reports
+        .entry(globals.report_id)
+        .or_insert_with(|| Report::new(globals.report_id));
+    let bits = match itemtype {
+        HidItemType::Input => &mut report.input_bits,
+        HidItemType::Feature => &mut report.feature_bits,
+    };
+    let offset = *bits;
+    *bits += count * size;
+
+    // Skip everything declared by a keyboard
+    if count == 0 || in_keyboard {
+        return Ok(());
+    }
+
+    report.items.push(HidItem {
+        offset,
+        usage_page: globals
+            .usage_page
+            .clone()
+            .ok_or_else(|| Error::other("No usage page"))?,
+        usage: usages.to_vec(),
+        logical_min: globals
+            .logical_min
+            .ok_or_else(|| Error::other("No logical min"))?,
+        logical_max: globals
+            .logical_max
+            .ok_or_else(|| Error::other("No logical max"))?,
+        coordinatestate: parse_items_attr(value).0,
+        count,
+        size: size as u8,
+        itemtype,
+    });
+    Ok(())
+}
 
 /// Parse a HID report descriptor (`buffer` is reversed, the next item is at
 /// its end). The device is untrusted: malformed descriptors are errors, never
 /// panics.
-fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize)>, Error> {
-    let mut total_report_size: usize = 0;
-    let mut local_report_size: Option<usize> = None;
-    let mut local_report_count: Option<usize> = None;
-    let mut logical_min: Option<i32> = None;
-    let mut logical_max: Option<i32> = None;
+fn parse_report(mut buffer: Vec<u8>) -> Result<Reports, Error> {
+    let mut reports = Reports::new();
+    let mut globals = GlobalState::default();
+    let mut usages = vec![];
     // Open collections: whether each one is (inside) a keyboard collection
     let mut collections: Vec<bool> = vec![];
-    let mut items = vec![];
-    let mut usages = vec![];
-    let mut usage_page = None;
-
-    let mut reports = HashMap::new();
-    let mut report_id = 0;
+    let mut report_ids_used = false;
 
     while let Some(prefix) = buffer.pop() {
         if prefix == LONG_ITEM_PREFIX {
@@ -529,56 +615,22 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
         let item = ItemHdr([prefix]);
         let value = get_item_value_u32(item.bsize(), &mut buffer)?;
         let indent = collections.len();
-        let in_keyboard = collections.last().copied().unwrap_or(false);
 
         match (item.btype(), item.btag()) {
             // Main items
             (0, 0b1000) => {
                 // INPUT
                 let specs = parse_items_attr_to_str(value);
-                let (coordinatestate,) = parse_items_attr(value);
                 log::debug!("{}INPUT({value}) ({specs})", gen_space(indent));
-                match (local_report_count, local_report_size) {
-                    (Some(report_count), Some(report_size)) => {
-                        if report_count > MAX_REPORT_COUNT {
-                            return Err(Error::other(format!(
-                                "Strange report count {report_count:?}"
-                            )));
-                        }
-                        if report_size > 32 {
-                            return Err(Error::other(format!(
-                                "Strange report size {report_size:?}"
-                            )));
-                        }
-
-                        let item = HidItem {
-                            offset: total_report_size,
-                            usage_page: usage_page
-                                .clone()
-                                .ok_or_else(|| Error::other("No usage page"))?,
-                            usage: usages.clone(),
-                            logical_min: logical_min
-                                .ok_or_else(|| Error::other("No logical min"))?,
-                            logical_max: logical_max
-                                .ok_or_else(|| Error::other("No logical max"))?,
-                            coordinatestate,
-                            count: report_count,
-                            size: report_size as u8,
-                            itemtype: HidItemType::Input,
-                        };
-                        // Skip everything declared by a keyboard
-                        if report_count != 0 && !in_keyboard {
-                            items.push(item);
-                        }
-                        total_report_size += report_size * report_count;
-                        usages.clear();
-                    }
-                    report => {
-                        return Err(Error::other(format!(
-                            "Report size or Report count not set {report:?}"
-                        )));
-                    }
-                }
+                add_data_item(
+                    &mut reports,
+                    &globals,
+                    &usages,
+                    value,
+                    HidItemType::Input,
+                    collections.last().copied().unwrap_or(false),
+                )?;
+                usages.clear();
             }
             (0, 0b1001) => {
                 // OUTPUT
@@ -598,7 +650,7 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
                     value => format!("Unknown: {value}"),
                 };
                 log::debug!("{}Collection({})", gen_space(indent), description);
-                let keyboard = in_keyboard
+                let keyboard = collections.last().copied().unwrap_or(false)
                     || usages.iter().any(|usage| {
                         matches!(
                             usage,
@@ -613,49 +665,16 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
             (0, 0b1011) => {
                 // FEATURE
                 let specs = parse_items_attr_to_str(value);
-                let (coordinatestate,) = parse_items_attr(value);
                 log::debug!("{}Feature({value:?}) ({specs})", gen_space(indent));
-                match (local_report_count, local_report_size) {
-                    (Some(report_count), Some(report_size)) => {
-                        if report_count > MAX_REPORT_COUNT {
-                            return Err(Error::other(format!(
-                                "Strange report count {report_count:?}"
-                            )));
-                        }
-                        if report_size > 32 {
-                            return Err(Error::other(format!(
-                                "Strange report size {report_size:?}"
-                            )));
-                        }
-
-                        let item = HidItem {
-                            offset: total_report_size,
-                            usage_page: usage_page
-                                .clone()
-                                .ok_or_else(|| Error::other("No usage page"))?,
-                            usage: usages.clone(),
-                            logical_min: logical_min
-                                .ok_or_else(|| Error::other("No logical min"))?,
-                            logical_max: logical_max
-                                .ok_or_else(|| Error::other("No logical max"))?,
-                            coordinatestate,
-                            count: report_count,
-                            size: report_size as u8,
-                            itemtype: HidItemType::Feature,
-                        };
-                        // Skip everything declared by a keyboard
-                        if report_count != 0 && !in_keyboard {
-                            items.push(item);
-                        }
-                        total_report_size += report_size * report_count;
-                        usages.clear();
-                    }
-                    report => {
-                        return Err(Error::other(format!(
-                            "Report size or Report count not set {report:?}"
-                        )));
-                    }
-                }
+                add_data_item(
+                    &mut reports,
+                    &globals,
+                    &usages,
+                    value,
+                    HidItemType::Feature,
+                    collections.last().copied().unwrap_or(false),
+                )?;
+                usages.clear();
             }
             (0, 0b1100) => {
                 // END_COLLECTION
@@ -671,21 +690,21 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
             // Global items
             (1, 0b0000) => {
                 // USAGE_PAGE
-                let page = HidUsagePage::from_value(value);
-                log::debug!("{}Usage_Page({page:?})", gen_space(indent));
-                usage_page = Some(page);
+                let usage_page = HidUsagePage::from_value(value);
+                log::debug!("{}Usage_Page({usage_page:?})", gen_space(indent));
+                globals.usage_page = Some(usage_page);
             }
             (1, 0b0001) => {
                 // LOGICAL_MINIMUM
                 let value = signed_item_value(value, item.bsize());
                 log::debug!("{}LOGICAL_MINIMUM({})", gen_space(indent), value);
-                logical_min = Some(value);
+                globals.logical_min = Some(value);
             }
             (1, 0b0010) => {
                 // LOGICAL_MAXIMUM
                 let value = signed_item_value(value, item.bsize());
                 log::debug!("{}LOGICAL_MAXIMUM({})", gen_space(indent), value);
-                logical_max = Some(value);
+                globals.logical_max = Some(value);
             }
             (1, 0b0011) => {
                 // PHYSICAL_MINIMUM
@@ -708,22 +727,18 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
             (1, 0b0111) => {
                 // REPORT_SIZE
                 log::debug!("{}REPORT_SIZE({})", gen_space(indent), value);
-                local_report_size = Some(value as usize);
+                globals.report_size = Some(value as usize);
             }
             (1, 0b1000) => {
                 // REPORT_ID
-                if !items.is_empty() {
-                    reports.insert(report_id, (items.clone(), total_report_size));
-                }
                 log::debug!("{}REPORT_ID({:?})", gen_space(indent), value);
-                report_id = value;
-                items.clear();
-                total_report_size = 8;
+                globals.report_id = value;
+                report_ids_used = true;
             }
             (1, 0b1001) => {
                 // REPORT_COUNT
                 log::debug!("{}REPORT_COUNT({})", gen_space(indent), value);
-                local_report_count = Some(value as usize);
+                globals.report_count = Some(value as usize);
             }
             (1, 0b1010 | 0b1011) => {
                 return Err(Error::other("PUSH and POP are not supported"));
@@ -732,12 +747,12 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
             // Local items
             (2, 0b0000) => {
                 // USAGE
-                let (page, id) = if item.bsize() == 3 {
+                let (usage_page, id) = if item.bsize() == 3 {
                     (Some(HidUsagePage::from_value(value >> 16)), value as u16)
                 } else {
-                    (usage_page.clone(), value as u16)
+                    (globals.usage_page.clone(), value as u16)
                 };
-                let usage = match page {
+                let usage = match usage_page {
                     Some(HidUsagePage::GenericDesktopControls) => {
                         HidUsage::GenericDesktop(HidUsageGenericDesktop::from_value(id))
                     }
@@ -774,20 +789,28 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
         return Err(Error::other("Unbalanced collections"));
     }
 
-    if !items.is_empty() {
-        reports.insert(report_id, (items, total_report_size));
-        if !total_report_size.is_multiple_of(8) {
-            return Err(Error::other("Size report is not % 8"));
-        }
+    reports.retain(|_, report| !report.items.is_empty());
+
+    if report_ids_used && reports.contains_key(&0) {
+        return Err(Error::other("Items declared before the first report ID"));
     }
 
-    log::debug!("Items: ");
     for (report_id, report) in reports.iter() {
-        log::debug!("Report {report_id} size: {}", report.1 / 8);
-        for item in report.0.iter() {
+        if !report.input_bits.is_multiple_of(8) {
+            return Err(Error::other(format!(
+                "Size of report {report_id} is not a multiple of 8"
+            )));
+        }
+        log::debug!(
+            "Report {report_id} input size: {}, feature size: {}",
+            report.input_bits / 8,
+            report.feature_bits.div_ceil(8)
+        );
+        for item in report.items.iter() {
             log::debug!("    {item:?}");
         }
     }
+
     Ok(reports)
 }
 
@@ -1029,7 +1052,7 @@ struct PointerProfile {
 impl PointerProfile {
     /// Walks the parsed input items looking for the axes and buttons we know
     /// how to translate.
-    fn from_reports(reports: &HashMap<u32, (Vec<HidItem>, usize)>) -> Result<Self, Error> {
+    fn from_reports(reports: &Reports) -> Result<Self, Error> {
         let mut abs_x = None;
         let mut abs_y = None;
         let mut relative = false;
@@ -1057,8 +1080,8 @@ impl PointerProfile {
             }
         }
 
-        for (items, _) in reports.values() {
-            for item in items {
+        for report in reports.values() {
+            for item in &report.items {
                 if item.itemtype != HidItemType::Input {
                     continue;
                 }
@@ -1197,10 +1220,7 @@ fn get_hid_descriptor(device: &UsbDevice) -> Result<Vec<u8>, Error> {
     Ok(buffer)
 }
 
-fn get_associated_report<'a>(
-    buffer: &[u8],
-    reports: &'a HashMap<u32, (Vec<HidItem>, usize)>,
-) -> Result<&'a (Vec<HidItem>, usize), Error> {
+fn get_associated_report<'a>(buffer: &[u8], reports: &'a Reports) -> Result<&'a Report, Error> {
     let index = if reports.len() == 1 {
         0u32
     } else {
@@ -1450,9 +1470,11 @@ fn parse_button(state: &mut ReportState, item: &HidItem, buffer: &[u8]) -> Resul
     Ok(())
 }
 
-fn request_reports(device: &UsbDevice, reports: &HashMap<u32, (Vec<HidItem>, usize)>) {
-    for (report_id, (items, size)) in reports {
-        let mut buffer = vec![0u8; *size / 8];
+fn request_reports(device: &UsbDevice, reports: &Reports) {
+    for (report_id, report) in reports {
+        let items = &report.items;
+        let size = report.input_bits.max(report.feature_bits).div_ceil(8);
+        let mut buffer = vec![0u8; size.min(usize::from(u16::MAX))];
         let result = device.handle.read_control(
             request_type(Direction::In, RequestType::Class, Recipient::Interface),
             0x1,                                 // GET_REPORT
@@ -1560,7 +1582,11 @@ fn main() -> Result<(), Error> {
 
                 log::debug!("Read: {buffer:?}");
                 let report = get_associated_report(&buffer, &reports)?;
-                for item in report.0.iter() {
+                for item in report
+                    .items
+                    .iter()
+                    .filter(|item| item.itemtype == HidItemType::Input)
+                {
                     match &item.usage_page {
                         HidUsagePage::Button => {
                             parse_button(&mut state, item, &buffer)?;
