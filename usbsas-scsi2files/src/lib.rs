@@ -3,8 +3,13 @@
 //!
 //! States: `Init` (spawn dev2scsi, sandbox) -> `ChildStarted` (`OpenDevice`) ->
 //! `DevOpened` (`Partitions`, `ReadSectors`) -> `PartitionsListed`
-//! (`OpenPartition`) -> `PartitionOpened` (`GetAttr`, `ReadDir`, `ReadFile`) ->
-//! `End`.
+//! (`Partitions`, `OpenPartition`) -> `PartitionOpened` (`GetAttr`, `ReadDir`,
+//! `ReadFile`) -> `End`.
+//!
+//! A request failing, or unexpected in the current state, is answered with an
+//! error and the state is kept. Errors that leave nothing to work with (device
+//! not opened, file system not mounted) lead to `WaitEnd`. dev2scsi is always
+//! ended with the process.
 
 use log::{error, trace};
 use std::{
@@ -168,9 +173,8 @@ impl ChildStartedState {
                 return Ok(State::End);
             }
             _ => {
-                // dev2scsi must be unlocked to receive End
-                self.unlock(UNLOCK_NO_DEVICE)?;
-                return Err(Error::BadRequest);
+                comm.error(Error::BadRequest)?;
+                return Ok(State::ChildStarted(self));
             }
         }
         Ok(State::DevOpened(DevOpenedState {
@@ -241,7 +245,7 @@ impl DevOpenedState {
                     comm.end()?;
                     return Ok(State::End);
                 }
-                _ => return Err(Error::BadRequest),
+                _ => Err(Error::BadRequest),
             };
             if let Err(err) = res {
                 error!("{err}");
@@ -313,7 +317,7 @@ impl PartitionsListedState {
                     comm.end()?;
                     return Ok(State::End);
                 }
-                _ => return Err(Error::BadRequest),
+                _ => comm.error(Error::BadRequest)?,
             }
         }
     }
