@@ -8,7 +8,7 @@ After=modprobe@usbcore.service
 
 [Service]
 User=usbsas
-ExecStart=/usr/libexec/usbsas-usbsas -s
+ExecStart=/usr/libexec/usbsas -s
 Environment="RUST_LOG=info"
 WorkingDirectory=/usr/libexec
 RuntimeDirectory=usbsas

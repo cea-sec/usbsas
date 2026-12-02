@@ -22,7 +22,7 @@ members = [
   "usbsas-local2files",
   "usbsas-net",
   "usbsas-usbdev",
-  "usbsas-usbsas",
+  "usbsas",
   "usbsas-hid",
   "usbsas-client",
   "usbsas-tools"
@@ -49,7 +49,7 @@ default-members = [
   "usbsas-net",
   "usbsas-usbdev",
   "usbsas-client",
-  "usbsas-usbsas"
+  "usbsas"
 ]
 resolver = "3"
 

@@ -32,7 +32,7 @@ Here are the processes running during a USB to USB file transfer:
 
 | Component | Crate | Role |
 |-----------|-------|------|
-| usbsas server | `usbsas-usbsas` | Orchestrator, spawns and drives every other usbsas process. Applications talk to it, never to devices. |
+| usbsas server | `usbsas` | Orchestrator, spawns and drives every other usbsas process. Applications talk to it, never to devices. |
 | Graphical client | `usbsas-client` | Full screen interface for end users, talks to the server over a Unix socket. |
 | HID driver | `usbsas-hid` | Minimal user space mouse / touch screen driver, so the kernel HID drivers (and keyboards) can be disabled. |
 | Analyzer server | `usbsas-analyzer-server` | Reference (demo) remote server: ClamAV analysis, upload and download of archives. |

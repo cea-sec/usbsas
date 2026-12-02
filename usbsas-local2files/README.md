@@ -15,7 +15,7 @@ usbsas-local2files [-c CONFIG_PATH]
 
 ## Protocol
 
-`files.proto3`, requester: `usbsas-usbsas`.
+`files.proto3`, requester: `usbsas`.
 
 1. `OpenLocalDir { path }`: `path` must be one of the configured
    `src_local_dirs`.

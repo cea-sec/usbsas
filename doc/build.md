@@ -102,7 +102,7 @@ $ USBSAS_BIN_PATH=/usr/libexec USBSAS_CONFIG=/etc/usbsas/config.toml cargo build
 | `landlock-enforce` | `usbsas-sandbox` | no | Fail if landlock rules can't be enforced by the kernel, instead of a best effort. Recommended for a kiosk station whose kernel is known. |
 | `log-json` | `usbsas-utils` | no | Write logs as JSON objects (one per line), with the session id |
 | `mock` | several | no | Replace real USB devices with files, see [Tests](#tests) |
-| `integration-tests` | `usbsas-usbsas` | no | Deterministic reports (fixed date and hostname) for the integration tests |
+| `integration-tests` | `usbsas` | no | Deterministic reports (fixed date and hostname) for the integration tests |
 | `allow-http` | `usbsas-net` | no | Allow plain HTTP and TLS < 1.3 (by default, only HTTPS with TLS >= 1.3 is allowed), for the integration tests |
 
 Features of a dependency crate are enabled with its name, for example:
@@ -157,7 +157,7 @@ Packages are written in `target/debian`:
 
 | Package | Crate | Content |
 |---------|-------|---------|
-| `usbsas-server` | `usbsas-usbsas` | server and its processes, configuration file, systemd service, udev rule, modprobe configuration disabling `usb_storage` and `uas` |
+| `usbsas-server` | `usbsas` | server and its processes, configuration file, systemd service, udev rule, modprobe configuration disabling `usb_storage` and `uas` |
 | `usbsas-kiosk` | `usbsas-client` | graphical client and its systemd service (in the `cage` kiosk compositor) |
 | `usbsas-hid` | `usbsas-hid` | user space HID driver, its service, udev rule, modprobe configuration disabling the kernel HID drivers |
 | `usbsas-analyzer-server` | `usbsas-analyzer-server` | demo analyzer server and its service |
@@ -168,7 +168,7 @@ A single package can also be built with `cargo-deb`, but make sure to set
 
 ```shell
 $ USBSAS_BIN_PATH=/usr/libexec cargo build --release --all
-$ cargo-deb --no-build -p usbsas-usbsas
+$ cargo-deb --no-build -p usbsas
 ```
 
 What each package installs is described in the [kiosk
@@ -216,12 +216,12 @@ $ cargo clippy --all
 Unit tests:
 
 ```shell
-$ cargo test --all --exclude usbsas-usbsas
+$ cargo test --all --exclude usbsas
 ```
 
 ### Integration tests
 
-The integration tests (`usbsas-usbsas/tests`) run complete sessions: USB to
+The integration tests (`usbsas/tests`) run complete sessions: USB to
 USB, USB to network, network to USB and USB to command transfers, wipe,
 maximum depth... They use the `mock` feature, which replaces real USB devices
 with files, and start a local analyzer server, so `clamd` and an up to date
@@ -229,7 +229,7 @@ ClamAV database (`freshclam`) are needed.
 
 ```shell
 $ cargo build --release --all --features mock,integration-tests,usbsas-net/allow-http
-$ cargo test --release -p usbsas-usbsas --features integration-tests
+$ cargo test --release -p usbsas --features integration-tests
 ```
 
 ### Using files as devices
@@ -242,5 +242,5 @@ image dumped from a device:
 $ cargo build --release --all --features mock
 $ export USBSAS_MOCK_IN_DEV=/path/to/source_image.img
 $ export USBSAS_MOCK_OUT_DEV=/path/to/destination_image.img
-$ ./target/release/usbsas-usbsas -s
+$ ./target/release/usbsas -s
 ```

@@ -5,7 +5,7 @@ PKG_DIR=../target/debian
 export USBSAS_ISO_VER=$(ISO_VER)
 export USBSAS_BIN_PATH=/usr/libexec
 
-SRV_VER := $(shell grep '^version = ' ../usbsas-usbsas/Cargo.toml | cut -d'"' -f2)-1
+SRV_VER := $(shell grep '^version = ' ../usbsas/Cargo.toml | cut -d'"' -f2)-1
 ASRV_VER := $(shell grep '^version = ' ../usbsas-analyzer-server/Cargo.toml | cut -d'"' -f2)-1
 HID_VER := $(shell grep '^version = ' ../usbsas-hid/Cargo.toml | cut -d'"' -f2)-1
 KIOSK_VER := $(shell grep '^version = ' ../usbsas-client/Cargo.toml | cut -d'"' -f2)-1
@@ -27,7 +27,7 @@ $(PKG_DIR)/usbsas-kiosk_$(KIOSK_VER)_amd64.deb:
 
 $(PKG_DIR)/usbsas-server_$(SRV_VER)_amd64.deb:
 	cargo build --release --manifest-path=../Cargo.toml
-	cargo-deb --no-build --manifest-path=../usbsas-usbsas/Cargo.toml
+	cargo-deb --no-build --manifest-path=../usbsas/Cargo.toml
 
 $(PKG_DIR)/usbsas-analyzer-server_$(ASRV_VER)_amd64.deb:
 	cargo build --release --manifest-path=../usbsas-analyzer-server/Cargo.toml

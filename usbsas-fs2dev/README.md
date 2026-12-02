@@ -19,13 +19,13 @@ are at most 240 sectors long since some devices don't support larger ones.
 usbsas-fs2dev <FS_PATH>
 ```
 
-It is spawned locked by `usbsas-usbsas` and waits for its unlock value: the bus
+It is spawned locked by `usbsas` and waits for its unlock value: the bus
 number (low 32 bits) and device number (high 32 bits) of the destination
 device, or `0` if no USB device will be written this session.
 
 ## Protocol
 
-`fs2dev.proto3`, requester: `usbsas-usbsas`.
+`fs2dev.proto3`, requester: `usbsas`.
 
 | Request      | Effect                                                         |
 |--------------|----------------------------------------------------------------|

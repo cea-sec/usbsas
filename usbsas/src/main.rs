@@ -16,14 +16,14 @@ use std::{
     process::exit,
     sync::atomic::Ordering,
 };
-use usbsas_comm::{ComRpUsbsas, Comm, ProtoRespUsbsas, ToFd};
-use usbsas_config::{Config, conf_parse, conf_read};
-use usbsas_usbsas::{
+use usbsas::{
     TmpFiles,
     children::{Children, END_SUCCESS},
     socket::wait_for_socket_shutdown,
     states::{EndState, InitState, State},
 };
+use usbsas_comm::{ComRpUsbsas, Comm, ProtoRespUsbsas, ToFd};
+use usbsas_config::{Config, conf_parse, conf_read};
 use usbsas_utils::clap::UsbsasClap;
 
 /// Run the state machine until `State::Exit`. On error, the error is sent to
@@ -56,7 +56,7 @@ fn main_loop(
 }
 
 fn main() -> Result<()> {
-    let matches = usbsas_utils::clap::new_usbsas_cmd("usbsas-usbsas")
+    let matches = usbsas_utils::clap::new_usbsas_cmd("usbsas")
         .add_config_arg()
         .add_socket_arg()
         .get_matches();

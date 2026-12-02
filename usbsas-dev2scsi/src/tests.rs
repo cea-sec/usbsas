@@ -177,7 +177,7 @@ fn mock_in_dev() -> &'static [u8] {
     IMG.get_or_init(|| {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../usbsas-usbsas/tests/resources/mock_in_dev.img.gz"
+            "/../usbsas/tests/resources/mock_in_dev.img.gz"
         );
         let mut img = Vec::new();
         GzDecoder::new(BufReader::new(File::open(path).unwrap()))

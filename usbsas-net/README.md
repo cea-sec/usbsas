@@ -23,7 +23,7 @@ usbsas-downloader <TAR_PATH> [-c CONFIG_PATH]
 usbsas-jsonparser
 ```
 
-They are spawned by `usbsas-usbsas`. A process with no matching section in the
+They are spawned by `usbsas`. A process with no matching section in the
 configuration (`[analyzer]`, `[[networks]]`, `[source_network]`) only waits for
 `End`.
 

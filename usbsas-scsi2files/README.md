@@ -11,11 +11,11 @@ and the code accessing the device doesn't parse file systems.
 
 ## Usage
 
-`usbsas-scsi2files` takes no argument, it's spawned by `usbsas-usbsas`.
+`usbsas-scsi2files` takes no argument, it's spawned by `usbsas`.
 
 ## Protocol
 
-`files.proto3`, requester: `usbsas-usbsas`.
+`files.proto3`, requester: `usbsas`.
 
 1. `OpenDevice { busnum, devnum }`: unlock dev2scsi with this device.
 2. `Partitions`: list partitions (`ReadSectors` can also be used here to read

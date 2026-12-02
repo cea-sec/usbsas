@@ -2,7 +2,7 @@
 
 usbsas process writing files into a tar archive.
 
-`usbsas-usbsas` spawns two of them per session:
+`usbsas` spawns two of them per session:
 
 - `files2tar` writes the files read from the source into `usbsas_<id>.tar`,
 - `files2cleantar` writes the files that passed analysis into
@@ -22,7 +22,7 @@ usbsas-files2tar <TAR_PATH>
 
 ## Protocol
 
-`writedst.proto3`, requester: `usbsas-usbsas`.
+`writedst.proto3`, requester: `usbsas`.
 
 1. For each file: `NewFile { path, size, ftype, timestamp }`, then
    `WriteFile` requests (directories have no data), then `EndFile`. The data

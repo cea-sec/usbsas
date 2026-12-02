@@ -20,7 +20,7 @@ stdout and stderr are logged.
 usbsas-cmdexec <TAR_PATH> <FS_PATH> [-c CONFIG_PATH]
 ```
 
-It is spawned locked by `usbsas-usbsas` and waits for its unlock value (see
+It is spawned locked by `usbsas` and waits for its unlock value (see
 `usbsas-process`):
 
 | Value | Meaning                                                        |
@@ -31,7 +31,7 @@ It is spawned locked by `usbsas-usbsas` and waits for its unlock value (see
 
 ## Protocol
 
-`cmdexec.proto3`, requester: `usbsas-usbsas`.
+`cmdexec.proto3`, requester: `usbsas`.
 
 | Request        | Effect                                                        |
 |----------------|---------------------------------------------------------------|

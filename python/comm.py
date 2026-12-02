@@ -21,7 +21,7 @@ class Comm():
 
     @classmethod
     def connect(cls, socket_path):
-        """Connect to the Unix socket of a usbsas server (`usbsas-usbsas -s`)."""
+        """Connect to the Unix socket of a usbsas server (`usbsas -s`)."""
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             sock.connect(socket_path)
