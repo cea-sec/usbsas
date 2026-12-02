@@ -227,11 +227,8 @@ fn handle_udev_events(
     let mut socket = monitor.listen()?;
     let mut events = Events::with_capacity(1024);
 
-    poll.registry().register(
-        &mut socket,
-        Token(0),
-        Interest::READABLE | Interest::WRITABLE,
-    )?;
+    poll.registry()
+        .register(&mut socket, Token(0), Interest::READABLE)?;
 
     // Scan already plugged devices and update the HID ones
     let mut enumerator = udev::Enumerator::new()?;
@@ -254,7 +251,7 @@ fn handle_udev_events(
         poll.poll(&mut events, None)?;
 
         for event in &events {
-            if event.token() == Token(0) && event.is_writable() {
+            if event.token() == Token(0) && event.is_readable() {
                 for ev in socket.iter() {
                     match ev.event_type() {
                         udev::EventType::Add | udev::EventType::Change => {
