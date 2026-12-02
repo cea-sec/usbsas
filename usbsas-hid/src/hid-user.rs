@@ -511,7 +511,7 @@ impl Report {
 /// Reports by ID (0 if the device doesn't use report IDs).
 type Reports = HashMap<u32, Report>;
 
-/// Global items.
+/// Global items, saved by PUSH and restored by POP.
 #[derive(Debug, Clone, Default)]
 struct GlobalState {
     usage_page: Option<HidUsagePage>,
@@ -589,6 +589,7 @@ fn add_data_item(
 fn parse_report(mut buffer: Vec<u8>) -> Result<Reports, Error> {
     let mut reports = Reports::new();
     let mut globals = GlobalState::default();
+    let mut globals_stack: Vec<GlobalState> = vec![];
     let mut usages = vec![];
     // Open collections: whether each one is (inside) a keyboard collection
     let mut collections: Vec<bool> = vec![];
@@ -743,8 +744,17 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<Reports, Error> {
                 log::debug!("{}REPORT_COUNT({})", gen_space(indent), value);
                 globals.report_count = Some(value as usize);
             }
-            (1, 0b1010 | 0b1011) => {
-                return Err(Error::other("PUSH and POP are not supported"));
+            (1, 0b1010) => {
+                // PUSH
+                log::debug!("{}PUSH", gen_space(indent));
+                globals_stack.push(globals.clone());
+            }
+            (1, 0b1011) => {
+                // POP
+                log::debug!("{}POP", gen_space(indent));
+                globals = globals_stack
+                    .pop()
+                    .ok_or_else(|| Error::other("POP without PUSH"))?;
             }
 
             // Local items
