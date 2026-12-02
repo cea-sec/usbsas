@@ -499,11 +499,11 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
     let mut local_report_count: Option<usize> = None;
     let mut logical_min: Option<i32> = None;
     let mut logical_max: Option<i32> = None;
-    let mut indent = 0;
+    // Open collections: whether each one is (inside) a keyboard collection
+    let mut collections: Vec<bool> = vec![];
     let mut items = vec![];
     let mut usages = vec![];
     let mut usage_page = None;
-    let mut controller_ok = true;
 
     let mut reports = HashMap::new();
     let mut report_id = 0;
@@ -528,6 +528,8 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
 
         let item = ItemHdr([prefix]);
         let value = get_item_value_u32(item.bsize(), &mut buffer)?;
+        let indent = collections.len();
+        let in_keyboard = collections.last().copied().unwrap_or(false);
 
         match (item.btype(), item.btag()) {
             // Main items
@@ -564,7 +566,8 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
                             size: report_size as u8,
                             itemtype: HidItemType::Input,
                         };
-                        if report_count != 0 {
+                        // Skip everything declared by a keyboard
+                        if report_count != 0 && !in_keyboard {
                             items.push(item);
                         }
                         total_report_size += report_size * report_count;
@@ -595,7 +598,16 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
                     value => format!("Unknown: {value}"),
                 };
                 log::debug!("{}Collection({})", gen_space(indent), description);
-                indent += 1;
+                let keyboard = in_keyboard
+                    || usages.iter().any(|usage| {
+                        matches!(
+                            usage,
+                            HidUsage::GenericDesktop(
+                                HidUsageGenericDesktop::Keyboard | HidUsageGenericDesktop::Keypad
+                            )
+                        )
+                    });
+                collections.push(keyboard);
                 usages.clear();
             }
             (0, 0b1011) => {
@@ -631,7 +643,8 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
                             size: report_size as u8,
                             itemtype: HidItemType::Feature,
                         };
-                        if report_count != 0 {
+                        // Skip everything declared by a keyboard
+                        if report_count != 0 && !in_keyboard {
                             items.push(item);
                         }
                         total_report_size += report_size * report_count;
@@ -649,10 +662,10 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
                 if item.bsize() != 0 {
                     return Err(Error::other("END_COLLECTION size must be 0"));
                 };
-                indent = indent
-                    .checked_sub(1)
+                collections
+                    .pop()
                     .ok_or_else(|| Error::other("END_COLLECTION without COLLECTION"))?;
-                log::debug!("{}END_COLLECTION()", gen_space(indent));
+                log::debug!("{}END_COLLECTION()", gen_space(collections.len()));
             }
 
             // Global items
@@ -699,14 +712,13 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
             }
             (1, 0b1000) => {
                 // REPORT_ID
-                if !items.is_empty() && controller_ok {
+                if !items.is_empty() {
                     reports.insert(report_id, (items.clone(), total_report_size));
                 }
                 log::debug!("{}REPORT_ID({:?})", gen_space(indent), value);
                 report_id = value;
                 items.clear();
                 total_report_size = 8;
-                controller_ok = true;
             }
             (1, 0b1001) => {
                 // REPORT_COUNT
@@ -727,15 +739,7 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
                 };
                 let usage = match page {
                     Some(HidUsagePage::GenericDesktopControls) => {
-                        let desktop_usage =
-                            HidUsage::GenericDesktop(HidUsageGenericDesktop::from_value(id));
-                        // Filter keyboards
-                        if desktop_usage
-                            == HidUsage::GenericDesktop(HidUsageGenericDesktop::Keyboard)
-                        {
-                            controller_ok = false;
-                        }
-                        desktop_usage
+                        HidUsage::GenericDesktop(HidUsageGenericDesktop::from_value(id))
                     }
                     Some(HidUsagePage::Consumer) => HidUsage::Consumer(id),
                     Some(HidUsagePage::Digitizer) => {
@@ -766,11 +770,11 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
         }
     }
 
-    if indent != 0 {
+    if !collections.is_empty() {
         return Err(Error::other("Unbalanced collections"));
     }
 
-    if !items.is_empty() && controller_ok {
+    if !items.is_empty() {
         reports.insert(report_id, (items, total_report_size));
         if !total_report_size.is_multiple_of(8) {
             return Err(Error::other("Size report is not % 8"));
