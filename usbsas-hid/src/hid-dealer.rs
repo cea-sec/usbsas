@@ -91,12 +91,12 @@ fn remove_entry(busnum: u8, devnum: u8) {
     let mut sons = HM_SONS.lock().unwrap();
     let key = (busnum, devnum);
     if let Some(mut child) = sons.remove(&key) {
-        log::info!("killing client for {busnum} {devnum}");
+        log::info!("HID device unplugged, killing hid-user for {busnum} {devnum}");
         child.kill().expect("Cannot kill son");
         let result = child.wait();
         log::debug!("wait: {result:?}");
     } else {
-        log::error!("Unknown client {busnum} {devnum}");
+        log::debug!("No hid-user for {busnum} {devnum}");
     }
 }
 
@@ -124,22 +124,26 @@ fn wait_sons() -> ! {
     }
 }
 
-/// Check device is HID and is plugged on an allowed port
-/// returns its (busnum, devnum)
-fn checked_busnum_devnum(
-    device: &udev::Device,
-    ports_hid: &Option<Vec<Vec<u8>>>,
-) -> Option<(u8, u8)> {
-    // Check device is HID
-    if !device
-        .property_value("ID_USB_INTERFACES")?
-        .to_string_lossy()
+/// Whether `ID_USB_INTERFACES` (`:CCSSPP:CCSSPP:`) declares a HID
+/// interface (class 03).
+fn has_hid_interface(interfaces: &str) -> bool {
+    interfaces
         .split(':')
         .any(|iface| iface.get(0..2) == Some("03"))
-    {
-        return None;
-    }
+}
 
+/// Physical path of a device: its bus number followed by the ports of its
+/// sysfs `devpath` (e.g. `1.4` -> `[bus, 1, 4]`).
+fn port_path(busnum: u8, devpath: &str) -> Option<Vec<u8>> {
+    let mut path = vec![busnum];
+    for port in devpath.split('.') {
+        path.push(port.parse::<u8>().ok()?);
+    }
+    Some(path)
+}
+
+/// (busnum, devnum) of a device, from its udev properties.
+fn busnum_devnum(device: &udev::Device) -> Option<(u8, u8)> {
     let busnum = device
         .property_value("BUSNUM")?
         .to_string_lossy()
@@ -150,20 +154,31 @@ fn checked_busnum_devnum(
         .to_string_lossy()
         .parse::<u8>()
         .ok()?;
+    Some((busnum, devnum))
+}
+
+/// Check device is HID and is plugged on an allowed port
+/// returns its (busnum, devnum)
+fn checked_busnum_devnum(
+    device: &udev::Device,
+    ports_hid: &Option<Vec<Vec<u8>>>,
+) -> Option<(u8, u8)> {
+    if !has_hid_interface(
+        &device
+            .property_value("ID_USB_INTERFACES")?
+            .to_string_lossy(),
+    ) {
+        return None;
+    }
+
+    let (busnum, devnum) = busnum_devnum(device)?;
 
     // Check physical port matches config if specified
     if let Some(ports_hid) = ports_hid {
-        let mut dev_path = Vec::new();
-        dev_path.push(busnum);
-
-        for port in device
-            .attribute_value("devpath")?
-            .to_string_lossy()
-            .split('.')
-        {
-            dev_path.push(port.parse::<u8>().ok()?)
-        }
-
+        let dev_path = port_path(
+            busnum,
+            &device.attribute_value("devpath")?.to_string_lossy(),
+        )?;
         if !ports_hid.contains(&dev_path) {
             log::warn!(
                 "HID device ({busnum}, {devnum}) not allowed on this physical port ({dev_path:?})"
@@ -221,11 +236,8 @@ fn handle_udev_events(
     let mut socket = monitor.listen()?;
     let mut events = Events::with_capacity(1024);
 
-    poll.registry().register(
-        &mut socket,
-        Token(0),
-        Interest::READABLE | Interest::WRITABLE,
-    )?;
+    poll.registry()
+        .register(&mut socket, Token(0), Interest::READABLE)?;
 
     // Scan already plugged devices and update the HID ones
     let mut enumerator = udev::Enumerator::new()?;
@@ -248,7 +260,7 @@ fn handle_udev_events(
         poll.poll(&mut events, None)?;
 
         for event in &events {
-            if event.token() == Token(0) && event.is_writable() {
+            if event.token() == Token(0) && event.is_readable() {
                 for ev in socket.iter() {
                     match ev.event_type() {
                         udev::EventType::Add | udev::EventType::Change => {
@@ -265,15 +277,10 @@ fn handle_udev_events(
                             }
                         }
                         udev::EventType::Remove => {
-                            if let Some((busnum, devnum)) =
-                                checked_busnum_devnum(&ev.device(), &ports_hid)
-                            {
-                                log::info!(
-                                    "HID device unplugged: {} - {} / {}",
-                                    busnum,
-                                    devnum,
-                                    dev_info(&ev.device())
-                                );
+                            // The device is gone from sysfs, its port can't be
+                            // checked: stop its hid-user if there is one
+                            if let Some((busnum, devnum)) = busnum_devnum(&ev.device()) {
+                                log::debug!("USB device unplugged: {busnum} - {devnum}");
 
                                 tx.send(DevEvent::Remove(busnum, devnum))?;
                             }
@@ -337,4 +344,28 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hid_interface() {
+        assert!(has_hid_interface(":030102:"));
+        assert!(has_hid_interface(":080650:030000:"));
+        assert!(!has_hid_interface(":080650:"));
+        assert!(!has_hid_interface(":090000:"));
+        assert!(!has_hid_interface(":3:"));
+        assert!(!has_hid_interface(""));
+    }
+
+    #[test]
+    fn physical_port_path() {
+        assert_eq!(port_path(1, "4"), Some(vec![1, 4]));
+        assert_eq!(port_path(3, "1.4.2"), Some(vec![3, 1, 4, 2]));
+        assert_eq!(port_path(1, "1.x"), None);
+        assert_eq!(port_path(1, "300"), None);
+        assert_eq!(port_path(1, ""), None);
+    }
 }
