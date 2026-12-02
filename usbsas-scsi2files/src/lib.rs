@@ -57,6 +57,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Unlock value telling dev2scsi to wait for `End` without opening a device.
 const UNLOCK_NO_DEVICE: u64 = 0;
 
+/// Sector sizes of mass storage devices (as checked by dev2scsi).
+const BLOCK_SIZES: [u32; 4] = [0x200, 0x400, 0x800, 0x1000];
+
 /// Channel to dev2scsi, shared by the states.
 type Dev2ScsiComm = Arc<RwLock<ComRqScsi>>;
 
@@ -193,7 +196,16 @@ impl ChildStartedState {
         let rep: proto::scsi::Response = self.usb_mass.comm()?.recv()?;
         match rep.msg.ok_or(Error::BadRequest)? {
             proto::scsi::response::Msg::OpenDevice(rep) => {
-                self.usb_mass.block_size = u32::try_from(rep.block_size)?;
+                let block_size = u32::try_from(rep.block_size)?;
+                if !BLOCK_SIZES.contains(&block_size)
+                    || !rep.dev_size.is_multiple_of(rep.block_size)
+                {
+                    return Err(Error::Error(format!(
+                        "invalid device geometry: {}B of {}B blocks",
+                        rep.dev_size, rep.block_size
+                    )));
+                }
+                self.usb_mass.block_size = block_size;
                 self.usb_mass.dev_size = rep.dev_size;
                 comm.opendevice(proto::files::ResponseOpenDevice {
                     block_size: rep.block_size,
