@@ -274,6 +274,9 @@ impl PartitionsListedState {
     fn run(self, comm: &mut ComRpFiles) -> Result<State> {
         loop {
             match comm.recv_req()? {
+                Msg::Partitions(_) => comm.partitions(proto::files::ResponsePartitions {
+                    partitions: self.partitions_infos.clone(),
+                })?,
                 Msg::OpenPartition(req) => {
                     // Errors before mounting keep the device usable
                     let part_infos = match self.partitions_infos.get(req.index as usize) {
