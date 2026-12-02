@@ -189,10 +189,10 @@ impl RunningState {
             Ok(cmd) => match cmd.wait_with_output() {
                 Ok(output) => {
                     if !output.status.success() {
-                        error!("cmd failed");
+                        error!("cmd failed: {}", output.status);
                         error!("cmd stdout: {}", String::from_utf8_lossy(&output.stdout));
                         error!("cmd stderr: {}", String::from_utf8_lossy(&output.stderr));
-                        return Err(Error::Exec("Cmd failed".into()));
+                        return Err(Error::Exec(format!("Cmd failed ({})", output.status)));
                     }
                     Ok(())
                 }
