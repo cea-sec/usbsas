@@ -222,26 +222,29 @@ impl ChildStartedState {
 impl DevOpenedState {
     fn run(self, comm: &mut ComRpFiles) -> Result<State> {
         loop {
-            match comm.recv_req()? {
-                Msg::Partitions(_) => {
-                    let partitions_infos = self.partitions(comm)?;
-                    return Ok(State::PartitionsListed(PartitionsListedState {
-                        usb_mass: self.usb_mass,
-                        partitions_infos,
-                    }));
-                }
-                Msg::ReadSectors(req) => self.read_sectors(comm, req.offset, req.count)?,
+            let res = match comm.recv_req()? {
+                Msg::Partitions(_) => match self.partitions(comm) {
+                    Ok(partitions_infos) => {
+                        return Ok(State::PartitionsListed(PartitionsListedState {
+                            usb_mass: self.usb_mass,
+                            partitions_infos,
+                        }));
+                    }
+                    Err(err) => Err(err),
+                },
+                Msg::ReadSectors(req) => self.read_sectors(comm, req.offset, req.count),
                 Msg::End(_) => {
                     self.usb_mass.comm()?.end()?;
                     comm.end()?;
-                    break;
+                    return Ok(State::End);
                 }
-                _ => {
-                    return Err(Error::BadRequest);
-                }
+                _ => return Err(Error::BadRequest),
             };
+            if let Err(err) = res {
+                error!("{err}");
+                comm.error(err)?;
+            }
         }
-        Ok(State::End)
     }
 
     fn partitions(&self, comm: &mut ComRpFiles) -> Result<Vec<PartitionInfo>> {
