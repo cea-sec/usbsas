@@ -55,14 +55,14 @@ const fn iow(nr: u32, size: usize) -> u32 {
     (IOC_WRITE << IOC_DIRSHIFT) | ((size as u32) << IOC_SIZESHIFT) | io(nr)
 }
 
-const UI_DEV_CREATE: u32 = io(1);
-const UI_DEV_SETUP: u32 = iow(3, size_of::<UinputSetup>());
-const UI_ABS_SETUP: u32 = iow(4, size_of::<UinputAbsSetup>());
-const UI_SET_EVBIT: u32 = iow(100, size_of::<libc::c_int>());
-const UI_SET_KEYBIT: u32 = iow(101, size_of::<libc::c_int>());
-const UI_SET_RELBIT: u32 = iow(102, size_of::<libc::c_int>());
-const UI_SET_ABSBIT: u32 = iow(103, size_of::<libc::c_int>());
-const UI_SET_PROPBIT: u32 = iow(110, size_of::<libc::c_int>());
+pub(crate) const UI_DEV_CREATE: u32 = io(1);
+pub(crate) const UI_DEV_SETUP: u32 = iow(3, size_of::<UinputSetup>());
+pub(crate) const UI_ABS_SETUP: u32 = iow(4, size_of::<UinputAbsSetup>());
+pub(crate) const UI_SET_EVBIT: u32 = iow(100, size_of::<libc::c_int>());
+pub(crate) const UI_SET_KEYBIT: u32 = iow(101, size_of::<libc::c_int>());
+pub(crate) const UI_SET_RELBIT: u32 = iow(102, size_of::<libc::c_int>());
+pub(crate) const UI_SET_ABSBIT: u32 = iow(103, size_of::<libc::c_int>());
+pub(crate) const UI_SET_PROPBIT: u32 = iow(110, size_of::<libc::c_int>());
 
 #[repr(C)]
 struct InputId {
@@ -127,15 +127,23 @@ fn ioctl_ptr<T>(fd: RawFd, request: u32, arg: &T) -> Result<(), Error> {
     Ok(())
 }
 
+/// Open `/dev/uinput`, before the sandbox is applied.
+pub fn open() -> Result<File, Error> {
+    OpenOptions::new()
+        .write(true)
+        .open(UINPUT_PATH)
+        .map_err(|err| Error::other(format!("Cannot open {UINPUT_PATH}: {err}")))
+}
+
 /// Describes the virtual device to create.
 pub struct VirtualDeviceBuilder {
     name: String,
     vendor: u16,
     product: u16,
-    keys: Vec<u16>,
-    rels: Vec<u16>,
-    abs: Vec<(u16, AbsRange)>,
-    props: Vec<u16>,
+    pub(crate) keys: Vec<u16>,
+    pub(crate) rels: Vec<u16>,
+    pub(crate) abs: Vec<(u16, AbsRange)>,
+    pub(crate) props: Vec<u16>,
 }
 
 impl VirtualDeviceBuilder {
@@ -171,12 +179,9 @@ impl VirtualDeviceBuilder {
         self
     }
 
-    /// Opens `/dev/uinput`, declares the capabilities and creates the device.
-    pub fn build(self) -> Result<VirtualDevice, Error> {
-        let file = OpenOptions::new()
-            .write(true)
-            .open(UINPUT_PATH)
-            .map_err(|err| Error::other(format!("Cannot open {UINPUT_PATH}: {err}")))?;
+    /// Declares the capabilities and creates the device on `file`, opened
+    /// with [`open`].
+    pub fn build(self, file: File) -> Result<VirtualDevice, Error> {
         let fd = file.as_raw_fd();
 
         ioctl_int(fd, UI_SET_EVBIT, EV_SYN.into())?;

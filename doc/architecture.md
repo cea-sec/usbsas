@@ -241,7 +241,7 @@ Then each process gets what it strictly needs:
 | `cmdexec` | **none**, since it executes arbitrary commands |
 | client | landlock (GPU, socket, reports directory...) and seccomp (Unix and netlink sockets only, no `PROT_EXEC`) |
 | `hid-dealer` | landlock: configuration, `/sys`, `/proc`, `/run/udev`, executables, `/dev/bus/usb` and `/dev/uinput` |
-| `hid-user` | seccomp: the HID device (libusb) and writing events to `/dev/uinput` |
+| `hid-user` | seccomp, before the report descriptor is read: the HID device (libusb), creating a pointer (no keyboard key) on `/dev/uinput` and writing its events |
 
 ### landlock
 

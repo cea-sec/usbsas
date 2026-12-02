@@ -22,8 +22,12 @@ Left click is enough to use the usbsas client.
 - `hid-dealer`: landlock, read only access to the configuration, `/sys`, `/proc`,
   `/run/udev` and the executables, read / write access to `/dev/bus/usb` and
   `/dev/uinput`.
-- `hid-user`: seccomp once the device and `/dev/uinput` are opened: it can only
-  use the device with libusb and write events to uinput.
+- `hid-user`: seccomp once the device and `/dev/uinput` are opened, before the
+  HID report descriptor is read: it can only use the device with libusb, set
+  up a pointer on uinput (the filter checks the event types, buttons, axes and
+  properties declared, keyboard keys aren't allowed) and write its events. A
+  device exploiting a bug in the parsing of its descriptor or reports can't
+  create a keyboard.
 
 ## Tests
 

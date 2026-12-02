@@ -8,7 +8,7 @@ use rusb::{
     Context, DeviceHandle, Direction, Recipient, RequestType, TransferType, UsbContext,
     request_type,
 };
-use std::{collections::HashMap, env, io::Error, os::unix::io::AsRawFd, time::Duration};
+use std::{collections::BTreeMap, env, io::Error, os::unix::io::AsRawFd, time::Duration};
 
 /// Number of physical buttons forwarded to the virtual device.
 /// 1 is left click only, set 3 to add right click and wheel.
@@ -513,8 +513,9 @@ impl Report {
     }
 }
 
-/// Reports by ID (0 if the device doesn't use report IDs).
-type Reports = HashMap<u32, Report>;
+/// Reports by ID (0 if the device doesn't use report IDs). Not a `HashMap`:
+/// it's built under seccomp, which doesn't allow `getrandom`.
+type Reports = BTreeMap<u32, Report>;
 
 /// Global items, saved by PUSH and restored by POP.
 #[derive(Debug, Clone, Default)]
@@ -1164,8 +1165,8 @@ impl PointerProfile {
         })
     }
 
-    /// Creates the virtual device matching this profile.
-    fn create_device(&self, vendor: u16, product: u16) -> Result<uinput::VirtualDevice, Error> {
+    /// Describes the virtual device matching this profile.
+    fn device_builder(&self, vendor: u16, product: u16) -> uinput::VirtualDeviceBuilder {
         let mut builder = match self.kind {
             PointerKind::Mouse => {
                 let mut builder = uinput::VirtualDeviceBuilder::new("HID mouse", vendor, product)
@@ -1211,7 +1212,7 @@ impl PointerProfile {
             builder = builder.abs(uinput::ABS_Y, range);
         }
 
-        builder.build()
+        builder
     }
 }
 
@@ -1386,12 +1387,6 @@ impl EventTranslator {
 struct VirtualPointer {
     device: uinput::VirtualDevice,
     translator: EventTranslator,
-}
-
-impl AsRawFd for VirtualPointer {
-    fn as_raw_fd(&self) -> std::os::unix::io::RawFd {
-        self.device.as_raw_fd()
-    }
 }
 
 impl VirtualPointer {
@@ -1606,6 +1601,18 @@ fn main() -> Result<(), Error> {
         }
     };
 
+    let descriptor = device
+        .handle
+        .device()
+        .device_descriptor()
+        .map_err(|err| Error::other(format!("Cannot get device descriptor: {err:?}")))?;
+    let uinput_file = uinput::open()?;
+
+    // Sandbox before reading anything else from the device: the HID report
+    // descriptor and the reports are parsed under seccomp
+    usbsas_sandbox::hiduser::seccomp(device.dev_file.as_raw_fd(), uinput_file.as_raw_fd())
+        .map_err(|err| Error::other(format!("Error applying seccomp filter: {err}")))?;
+
     let buffer = get_hid_descriptor(&device)?;
     let reports = parse_report(buffer)?;
     request_reports(&device, &reports);
@@ -1613,17 +1620,10 @@ fn main() -> Result<(), Error> {
     let profile = PointerProfile::from_reports(&reports)?;
     log::info!("Pointer profile: {profile:?}");
 
-    let descriptor = device
-        .handle
-        .device()
-        .device_descriptor()
-        .map_err(|err| Error::other(format!("Cannot get device descriptor: {err:?}")))?;
-    let uinput_device = profile.create_device(descriptor.vendor_id(), descriptor.product_id())?;
-
+    let uinput_device = profile
+        .device_builder(descriptor.vendor_id(), descriptor.product_id())
+        .build(uinput_file)?;
     let mut pointer = VirtualPointer::new(uinput_device, profile.kind);
-
-    usbsas_sandbox::hiduser::seccomp(device.dev_file.as_raw_fd(), pointer.as_raw_fd())
-        .map_err(|err| Error::other(format!("Error applying seccomp filter: {err}")))?;
 
     let mut buffer = vec![0; device.ep_in_size as usize];
     loop {

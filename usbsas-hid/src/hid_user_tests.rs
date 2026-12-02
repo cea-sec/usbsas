@@ -3,6 +3,7 @@
 //! device, they must never make the driver panic.
 
 use super::*;
+use std::os::unix::io::RawFd;
 
 /// Parse a descriptor given in device order.
 fn parse(descriptor: &[u8]) -> Result<Reports, Error> {
@@ -857,4 +858,190 @@ fn hostile_descriptors_and_reports() {
     }
     // The mutations keep many descriptors valid
     assert!(parsed > 1000, "{parsed}");
+}
+
+// Sandbox
+
+#[test]
+fn sandbox_uinput_ioctls() {
+    use usbsas_sandbox::hiduser;
+    for (ours, sandbox) in [
+        (uinput::UI_DEV_CREATE, hiduser::UI_DEV_CREATE),
+        (uinput::UI_DEV_SETUP, hiduser::UI_DEV_SETUP),
+        (uinput::UI_ABS_SETUP, hiduser::UI_ABS_SETUP),
+        (uinput::UI_SET_EVBIT, hiduser::UI_SET_EVBIT),
+        (uinput::UI_SET_KEYBIT, hiduser::UI_SET_KEYBIT),
+        (uinput::UI_SET_RELBIT, hiduser::UI_SET_RELBIT),
+        (uinput::UI_SET_ABSBIT, hiduser::UI_SET_ABSBIT),
+        (uinput::UI_SET_PROPBIT, hiduser::UI_SET_PROPBIT),
+    ] {
+        assert_eq!(u64::from(ours), sandbox);
+    }
+}
+
+/// Everything the virtual device can declare is allowed by the seccomp
+/// filter, which is applied before the device is created.
+#[test]
+fn sandbox_allows_pointer_capabilities() {
+    use usbsas_sandbox::hiduser;
+    let range = uinput::AbsRange { min: 0, max: 100 };
+    for kind in [PointerKind::Mouse, PointerKind::Touchscreen] {
+        let profile = PointerProfile {
+            kind,
+            abs_x: Some(range),
+            abs_y: Some(range),
+            wheel: true,
+            buttons: BUTTON_CODES.len(),
+        };
+        let builder = profile.device_builder(0x1234, 0x5678);
+        for key in &builder.keys {
+            assert!(hiduser::UINPUT_KEYS.contains(key), "{key:#x}");
+        }
+        for rel in &builder.rels {
+            assert!(hiduser::UINPUT_RELS.contains(rel), "{rel:#x}");
+        }
+        for (abs, _) in &builder.abs {
+            assert!(hiduser::UINPUT_ABS.contains(abs), "{abs:#x}");
+        }
+        for prop in &builder.props {
+            assert!(hiduser::UINPUT_PROPS.contains(prop), "{prop:#x}");
+        }
+    }
+    for evtype in [
+        uinput::EV_SYN,
+        uinput::EV_KEY,
+        uinput::EV_REL,
+        uinput::EV_ABS,
+    ] {
+        assert!(hiduser::UINPUT_EV_TYPES.contains(&evtype));
+    }
+}
+
+/// Run `f` in a child process under the seccomp filter of hid-user, with
+/// `/dev/null` as the HID and uinput devices. Returns its wait status.
+fn sandboxed(f: impl FnOnce(RawFd)) -> libc::c_int {
+    use std::os::unix::io::AsRawFd;
+    let device = std::fs::File::open("/dev/null").unwrap();
+    let uinput = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/null")
+        .unwrap();
+    match unsafe { libc::fork() } {
+        -1 => panic!("fork: {}", Error::last_os_error()),
+        0 => {
+            if usbsas_sandbox::hiduser::seccomp(device.as_raw_fd(), uinput.as_raw_fd()).is_err() {
+                unsafe { libc::_exit(2) };
+            }
+            let uinput_fd = uinput.as_raw_fd();
+            let ok =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(uinput_fd))).is_ok();
+            // Closing the uinput device must be allowed too
+            drop(uinput);
+            unsafe { libc::_exit(if ok { 0 } else { 3 }) };
+        }
+        pid => {
+            let mut status = 0;
+            assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+            status
+        }
+    }
+}
+
+fn assert_exited(status: libc::c_int) {
+    assert!(
+        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+        "status {status:#x}, signal {}",
+        libc::WTERMSIG(status)
+    );
+}
+
+fn assert_killed(status: libc::c_int) {
+    assert!(
+        libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGSYS,
+        "status {status:#x}"
+    );
+}
+
+fn ioctl(fd: RawFd, request: u32, value: libc::c_int) -> libc::c_int {
+    unsafe { libc::ioctl(fd, request as _, value) }
+}
+
+/// The descriptor is parsed and the reports decoded under seccomp: they
+/// must not need a syscall the filter doesn't allow.
+#[test]
+fn sandboxed_parsing() {
+    assert_exited(sandboxed(|_| {
+        let mut rng = Rng(0x1234_5678_9ABC_DEF0);
+        for descriptor in [BOOT_MOUSE, TOUCHSCREEN, BOOT_KEYBOARD, COMBO, DEVICE_MODE] {
+            for round in 0..200 {
+                let mut descriptor = descriptor.to_vec();
+                if round > 0 {
+                    let pos = rng.below(descriptor.len());
+                    descriptor[pos] = rng.next() as u8;
+                }
+                let Ok(reports) = parse(&descriptor) else {
+                    continue;
+                };
+                for report in reports.values() {
+                    is_device_mode_report(report);
+                }
+                let kind = PointerProfile::from_reports(&reports)
+                    .map(|profile| profile.kind)
+                    .unwrap_or(PointerKind::Touchscreen);
+                let mut translator = EventTranslator::new(kind);
+                let len = rng.below(16);
+                if let Ok(state) = decode_report(&rng.bytes(len), &reports) {
+                    translator.translate(&state);
+                }
+            }
+        }
+    }));
+}
+
+/// Creating a pointer is allowed (`/dev/null` answers ENOTTY instead of the
+/// filter killing the process), and events can be written.
+#[test]
+fn sandbox_allows_pointer_creation() {
+    assert_exited(sandboxed(|fd| {
+        for (request, code) in [
+            (uinput::UI_SET_EVBIT, uinput::EV_SYN),
+            (uinput::UI_SET_EVBIT, uinput::EV_KEY),
+            (uinput::UI_SET_EVBIT, uinput::EV_REL),
+            (uinput::UI_SET_EVBIT, uinput::EV_ABS),
+            (uinput::UI_SET_KEYBIT, uinput::BTN_LEFT),
+            (uinput::UI_SET_KEYBIT, uinput::BTN_TOUCH),
+            (uinput::UI_SET_RELBIT, uinput::REL_WHEEL),
+            (uinput::UI_SET_ABSBIT, uinput::ABS_MT_TRACKING_ID),
+            (uinput::UI_SET_PROPBIT, uinput::INPUT_PROP_DIRECT),
+            (uinput::UI_DEV_CREATE, 0),
+        ] {
+            assert_eq!(ioctl(fd, request, code.into()), -1);
+            assert_eq!(Error::last_os_error().raw_os_error(), Some(libc::ENOTTY));
+        }
+        assert_eq!(
+            unsafe { libc::write(fd, [0u8; 24].as_ptr().cast(), 24) },
+            24
+        );
+    }));
+}
+
+/// A compromised hid-user can't declare keyboard keys or other event types,
+/// nor open anything.
+#[test]
+fn sandbox_forbids_keyboard() {
+    const KEY_A: libc::c_int = 30;
+    const EV_MSC: libc::c_int = 4;
+    assert_killed(sandboxed(|fd| {
+        ioctl(fd, uinput::UI_SET_KEYBIT, KEY_A);
+    }));
+    assert_killed(sandboxed(|fd| {
+        ioctl(fd, uinput::UI_SET_EVBIT, EV_MSC);
+    }));
+    assert_killed(sandboxed(|_| {
+        // Only on the uinput device
+        ioctl(1, uinput::UI_SET_KEYBIT, uinput::BTN_LEFT.into());
+    }));
+    assert_killed(sandboxed(|_| {
+        let _ = std::fs::OpenOptions::new().write(true).open("/dev/uinput");
+    }));
 }
