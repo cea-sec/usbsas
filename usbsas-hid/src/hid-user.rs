@@ -732,6 +732,9 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<Reports, Error> {
             (1, 0b1000) => {
                 // REPORT_ID
                 log::debug!("{}REPORT_ID({:?})", gen_space(indent), value);
+                if value == 0 || value > u32::from(u8::MAX) {
+                    return Err(Error::other(format!("Invalid report ID {value}")));
+                }
                 globals.report_id = value;
                 report_ids_used = true;
             }
