@@ -124,6 +124,24 @@ fn wait_sons() -> ! {
     }
 }
 
+/// Whether `ID_USB_INTERFACES` (`:CCSSPP:CCSSPP:`) declares a HID
+/// interface (class 03).
+fn has_hid_interface(interfaces: &str) -> bool {
+    interfaces
+        .split(':')
+        .any(|iface| iface.get(0..2) == Some("03"))
+}
+
+/// Physical path of a device: its bus number followed by the ports of its
+/// sysfs `devpath` (e.g. `1.4` -> `[bus, 1, 4]`).
+fn port_path(busnum: u8, devpath: &str) -> Option<Vec<u8>> {
+    let mut path = vec![busnum];
+    for port in devpath.split('.') {
+        path.push(port.parse::<u8>().ok()?);
+    }
+    Some(path)
+}
+
 /// (busnum, devnum) of a device, from its udev properties.
 fn busnum_devnum(device: &udev::Device) -> Option<(u8, u8)> {
     let busnum = device
@@ -145,13 +163,11 @@ fn checked_busnum_devnum(
     device: &udev::Device,
     ports_hid: &Option<Vec<Vec<u8>>>,
 ) -> Option<(u8, u8)> {
-    // Check device is HID
-    if !device
-        .property_value("ID_USB_INTERFACES")?
-        .to_string_lossy()
-        .split(':')
-        .any(|iface| iface.get(0..2) == Some("03"))
-    {
+    if !has_hid_interface(
+        &device
+            .property_value("ID_USB_INTERFACES")?
+            .to_string_lossy(),
+    ) {
         return None;
     }
 
@@ -159,17 +175,10 @@ fn checked_busnum_devnum(
 
     // Check physical port matches config if specified
     if let Some(ports_hid) = ports_hid {
-        let mut dev_path = Vec::new();
-        dev_path.push(busnum);
-
-        for port in device
-            .attribute_value("devpath")?
-            .to_string_lossy()
-            .split('.')
-        {
-            dev_path.push(port.parse::<u8>().ok()?)
-        }
-
+        let dev_path = port_path(
+            busnum,
+            &device.attribute_value("devpath")?.to_string_lossy(),
+        )?;
         if !ports_hid.contains(&dev_path) {
             log::warn!(
                 "HID device ({busnum}, {devnum}) not allowed on this physical port ({dev_path:?})"
@@ -335,4 +344,28 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hid_interface() {
+        assert!(has_hid_interface(":030102:"));
+        assert!(has_hid_interface(":080650:030000:"));
+        assert!(!has_hid_interface(":080650:"));
+        assert!(!has_hid_interface(":090000:"));
+        assert!(!has_hid_interface(":3:"));
+        assert!(!has_hid_interface(""));
+    }
+
+    #[test]
+    fn physical_port_path() {
+        assert_eq!(port_path(1, "4"), Some(vec![1, 4]));
+        assert_eq!(port_path(3, "1.4.2"), Some(vec![3, 1, 4, 2]));
+        assert_eq!(port_path(1, "1.x"), None);
+        assert_eq!(port_path(1, "300"), None);
+        assert_eq!(port_path(1, ""), None);
+    }
 }
