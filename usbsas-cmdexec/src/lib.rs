@@ -165,8 +165,8 @@ impl RunningState {
     }
 
     fn post_copy(&mut self, comm: &mut ComRpCmdExec, outft: i32) -> Result<()> {
-        let cmd = self.post_copy_cmd.take().ok_or(Error::NoCmdConf)?;
         let outft = OutFileType::try_from(outft).map_err(|_| Error::BadRequest)?;
+        let cmd = self.post_copy_cmd.take().ok_or(Error::NoCmdConf)?;
         let args = match outft {
             OutFileType::Fs => replace_arg_source(&cmd.command_args, &self.out_fs),
             OutFileType::Tar => replace_arg_source(&cmd.command_args, &self.out_tar),
