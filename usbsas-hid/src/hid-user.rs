@@ -557,8 +557,9 @@ fn add_data_item(
     let offset = *bits;
     *bits += count * size;
 
-    // Skip everything declared by a keyboard
-    if count == 0 || in_keyboard {
+    // Skip padding and constant fields (like the kernel does), and everything
+    // declared by a keyboard
+    if count == 0 || size == 0 || value & 0b1 != 0 || in_keyboard {
         return Ok(());
     }
 
