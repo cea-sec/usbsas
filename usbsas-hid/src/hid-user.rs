@@ -1405,16 +1405,13 @@ fn parse_generic_desktop_control(
     item: &HidItem,
     buffer: &[u8],
 ) -> Result<(), Error> {
-    for index in 0..item.count {
-        let Some(usage) = item.usage.get(index) else {
-            log::debug!("Item has no usage for index {index}: {item:?}");
-            break;
-        };
-        // TODO check min max
-        let value = item.get_value(index, buffer)?;
-
+    if item.usage.len() < item.count {
+        log::trace!("Item has less usages than fields: {item:?}");
+    }
+    for (index, usage) in item.usage.iter().take(item.count).enumerate() {
         match usage {
             HidUsage::GenericDesktop(HidUsageGenericDesktop::X) => {
+                let value = item.get_value(index, buffer)?;
                 log::trace!("value x {value}");
                 match item.coordinatestate {
                     CoordinateState::Abs => {
@@ -1428,6 +1425,7 @@ fn parse_generic_desktop_control(
                 }
             }
             HidUsage::GenericDesktop(HidUsageGenericDesktop::Y) => {
+                let value = item.get_value(index, buffer)?;
                 log::trace!("value y {value}");
                 match item.coordinatestate {
                     CoordinateState::Abs => {
@@ -1442,11 +1440,12 @@ fn parse_generic_desktop_control(
             }
             HidUsage::GenericDesktop(HidUsageGenericDesktop::Wheel) => {
                 if let CoordinateState::Rel = item.coordinatestate {
+                    let value = item.get_value(index, buffer)?;
                     state.wheel = state.wheel.saturating_add(relative_delta(item, value));
                 }
             }
             usage => {
-                log::debug!("Unsupported item {usage:?}");
+                log::trace!("Unsupported item {usage:?}");
             }
         };
     }
@@ -1455,11 +1454,7 @@ fn parse_generic_desktop_control(
 
 fn parse_digitizer(state: &mut ReportState, item: &HidItem, buffer: &[u8]) -> Result<(), Error> {
     log::trace!("item {item:?}");
-    for index in 0..item.count {
-        let Some(usage) = item.usage.get(index) else {
-            log::debug!("Item has no usage for index {index}: {item:?}");
-            break;
-        };
+    for (index, usage) in item.usage.iter().take(item.count).enumerate() {
         log::trace!("item usage {usage:?}");
         match usage {
             HidUsage::Digitizer(HidUsageDigitizer::TipSwitch) => {
@@ -1473,7 +1468,7 @@ fn parse_digitizer(state: &mut ReportState, item: &HidItem, buffer: &[u8]) -> Re
                 state.touch = Some(state.touch.unwrap_or(false) || down);
             }
             usage => {
-                log::debug!("Unsupported item {usage:?}");
+                log::trace!("Unsupported item {usage:?}");
             }
         }
     }
