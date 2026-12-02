@@ -1286,24 +1286,16 @@ impl ReportState {
 }
 
 /// Translates the decoded reports into `uinput` events.
-struct VirtualPointer {
-    device: uinput::VirtualDevice,
+struct EventTranslator {
     kind: PointerKind,
     touching: bool,
     tracking_id: i32,
     events: Vec<(u16, u16, i32)>,
 }
 
-impl AsRawFd for VirtualPointer {
-    fn as_raw_fd(&self) -> std::os::unix::io::RawFd {
-        self.device.as_raw_fd()
-    }
-}
-
-impl VirtualPointer {
-    fn new(device: uinput::VirtualDevice, kind: PointerKind) -> VirtualPointer {
-        VirtualPointer {
-            device,
+impl EventTranslator {
+    fn new(kind: PointerKind) -> EventTranslator {
+        EventTranslator {
             kind,
             touching: false,
             tracking_id: 0,
@@ -1311,7 +1303,8 @@ impl VirtualPointer {
         }
     }
 
-    fn emit(&mut self, state: &ReportState) -> Result<(), Error> {
+    /// Events to emit for a decoded report (empty if nothing changed).
+    fn translate(&mut self, state: &ReportState) -> &[(u16, u16, i32)] {
         self.events.clear();
 
         match self.kind {
@@ -1385,9 +1378,35 @@ impl VirtualPointer {
             }
         }
 
+        &self.events
+    }
+}
+
+/// Virtual `uinput` device replaying the physical one.
+struct VirtualPointer {
+    device: uinput::VirtualDevice,
+    translator: EventTranslator,
+}
+
+impl AsRawFd for VirtualPointer {
+    fn as_raw_fd(&self) -> std::os::unix::io::RawFd {
+        self.device.as_raw_fd()
+    }
+}
+
+impl VirtualPointer {
+    fn new(device: uinput::VirtualDevice, kind: PointerKind) -> VirtualPointer {
+        VirtualPointer {
+            device,
+            translator: EventTranslator::new(kind),
+        }
+    }
+
+    fn emit(&mut self, state: &ReportState) -> Result<(), Error> {
         log::trace!("state {state:?}");
-        log::debug!("Emitting {:?}", self.events);
-        self.device.emit(&self.events)
+        let events = self.translator.translate(state);
+        log::debug!("Emitting {events:?}");
+        self.device.emit(events)
     }
 }
 
