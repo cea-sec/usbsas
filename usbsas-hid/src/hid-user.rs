@@ -312,6 +312,8 @@ enum HidUsageDigitizer {
     TabletPick,
 
     ContactIdentifier,
+    DeviceMode,
+    DeviceIdentifier,
 
     Unknown(u16),
 }
@@ -359,6 +361,8 @@ impl HidUsageDigitizer {
             0x45 => HidUsageDigitizer::Eraser,
             0x46 => HidUsageDigitizer::TabletPick,
             0x51 => HidUsageDigitizer::ContactIdentifier,
+            0x52 => HidUsageDigitizer::DeviceMode,
+            0x53 => HidUsageDigitizer::DeviceIdentifier,
             value => HidUsageDigitizer::Unknown(value),
         }
     }
@@ -1484,9 +1488,24 @@ fn parse_button(state: &mut ReportState, item: &HidItem, buffer: &[u8]) -> Resul
     Ok(())
 }
 
+/// Usages of the feature report switching a Windows touch screen mode.
+const DEVICE_MODE_USAGES: [HidUsage; 2] = [
+    HidUsage::Digitizer(HidUsageDigitizer::DeviceMode),
+    HidUsage::Digitizer(HidUsageDigitizer::DeviceIdentifier),
+];
+
+/// Whether `report` is the device mode feature report.
+fn is_device_mode_report(report: &Report) -> bool {
+    match report.items.as_slice() {
+        [item] => {
+            item.itemtype == HidItemType::Feature && item.usage.starts_with(&DEVICE_MODE_USAGES)
+        }
+        _ => false,
+    }
+}
+
 fn request_reports(device: &UsbDevice, reports: &Reports) {
     for (report_id, report) in reports {
-        let items = &report.items;
         let size = report.input_bits.max(report.feature_bits).div_ceil(8);
         let mut buffer = vec![0u8; size.min(usize::from(u16::MAX))];
         let result = device.handle.read_control(
@@ -1499,35 +1518,17 @@ fn request_reports(device: &UsbDevice, reports: &Reports) {
         );
         log::debug!("Get report id: {report_id:?} {result:?}, {buffer:?}");
 
-        if !items
-            .iter()
-            .all(|item| item.itemtype == HidItemType::Feature)
-        {
-            continue;
-        }
-
-        if items.len() == 1 {
-            let usages = [
-                HidUsage::Digitizer(HidUsageDigitizer::Unknown(82)),
-                HidUsage::Digitizer(HidUsageDigitizer::Unknown(83)),
-            ];
-            if items[0]
-                .usage
-                .iter()
-                .zip(usages.iter())
-                .all(|(a, b)| a == b)
-            {
-                let buffer = [0x0, 0x0, 0x0];
-                let result = device.handle.write_control(
-                    request_type(Direction::Out, RequestType::Class, Recipient::Interface),
-                    0x9,                                 // SET_REPORT
-                    (0x3u16 << 8) | (*report_id as u16), // ReportType=Feature (3)
-                    0,
-                    &buffer,
-                    Duration::from_millis(1000),
-                );
-                log::debug!("Set report {report_id:?} {result:?}, {buffer:?}");
-            }
+        if is_device_mode_report(report) {
+            let buffer = [0x0, 0x0, 0x0];
+            let result = device.handle.write_control(
+                request_type(Direction::Out, RequestType::Class, Recipient::Interface),
+                0x9,                                 // SET_REPORT
+                (0x3u16 << 8) | (*report_id as u16), // ReportType=Feature (3)
+                0,
+                &buffer,
+                Duration::from_millis(1000),
+            );
+            log::debug!("Set report {report_id:?} {result:?}, {buffer:?}");
         }
     }
 }
