@@ -81,26 +81,46 @@ struct RunningState {
     post_copy_cmd: Option<PostCopy>,
 }
 
-struct WaitEndState {}
+struct WaitEndState {
+    /// Answered to the requests other than `End`
+    error: String,
+}
+
+impl WaitEndState {
+    /// Not needed this session.
+    fn not_needed() -> Self {
+        WaitEndState {
+            error: "bad req, waiting end".into(),
+        }
+    }
+}
 
 impl InitState {
     fn run(mut self, comm: &mut ComRpCmdExec) -> Result<State> {
-        let config = conf_parse(&conf_read(&self.config_path)?)?;
-
         match comm.read_u64::<LittleEndian>()? {
             // Nothing to do, exit
-            0 => return Ok(State::WaitEnd(WaitEndState {})),
+            0 => return Ok(State::WaitEnd(WaitEndState::not_needed())),
             // Use provided tar path
             1 => (),
             // Files of this transfer were analyzed, use clean tar path
             2 => self.out_tar = format!("{}_clean.tar", self.out_tar.trim_end_matches(".tar")),
             _ => {
                 error!("bad unlock value");
-                return Ok(State::WaitEnd(WaitEndState {}));
+                return Ok(State::WaitEnd(WaitEndState::not_needed()));
             }
         }
 
         log::trace!("unlocked, using archive {}", self.out_tar);
+
+        let config = match conf_read(&self.config_path).and_then(|conf| conf_parse(&conf)) {
+            Ok(config) => config,
+            Err(err) => {
+                error!("config error: {err}");
+                return Ok(State::WaitEnd(WaitEndState {
+                    error: format!("config error: {err}, waiting end"),
+                }));
+            }
+        };
 
         Ok(State::Running(RunningState {
             out_tar: self.out_tar,
@@ -197,7 +217,7 @@ impl WaitEndState {
                 }
                 _ => {
                     error!("bad request");
-                    comm.error("bad req, waiting end")?;
+                    comm.error(&self.error)?;
                 }
             }
         }
@@ -241,7 +261,7 @@ impl CmdExec {
                 Err(err) => {
                     error!("state run error: {err}");
                     comm.error(err)?;
-                    State::WaitEnd(WaitEndState {})
+                    State::WaitEnd(WaitEndState::not_needed())
                 }
             };
         }

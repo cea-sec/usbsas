@@ -39,4 +39,6 @@ It is spawned locked by `usbsas` and waits for its unlock value (see
 | `PostCopyExec` | execute `[post_copy]` on the tar or the file system image (`outfiletype`) |
 | `End`          | exit                                                          |
 
-Each command can be executed only once per session.
+Each command can be executed only once per session, a command that failed
+isn't executed again. A failed request is answered with an error and the
+process keeps running.
