@@ -1,18 +1,18 @@
-# usbsas-usbsas
+# usbsas
 
 The usbsas server: the parent process that orchestrates every other usbsas
 process.
 
 Applications (the [GUI](../usbsas-client), the [Python module](../python), the
 integration tests...) never talk to USB devices or file systems directly. They
-send requests (defined in `usbsas-proto/proto/usbsas.proto`) to `usbsas-usbsas`,
+send requests (defined in `usbsas-proto/proto/usbsas.proto`) to `usbsas`,
 which spawns sandboxed child processes and drives them to list devices, read
 files, analyze them, write them to a destination, wipe or image a device. See
 the [architecture documentation](../doc/architecture.md) for an overview.
 
 ## Usage
 
-`usbsas-usbsas` handles a **single session** (one transfer, wipe or disk image)
+`usbsas` handles a **single session** (one transfer, wipe or disk image)
 then exits; all children are restarted for the next session. In production it
 is run by systemd with `Restart=always`.
 
@@ -23,7 +23,7 @@ It can be reached in two ways:
   uses.
 
   ```shell
-  $ ./target/release/usbsas-usbsas -s
+  $ ./target/release/usbsas -s
   ```
 
 > [NOTE]
@@ -139,13 +139,13 @@ USB, USB to network, wipe...) with mocked devices and a local analyzer server:
 
 ```shell
 $ cargo build --all --features mock,integration-tests
-$ cargo test -p usbsas-usbsas --features integration-tests
+$ cargo test -p usbsas --features integration-tests
 ```
 
 ## Packaging
 
-`cargo deb -p usbsas-usbsas` builds the `usbsas-server` Debian package. It
+`cargo deb -p usbsas` builds the `usbsas-server` Debian package. It
 installs the server and its children in `/usr/libexec`, the example
-configuration, a systemd unit running `usbsas-usbsas -s` as the `usbsas` user,
+configuration, a systemd unit running `usbsas -s` as the `usbsas` user,
 a udev rule giving this user access to USB mass storage devices, and a modprobe
 configuration disabling the `usb_storage` and `uas` kernel modules.

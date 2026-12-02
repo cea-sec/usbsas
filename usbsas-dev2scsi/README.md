@@ -47,7 +47,7 @@ seccomp, with access only to the device opened at unlock.
 
 `cargo test -p usbsas-dev2scsi`: the unit tests use the `mock` mass storage on
 `mock_in_dev.img` of the integration tests (in
-`usbsas-usbsas/tests/resources`), or on disk images built in memory for the
+`usbsas/tests/resources`), or on disk images built in memory for the
 layouts it doesn't have (GPT, ISO9660, partition table edge cases, file system
 headers), and drive the process over pipes as scsi2files does.
 

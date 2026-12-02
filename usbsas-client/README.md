@@ -11,7 +11,7 @@ window, usable with a touch screen or a mouse, that guides the user through:
 - making an image of a USB device
 
 The client does not touch USB devices itself. It is a thin front-end that talks
-to the `usbsas` server (`usbsas-usbsas -s`) over a Unix domain socket, using the
+to the `usbsas` server (`usbsas -s`) over a Unix domain socket, using the
 protobuf messages defined in `usbsas-proto` and the async helpers of
 `usbsas-comm`. All the device and file system work happens in the server's
 sandboxed processes.
@@ -19,7 +19,7 @@ sandboxed processes.
 ## Usage
 
 ```shell
-$ ./target/release/usbsas-usbsas -s
+$ ./target/release/usbsas -s
 $ ./target/release/usbsas-client
 ```
 

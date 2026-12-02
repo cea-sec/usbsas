@@ -420,7 +420,7 @@ The packages install these systemd services (none is enabled by default):
 
 | Service | Package | User | Description |
 |---------|---------|------|-------------|
-| `usbsas-server` | `usbsas-server` | `usbsas` | The server (`usbsas-usbsas -s`), restarted after each session |
+| `usbsas-server` | `usbsas-server` | `usbsas` | The server (`usbsas -s`), restarted after each session |
 | `usbsas-client` | `usbsas-kiosk` | `usbsas-client` | The graphical client, full screen in `cage` on tty2 |
 | `hid-dealer` | `usbsas-hid` | `usbsas-hid` | The user space HID driver |
 | `usbsas-analyzer-server` | `usbsas-analyzer-server` | `usbsas` | The demo analyzer server |
@@ -522,7 +522,7 @@ permissions](#usbpermissions) for your user, then start the server and the
 client:
 
 ```shell
-$ ./target/release/usbsas-usbsas -c config.example.toml -s /tmp/usbsas-socket
+$ ./target/release/usbsas -c config.example.toml -s /tmp/usbsas-socket
 $ ./target/release/usbsas-client -c config.example.toml -s /tmp/usbsas-socket/usbsas.sock
 ```
 

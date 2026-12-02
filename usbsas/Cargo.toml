@@ -1,5 +1,5 @@
 [package]
-name = "usbsas-usbsas"
+name = "usbsas"
 description = "usbsas"
 version = "0.3.4"
 edition = "2024"
@@ -52,7 +52,7 @@ maintainer-scripts = "debian/"
 triggers-file = "debian/triggers"
 systemd-units = { unit-name = "usbsas-server", enable = false }
 assets = [
-  ["target/release/usbsas-usbsas", "usr/libexec/", "755"],
+  ["target/release/usbsas", "usr/libexec/", "755"],
   ["target/release/usbsas-analyzer", "usr/libexec/", "755"],
   ["target/release/usbsas-jsonparser", "usr/libexec/", "755"],
   ["target/release/usbsas-cmdexec", "usr/libexec/", "755"],

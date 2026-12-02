@@ -6301,6 +6301,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "usbsas"
+version = "0.3.4"
+dependencies = [
+ "anyhow",
+ "assert_cmd",
+ "base16ct",
+ "clap",
+ "digest-io",
+ "flate2",
+ "hex-literal",
+ "log",
+ "nix 0.32.0",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "time",
+ "toml",
+ "usbsas-comm",
+ "usbsas-config",
+ "usbsas-mock",
+ "usbsas-process",
+ "usbsas-proto",
+ "usbsas-sandbox",
+ "usbsas-utils",
+ "uuid",
+]
+
+[[package]]
 name = "usbsas-analyzer-server"
 version = "0.3.0"
 dependencies = [
@@ -6674,36 +6704,6 @@ dependencies = [
  "usbsas-proto",
  "usbsas-sandbox",
  "usbsas-utils",
-]
-
-[[package]]
-name = "usbsas-usbsas"
-version = "0.3.4"
-dependencies = [
- "anyhow",
- "assert_cmd",
- "base16ct",
- "clap",
- "digest-io",
- "flate2",
- "hex-literal",
- "log",
- "nix 0.32.0",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.21",
- "time",
- "toml",
- "usbsas-comm",
- "usbsas-config",
- "usbsas-mock",
- "usbsas-process",
- "usbsas-proto",
- "usbsas-sandbox",
- "usbsas-utils",
- "uuid",
 ]
 
 [[package]]

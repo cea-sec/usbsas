@@ -25,7 +25,7 @@ usbsas-files2fs <FS_PATH>
 
 ## Protocol
 
-`writedst.proto3`, requester: `usbsas-usbsas`.
+`writedst.proto3`, requester: `usbsas`.
 
 File system mode:
 

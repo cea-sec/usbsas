@@ -12,7 +12,7 @@ and usbsas refuses to start a transfer.
 
 ## Protocol
 
-`identifier.proto3`, requester: `usbsas-usbsas`.
+`identifier.proto3`, requester: `usbsas`.
 
 | Request  | Response                                  |
 |----------|-------------------------------------------|

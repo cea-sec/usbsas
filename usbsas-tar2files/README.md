@@ -16,12 +16,12 @@ ignored.
 usbsas-tar2files <TAR_PATH>
 ```
 
-It is spawned locked by `usbsas-usbsas` and waits for its unlock value: `1` to
+It is spawned locked by `usbsas` and waits for its unlock value: `1` to
 open `TAR_PATH`, anything else to wait for `End` without opening it.
 
 ## Protocol
 
-`files.proto3`, requester: `usbsas-usbsas`.
+`files.proto3`, requester: `usbsas`.
 
 | Request    | Response                                                  |
 |------------|-----------------------------------------------------------|

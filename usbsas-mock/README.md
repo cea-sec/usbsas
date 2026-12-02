@@ -15,5 +15,5 @@ mock`), the processes accessing USB devices use this crate instead:
   as if it were the device (512 bytes sectors). These two processes don't apply
   their seccomp filter in this mode.
 
-This is what the integration tests of `usbsas-usbsas` and `start_usbsas()` of
+This is what the integration tests of `usbsas` and `start_usbsas()` of
 the Python module use.

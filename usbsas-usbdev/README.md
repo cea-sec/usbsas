@@ -19,7 +19,7 @@ usbsas-usbdev [-c CONFIG_PATH]
 
 ## Protocol
 
-`usbdev.proto3`, requester: `usbsas-usbsas`.
+`usbdev.proto3`, requester: `usbsas`.
 
 | Request   | Response                          |
 |-----------|-----------------------------------|
