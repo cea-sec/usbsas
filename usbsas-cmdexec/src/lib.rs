@@ -190,12 +190,8 @@ impl RunningState {
                 Ok(output) => {
                     if !output.status.success() {
                         error!("cmd failed");
-                        if let Ok(out_result) = String::from_utf8(output.stdout) {
-                            error!("cmd stdout: {out_result}");
-                        }
-                        if let Ok(err_result) = String::from_utf8(output.stderr) {
-                            error!("cmd stderr: {err_result}");
-                        }
+                        error!("cmd stdout: {}", String::from_utf8_lossy(&output.stdout));
+                        error!("cmd stderr: {}", String::from_utf8_lossy(&output.stderr));
                         return Err(Error::Exec("Cmd failed".into()));
                     }
                     Ok(())
