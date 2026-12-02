@@ -1593,11 +1593,12 @@ fn main() -> Result<(), Error> {
             .handle
             .read_interrupt(device.ep_in, &mut buffer, Duration::from_millis(1000))
         {
-            Ok(_) => {
+            Ok(len) => {
                 state.reset();
 
+                let buffer = &buffer[..len];
                 log::debug!("Read: {buffer:?}");
-                let report = get_associated_report(&buffer, &reports)?;
+                let report = get_associated_report(buffer, &reports)?;
                 for item in report
                     .items
                     .iter()
@@ -1605,13 +1606,13 @@ fn main() -> Result<(), Error> {
                 {
                     match &item.usage_page {
                         HidUsagePage::Button => {
-                            parse_button(&mut state, item, &buffer)?;
+                            parse_button(&mut state, item, buffer)?;
                         }
                         HidUsagePage::GenericDesktopControls => {
-                            parse_generic_desktop_control(&mut state, item, &buffer)?;
+                            parse_generic_desktop_control(&mut state, item, buffer)?;
                         }
                         HidUsagePage::Digitizer => {
-                            parse_digitizer(&mut state, item, &buffer)?;
+                            parse_digitizer(&mut state, item, buffer)?;
                         }
                         value => {
                             log::debug!("Unknown: {value:?}");
