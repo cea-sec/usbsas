@@ -123,85 +123,37 @@ fn open_device(busnum: u8, devnum: u8) -> Result<UsbDevice, rusb::Error> {
     Err(rusb::Error::NotFound)
 }
 
+/// Read the data of a short item, `size` is its `bSize` field (0, 1, 2 or 4
+/// bytes). `buffer` is the reversed descriptor.
 fn get_item_value_u32(size: u8, buffer: &mut Vec<u8>) -> Result<u32, Error> {
+    let len = match size {
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        3 => 4,
+        _ => return Err(Error::other(format!("Invalid item size {size}"))),
+    };
+    let mut value = 0u32;
+    for index in 0..len {
+        let byte = buffer
+            .pop()
+            .ok_or_else(|| Error::other("Buffer too short"))?;
+        value |= u32::from(byte) << (8 * index);
+    }
+    Ok(value)
+}
+
+/// Interpret the data of a short item as a signed value.
+fn signed_item_value(value: u32, size: u8) -> i32 {
     match size {
-        1 => match buffer.pop() {
-            Some(value) => {
-                let value: u8 = value;
-                Ok(value as u32)
-            }
-
-            None => Err(Error::other("Buffer too short")),
-        },
-        2 => match (buffer.pop(), buffer.pop()) {
-            (Some(value_l), Some(value_h)) => {
-                let value: u16 = ((value_h as u16) << 8) | (value_l as u16);
-                let value: u16 = value;
-                Ok(value as u32)
-            }
-
-            _ => Err(Error::other("Buffer too short")),
-        },
-        3 => match (buffer.pop(), buffer.pop(), buffer.pop(), buffer.pop()) {
-            (Some(value_b0), Some(value_b1), Some(value_b2), Some(value_b3)) => {
-                let value: u32 = ((value_b3 as u32) << 24)
-                    | ((value_b2 as u32) << 16)
-                    | ((value_b1 as u32) << 8)
-                    | (value_b0 as u32);
-                let value: u32 = value;
-                Ok(value)
-            }
-
-            _ => Err(Error::other("Buffer too short")),
-        },
-        _ => {
-            log::error!("bsize {size:?}");
-            Err(Error::other(format!(
-                "unimplemented get_item_value_u32 {}",
-                size
-            )))
-        }
+        1 => i32::from(value as u8 as i8),
+        2 => i32::from(value as u16 as i16),
+        _ => value as i32,
     }
 }
 
 fn get_item_value_i32(size: u8, buffer: &mut Vec<u8>) -> Result<i32, Error> {
-    match size {
-        1 => match buffer.pop() {
-            Some(value) => {
-                let value: i8 = value as i8;
-                Ok(value as i32)
-            }
-
-            None => Err(Error::other("Buffer too short")),
-        },
-        2 => match (buffer.pop(), buffer.pop()) {
-            (Some(value_l), Some(value_h)) => {
-                let value: u16 = ((value_h as u16) << 8) | (value_l as u16);
-                let value: i16 = value as i16;
-                Ok(value as i32)
-            }
-
-            _ => Err(Error::other("Buffer too short")),
-        },
-        3 => match (buffer.pop(), buffer.pop(), buffer.pop(), buffer.pop()) {
-            (Some(value_b0), Some(value_b1), Some(value_b2), Some(value_b3)) => {
-                let value: u32 = ((value_b3 as u32) << 24)
-                    | ((value_b2 as u32) << 16)
-                    | ((value_b1 as u32) << 8)
-                    | (value_b0 as u32);
-                let value: i32 = value as i32;
-                Ok(value)
-            }
-            _ => Err(Error::other("Buffer too short")),
-        },
-        _ => {
-            log::error!("bsize {size:?}");
-            Err(Error::other(format!(
-                "unimplemented get_item_value_i32 {}",
-                size
-            )))
-        }
-    }
+    get_item_value_u32(size, buffer).map(|value| signed_item_value(value, size))
 }
 
 fn gen_space(indent: usize) -> String {
