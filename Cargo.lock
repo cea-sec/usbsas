@@ -6376,6 +6376,7 @@ version = "0.1.4"
 dependencies = [
  "byteorder",
  "log",
+ "tempfile",
  "thiserror 2.0.21",
  "usbsas-comm",
  "usbsas-config",

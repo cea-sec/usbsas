@@ -13,3 +13,6 @@ usbsas-comm = { path = "../usbsas-comm" }
 usbsas-config = { path = "../usbsas-config" }
 usbsas-proto = { path = "../usbsas-proto" }
 usbsas-utils = { path = "../usbsas-utils" }
+
+[dev-dependencies]
+tempfile = "3.27"

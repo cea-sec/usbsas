@@ -265,3 +265,6 @@ impl CmdExec {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

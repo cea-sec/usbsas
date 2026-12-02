@@ -42,3 +42,10 @@ It is spawned locked by `usbsas` and waits for its unlock value (see
 Each command can be executed only once per session, a command that failed
 isn't executed again. A failed request is answered with an error and the
 process keeps running.
+
+## Tests
+
+`cargo test -p usbsas-cmdexec` runs the process in a thread, driven over pipes
+like `usbsas` does, with commands recording their arguments in a temporary
+directory: unlock values, `%SOURCE_FILE%` replacement, failing commands, large
+outputs, configuration errors.
