@@ -580,6 +580,7 @@ fn parse_report(mut buffer: Vec<u8>) -> Result<HashMap<u32, (Vec<HidItem>, usize
             (0, 0b1001) => {
                 // OUTPUT
                 log::debug!("{}OUTPUT({})", gen_space(indent), value);
+                usages.clear();
             }
             (0, 0b1010) => {
                 // COLLECTION
