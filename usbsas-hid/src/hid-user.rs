@@ -1223,7 +1223,7 @@ fn get_hid_descriptor(device: &UsbDevice) -> Result<Vec<u8>, Error> {
             request_type(Direction::In, RequestType::Standard, Recipient::Interface),
             0x6,    // Request descriptor
             0x2200, // HID Report
-            0,
+            device.interface.into(),
             &mut buffer,
             Duration::from_secs(5),
         )
@@ -1512,7 +1512,7 @@ fn request_reports(device: &UsbDevice, reports: &Reports) {
             request_type(Direction::In, RequestType::Class, Recipient::Interface),
             0x1,                                 // GET_REPORT
             (0x3u16 << 8) | (*report_id as u16), //ReportType=Feature (3)
-            device.interface as u16,
+            device.interface.into(),
             &mut buffer,
             Duration::from_millis(1000),
         );
@@ -1524,7 +1524,7 @@ fn request_reports(device: &UsbDevice, reports: &Reports) {
                 request_type(Direction::Out, RequestType::Class, Recipient::Interface),
                 0x9,                                 // SET_REPORT
                 (0x3u16 << 8) | (*report_id as u16), // ReportType=Feature (3)
-                0,
+                device.interface.into(),
                 &buffer,
                 Duration::from_millis(1000),
             );
