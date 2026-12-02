@@ -425,7 +425,7 @@ impl HidUsagePage {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 enum CoordinateState {
     Abs,
     Rel,
@@ -1652,3 +1652,7 @@ fn main() -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "hid_user_tests.rs"]
+mod tests;

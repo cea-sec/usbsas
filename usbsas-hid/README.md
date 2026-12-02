@@ -25,6 +25,14 @@ Left click is enough to use the usbsas client.
 - `hid-user`: seccomp once the device and `/dev/uinput` are opened: it can only
   use the device with libusb and write events to uinput.
 
+## Tests
+
+`cargo test -p usbsas-hid` runs without a device or `/dev/uinput`. Real report
+descriptors (boot mouse and keyboard, touch screen, keyboard + mouse receiver)
+and hand-crafted edge cases are parsed and decoded down to the uinput events.
+Mutated and random descriptors and reports check that the device can't make
+`hid-user` panic.
+
 ## Packaging
 
 `cargo deb -p usbsas-hid` builds the `usbsas-hid` package, see [kiosk
