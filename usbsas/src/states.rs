@@ -35,7 +35,9 @@ use usbsas_config::Config;
 use usbsas_process::{ChildMngt, UsbsasChild};
 use usbsas_proto::{
     self as proto,
-    common::{FileType, FsType, Network, OutFileType, Status, UsbDevice, device::Device},
+    common::{
+        AnalyzeReport, FileType, FsType, Network, OutFileType, Status, UsbDevice, device::Device,
+    },
     files::ReadDirPages,
     usbsas::{SelectedPages, request::Msg},
 };
@@ -348,6 +350,9 @@ impl InitState {
             if userid.is_none() {
                 bail!("Unidentified");
             }
+            if req.source == req.destination {
+                bail!("Source and destination are the same device");
+            }
             if !src.is_src() {
                 bail!("Selected source device error");
             }
@@ -410,7 +415,7 @@ impl InitState {
                     .size;
                 usbdev.dev_size = Some(dev_size);
                 // XXX be more precise, arbitrary 95% to keep space for filesystem
-                Some(dev_size * 95 / 100)
+                Some(dev_size - dev_size / 20)
             } else {
                 // won't be needed, unlock with 0 (exit)
                 children.fs2dev.unlock_with(0)?;
@@ -720,7 +725,7 @@ impl RunState for DownloadSrcState {
         if self
             .config
             .available_space
-            .is_some_and(|size| 2 * archive_size > size)
+            .is_some_and(|size| archive_size.saturating_mul(2) > size)
         {
             bail!(
                 "Files to download ({archive_size}B) would be larger than available local space, aborting transfer"
@@ -791,7 +796,7 @@ impl RunState for FileSelectionState {
 
         if let Some(space) = self.config.available_space
             && (((self.transfer.analyze || matches!(self.transfer.dst, Device::Usb(_)))
-                && 2 * selected_size > space)
+                && selected_size.saturating_mul(2) > space)
                 || selected_size > space)
         {
             bail!("Not enough space ({space}B available for {selected_size}B selected)");
@@ -864,7 +869,7 @@ impl FileSelectionState {
             Device::LocalDir(_) => &mut children.local2files,
             _ => unimplemented!(),
         };
-        let mut files_size = 0;
+        let mut files_size: u64 = 0;
         let rules = Rules::from(self.config.filters.take().unwrap_or_default()).into_lowercase();
         // Processed and queued entries are kept under `max_entries`, so a
         // source with a huge (or looping) tree can't fill memory.
@@ -911,7 +916,7 @@ impl FileSelectionState {
                         self.transfer.files.errors.push(entry.clone());
                     } else {
                         self.transfer.files.add(&entry, FileInfo::from(&rep));
-                        files_size += rep.size;
+                        files_size = files_size.saturating_add(rep.size);
                     }
                 }
                 Ok(FileType::Directory) => {
@@ -1188,20 +1193,12 @@ impl RunState for AnalyzeState {
 
         if let Some(ref report) = report {
             match report.version {
-                Some(2) => self.transfer.files.files.iter_mut().for_each(|(path, fi)| {
-                    if let Some(file_status) = report.files.get(path.trim_start_matches('/')) {
-                        match file_status.status.as_str() {
-                            "CLEAN" => fi.status = FileStatus::Clean,
-                            "DIRTY" => {
-                                if let Some(size) = self.transfer.selected_size.as_mut() {
-                                    *size -= fi.size;
-                                }
-                                fi.status = FileStatus::Dirty
-                            }
-                            _ => (),
-                        }
+                Some(2) => {
+                    let rejected_size = apply_analyzer_report(&mut self.transfer.files, report);
+                    if let Some(size) = self.transfer.selected_size.as_mut() {
+                        *size = size.saturating_sub(rejected_size);
                     }
-                }),
+                }
                 _ => {
                     error!("transfer aborted: unsupported remote analyzer version");
                     comm.error("Unsupported remote analyzer version")?;
@@ -1257,6 +1254,34 @@ impl RunState for AnalyzeState {
             transfer: self.transfer,
         }))
     }
+}
+
+/// Set the status of the regular files of the transfer from the analyzer's
+/// `report` and return the size of the rejected ones. Only files reported
+/// `CLEAN` are transferred: the others, even without a verdict, are rejected.
+/// Files already in error are left as is.
+fn apply_analyzer_report(files: &mut TransferFiles, report: &AnalyzeReport) -> u64 {
+    let mut rejected_size = 0u64;
+    for (path, fi) in files.files.iter_mut() {
+        if fi.ftype != FileType::Regular || fi.status != FileStatus::Unknown {
+            continue;
+        }
+        match report
+            .files
+            .get(path.trim_start_matches('/'))
+            .map(|file| file.status.as_str())
+        {
+            Some("CLEAN") => fi.status = FileStatus::Clean,
+            verdict => {
+                if verdict != Some("DIRTY") {
+                    warn!("no verdict from the analyzer for '{path}' ({verdict:?})");
+                }
+                fi.status = FileStatus::Dirty;
+                rejected_size = rejected_size.saturating_add(fi.size);
+            }
+        }
+    }
+    rejected_size
 }
 
 /// Reads files back from the session tar and writes them into a new file system
@@ -1592,6 +1617,7 @@ impl RunState for ImgDiskState {
                 devnum: self.device.devnum,
             })?;
         let (block_size, dev_size) = (rep.block_size, rep.dev_size);
+        check_disk_geometry(dev_size, block_size)?;
         self.device.block_size = Some(block_size);
         self.device.dev_size = Some(dev_size);
 
@@ -1620,6 +1646,11 @@ impl RunState for ImgDiskState {
                     offset,
                     count: sector_count,
                 })?;
+            check_read_size(
+                &format!("sectors {offset}+{sector_count}"),
+                &rep.data,
+                sector_count * block_size,
+            )?;
             children
                 .files2fs
                 .comm
@@ -1651,6 +1682,14 @@ impl RunState for ImgDiskState {
             report: Some(report),
         }))
     }
+}
+
+/// Check the geometry of a device to image, as reported by scsi2files.
+fn check_disk_geometry(dev_size: u64, block_size: u64) -> Result<()> {
+    if block_size == 0 || block_size > READ_FILE_MAX_SIZE || !dev_size.is_multiple_of(block_size) {
+        bail!("Bad device geometry (size: {dev_size}B, block size: {block_size}B)");
+    }
+    Ok(())
 }
 
 /// Wipes a USB device (fills it with zeros unless `quick`) and writes a new
@@ -1760,7 +1799,260 @@ impl RunState for EndState {
 
 #[cfg(test)]
 mod tests {
-    use super::{BadReadSize, check_read_size};
+    use super::{
+        BadReadSize, InitState, apply_analyzer_report, check_disk_geometry, check_read_size,
+    };
+    use crate::{Devices, FileInfo, FileStatus, TransferFiles};
+    use usbsas_proto::{
+        common::{
+            AnalyzeReport, Command, FileStatus as AnalyzerVerdict, FileType, FsType, LocalDir,
+            Network, UsbDevice, device::Device,
+        },
+        usbsas::RequestInitTransfer,
+    };
+    use usbsas_utils::READ_FILE_MAX_SIZE;
+
+    fn file(ftype: FileType, size: u64, status: FileStatus) -> FileInfo {
+        FileInfo {
+            size,
+            ftype,
+            timestamp: 0,
+            status,
+            cksum: None,
+        }
+    }
+
+    #[test]
+    fn analyzer_report() {
+        let mut files = TransferFiles::new();
+        for (path, ftype, size, status) in [
+            ("/clean", FileType::Regular, 1, FileStatus::Unknown),
+            ("/dir", FileType::Directory, 0, FileStatus::Unknown),
+            ("/dir/dirty", FileType::Regular, 10, FileStatus::Unknown),
+            ("/dir/missing", FileType::Regular, 100, FileStatus::Unknown),
+            ("/unknown", FileType::Regular, 1000, FileStatus::Unknown),
+            ("/failed", FileType::Regular, 10000, FileStatus::Error),
+        ] {
+            files.add(path, file(ftype, size, status));
+        }
+        let mut report = AnalyzeReport {
+            version: Some(2),
+            ..Default::default()
+        };
+        for (path, verdict) in [
+            ("clean", "CLEAN"),
+            // the directory itself isn't changed
+            ("dir", "DIRTY"),
+            ("dir/dirty", "DIRTY"),
+            ("unknown", "ERROR"),
+            // the file wasn't read, it stays in error
+            ("failed", "CLEAN"),
+            ("not/selected", "CLEAN"),
+        ] {
+            report.files.insert(
+                path.into(),
+                AnalyzerVerdict {
+                    status: verdict.into(),
+                    ..Default::default()
+                },
+            );
+        }
+
+        // dirty, without verdict or with an unknown one
+        assert_eq!(apply_analyzer_report(&mut files, &report), 1110);
+        let status = |path: &str| files.files[path].status.clone();
+        assert_eq!(status("/clean"), FileStatus::Clean);
+        assert_eq!(status("/dir"), FileStatus::Unknown);
+        assert_eq!(status("/dir/dirty"), FileStatus::Dirty);
+        assert_eq!(status("/dir/missing"), FileStatus::Dirty);
+        assert_eq!(status("/unknown"), FileStatus::Dirty);
+        assert_eq!(status("/failed"), FileStatus::Error);
+        assert!(!files.contains("/not/selected"));
+
+        // the report lists the clean file only, rejects the others
+        let report = crate::report("t", "success", None, None, None, Some(&files), None);
+        assert_eq!(report.file_names, ["/clean"]);
+        assert_eq!(report.rejected, ["dir/dirty", "dir/missing", "unknown"]);
+        assert_eq!(report.errors, ["/failed"]);
+    }
+
+    #[test]
+    fn disk_geometry() {
+        for (dev_size, block_size) in [
+            (0, 512),
+            (512 * 1000, 512),
+            (4096 * 3, 4096),
+            (READ_FILE_MAX_SIZE * 2, READ_FILE_MAX_SIZE),
+        ] {
+            assert!(
+                check_disk_geometry(dev_size, block_size).is_ok(),
+                "{dev_size} {block_size}"
+            );
+        }
+        for (dev_size, block_size) in [
+            (0, 0),
+            (512, 0),
+            (512 * 1000 + 1, 512),
+            (READ_FILE_MAX_SIZE * 2, READ_FILE_MAX_SIZE * 2),
+        ] {
+            assert!(
+                check_disk_geometry(dev_size, block_size).is_err(),
+                "{dev_size} {block_size}"
+            );
+        }
+    }
+
+    fn usb(devnum: u32, is_src: bool, is_dst: bool) -> Device {
+        Device::Usb(UsbDevice {
+            busnum: 1,
+            devnum,
+            is_src,
+            is_dst,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn init_checks() {
+        let state = InitState {
+            config: usbsas_config::conf_parse("").unwrap(),
+            plugged_devices: Vec::new(),
+        };
+        let devices: Devices = [
+            usb(1, true, true),
+            usb(2, true, true),
+            usb(3, false, true),
+            usb(4, true, false),
+            Device::Network(Network {
+                url: "http://src".into(),
+                is_src: true,
+                ..Default::default()
+            }),
+            Device::Network(Network {
+                url: "http://dst".into(),
+                is_dst: true,
+                ..Default::default()
+            }),
+            Device::LocalDir(LocalDir {
+                path: "/dir".into(),
+                is_src: true,
+                ..Default::default()
+            }),
+            Device::Command(Command {
+                bin: "cmd".into(),
+                is_dst: true,
+                ..Default::default()
+            }),
+        ]
+        .into_iter()
+        .map(|device| (device.id(), device))
+        .collect();
+        let id = |device: &Device| device.id();
+        let (usb1, usb2, usb_dst, usb_src) = (
+            id(&usb(1, true, true)),
+            id(&usb(2, true, true)),
+            id(&usb(3, false, true)),
+            id(&usb(4, true, false)),
+        );
+        let find = |pred: fn(&Device) -> bool| *devices.iter().find(|(_, d)| pred(d)).unwrap().0;
+        let net_src = find(|d| matches!(d, Device::Network(n) if n.is_src));
+        let net_dst = find(|d| matches!(d, Device::Network(n) if n.is_dst));
+        let dir = find(|d| matches!(d, Device::LocalDir(_)));
+        let cmd = find(|d| matches!(d, Device::Command(_)));
+        let user = Some(String::from("user"));
+        let fat = Some(FsType::Fat as i32);
+        let req = |source, destination, fstype, pin: Option<&str>| RequestInitTransfer {
+            source,
+            destination,
+            fstype,
+            pin: pin.map(String::from),
+        };
+
+        // accepted, the file system is given for USB destinations only
+        for (request, expected) in [
+            (req(usb1, usb2, fat, None), Some(FsType::Fat)),
+            (
+                req(usb1, usb_dst, Some(FsType::Ntfs as i32), None),
+                Some(FsType::Ntfs),
+            ),
+            (req(usb_src, usb1, fat, None), Some(FsType::Fat)),
+            (req(usb1, net_dst, None, None), None),
+            (req(usb1, cmd, None, None), None),
+            (req(dir, usb1, fat, None), Some(FsType::Fat)),
+            (req(net_src, usb1, fat, Some("1234")), Some(FsType::Fat)),
+            (req(net_src, cmd, None, Some("1234")), None),
+        ] {
+            assert_eq!(
+                state.init_checks(&request, user.clone(), &devices).unwrap(),
+                expected,
+                "{request:?}"
+            );
+        }
+
+        // refused
+        for (request, user, msg) in [
+            (req(usb1, usb2, fat, None), None, "Unidentified"),
+            (
+                req(usb1, 42, fat, None),
+                user.clone(),
+                "No matching device(s) for transfer",
+            ),
+            (
+                req(42, usb1, fat, None),
+                user.clone(),
+                "No matching device(s) for transfer",
+            ),
+            (
+                req(usb1, usb1, fat, None),
+                user.clone(),
+                "Source and destination are the same device",
+            ),
+            (
+                req(usb_dst, usb1, fat, None),
+                user.clone(),
+                "Selected source device error",
+            ),
+            (
+                req(cmd, usb1, fat, None),
+                user.clone(),
+                "Selected source device error",
+            ),
+            (
+                req(usb1, usb_src, fat, None),
+                user.clone(),
+                "Selected destination device error",
+            ),
+            (
+                req(usb1, dir, None, None),
+                user.clone(),
+                "Selected destination device error",
+            ),
+            (
+                req(net_src, usb1, fat, None),
+                user.clone(),
+                "Transfer from network requested without pin",
+            ),
+            (
+                req(net_src, net_dst, None, Some("1234")),
+                user.clone(),
+                "Network to network transfer not supported",
+            ),
+            (
+                req(usb1, usb2, None, None),
+                user.clone(),
+                "USB dest requested but no fstype specified",
+            ),
+        ] {
+            let err = state.init_checks(&request, user, &devices).unwrap_err();
+            assert_eq!(err.to_string(), msg, "{request:?}");
+        }
+        // unknown file system
+        assert!(
+            state
+                .init_checks(&req(usb1, usb2, Some(42), None), user, &devices)
+                .is_err()
+        );
+    }
 
     #[test]
     fn read_size() {

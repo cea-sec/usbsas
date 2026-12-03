@@ -145,7 +145,9 @@ fn main() -> Result<()> {
     });
 
     let fs_stats = nix::sys::statvfs::statvfs(config.out_directory.as_str())?;
-    let available = fs_stats.block_size() * fs_stats.blocks_available();
+    let available = fs_stats
+        .fragment_size()
+        .saturating_mul(fs_stats.blocks_available());
     config.available_space = Some(available);
     config.session_id = Some(session_id);
 

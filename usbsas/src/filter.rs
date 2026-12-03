@@ -136,6 +136,43 @@ exact = "lorem ipsum"
 
 "#;
 
+    /// The filters of the configuration shipped with usbsas, applied like the
+    /// server does: to the whole path, without the leading `/`.
+    #[test]
+    fn default_config_filters() {
+        let config = usbsas_config::conf_parse(include_str!("../assets/config.toml")).unwrap();
+        let rules = Rules::from(config.filters.unwrap()).into_lowercase();
+        let filtered = |path: &str| rules.match_all(path.trim_start_matches('/'));
+        for path in [
+            "/__MACOSX",
+            "/dir/__MACOSX/file",
+            "/.DS_Store",
+            "/dir/.ds_store",
+            "/Thumbs.db",
+            "/dir/thumbs.db",
+            "/dir/shortcut.LNK.whatever",
+            "/dir/a.lnk/file",
+            "/autorun.inf",
+            "/AUTORUN.INF",
+        ] {
+            assert!(filtered(path), "{path}");
+        }
+        for path in [
+            "/",
+            "/file.txt",
+            "/dir/file.txt",
+            "/macosx",
+            // end and contain must both match
+            "/shortcut.lnk",
+            // exact applies to the whole path: autorun.inf is only filtered
+            // at the root of the source
+            "/dir/autorun.inf",
+            "/autorun.inf.txt",
+        ] {
+            assert!(!filtered(path), "{path}");
+        }
+    }
+
     #[test]
     fn test_filters_from_config() {
         let rules: Rules = toml::from_str(CONF).expect("can't parse toml");
