@@ -86,6 +86,9 @@ the client only reads it when it starts, so restart the `usbsas-client` service
 after changing the [graphical interface](#graphicalinterface) or
 [report](#reports) options.
 
+Unknown sections and options are errors (a typo can't silently disable an
+option).
+
 A commented example is available [here](../config.example.toml).
 
 ### <a name="general">General</a>

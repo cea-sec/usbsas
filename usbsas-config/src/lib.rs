@@ -2,13 +2,15 @@
 //! separated so that processes can read the file, enter `seccomp` and parse it
 //! after.
 //!
-//! See `doc/configuration.md` for the description of each option.
+//! See `doc/configuration.md` for the description of each option. Unknown
+//! sections and options are refused.
 
 use serde::Deserialize;
 use std::{fs, io};
 
 /// Remote server, destination (`[[networks]]`) or source (`[source_network]`).
 #[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Network {
     /// Short name displayed to the user
     pub description: String,
@@ -22,6 +24,7 @@ pub struct Network {
 
 /// Command destination (`[command]`), executed on the transfer tar.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Command {
     /// Short name displayed to the user
     pub description: String,
@@ -35,6 +38,7 @@ pub struct Command {
 
 /// Local directory source (`[[src_local_dirs]]`).
 #[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LocalDir {
     pub path: String,
     /// Short name displayed to the user
@@ -45,6 +49,7 @@ pub struct LocalDir {
 
 /// Command executed after a transfer (`[post_copy]`).
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PostCopy {
     pub description: String,
     /// Path of the executable
@@ -58,6 +63,7 @@ pub struct PostCopy {
 /// transferred. A filter matches if all of its set conditions match, they're
 /// tested case insensitively on the full path of the file.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Filter {
     /// Path contains all these strings
     pub contain: Option<Vec<String>>,
@@ -71,6 +77,7 @@ pub struct Filter {
 
 /// Remote analyzer (`[analyzer]`). Only files from USB sources are analyzed.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Analyzer {
     pub url: String,
     /// Kerberos service name, if Kerberos authentication is used
@@ -91,6 +98,7 @@ pub struct Analyzer {
 /// 5]`: port 5 of the hub on port 2 of bus 3). If a list isn't set, every port
 /// is allowed.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UsbPortAccesses {
     /// Ports where source devices can be plugged
     pub ports_src: Option<Vec<Vec<u8>>>,
@@ -102,6 +110,7 @@ pub struct UsbPortAccesses {
 
 /// Transfer reports (`[report]`).
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Report {
     /// Write the report on the destination
     pub write_dest: bool,
@@ -111,6 +120,7 @@ pub struct Report {
 
 /// usbsas configuration.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     /// Directory of the session's working files (`/tmp/usbsas` by default)
     #[serde(default = "default_out_dir")]

@@ -20,6 +20,8 @@ let config = conf_parse(&conf_str)?;
 Reading and parsing are separate so that a process can read the file, then
 sandbox itself, and only parse the (untrusted) content once sandboxed.
 
+Parsing fails on unknown sections or options.
+
 ## Who uses what
 
 Every process reads the same file and only uses the sections it needs:
