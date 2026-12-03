@@ -28,7 +28,7 @@ Every process reads the same file and only uses the sections it needs:
 
 | Section / option                 | Used by                                           |
 |----------------------------------|---------------------------------------------------|
-| `out_directory`, `keep_tmp_files`| usbsas, client                                    |
+| `out_directory`, `keep_tmp_files`| usbsas                                            |
 | `networks`                       | usbsas (destinations), uploader                   |
 | `source_network`                 | usbsas (source), downloader                       |
 | `src_local_dirs`                 | usbsas (sources), local2files                     |

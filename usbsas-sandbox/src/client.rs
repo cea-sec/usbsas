@@ -1,15 +1,11 @@
 use crate::{Result, seccomp};
 use syscallz::{Action, Cmp, Comparator, Syscall};
 
-/// landlock (`paths_ro`, `paths_rw` and `paths_rm`, see [`crate::landlock`])
+/// landlock (`paths_ro` and `paths_rw`, see [`crate::landlock`])
 /// and seccomp allowing what the GUI needs (Unix and netlink sockets, GPU
 /// access...), without executing programs.
-pub fn sandbox(
-    paths_ro: Option<&[&str]>,
-    paths_rw: Option<&[&str]>,
-    paths_rm: Option<&[&str]>,
-) -> Result<()> {
-    crate::landlock(paths_ro, paths_rw, None, paths_rm, None)?;
+pub fn sandbox(paths_ro: Option<&[&str]>, paths_rw: Option<&[&str]>) -> Result<()> {
+    crate::landlock(paths_ro, paths_rw, None, None, None)?;
 
     let mut ctx = seccomp::new_context_with_common_rules(vec![], vec![])?;
 

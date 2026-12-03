@@ -33,9 +33,9 @@ Options:
 * `-n, --nosandbox`: don't sandbox the client (landlock + seccomp)
 
 The client reads the same [configuration file](../doc/configuration.md) as the
-server. It uses, among others, `lang`, `menu_img`, `out_directory`,
-`keep_tmp_files` and `report.write_local` (transfer reports are written as JSON
-files in this directory).
+server. It uses `lang`, `menu_img`, `window_title` and `report.write_local`
+(transfer reports are written as JSON files in this directory). It doesn't
+access the working files of the server.
 
 Log level is set with `RUST_LOG` (see `env_logger`).
 
