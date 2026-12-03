@@ -43,3 +43,11 @@ Every process reads the same file and only uses the sections it needs:
 
 `available_space` and `session_id` aren't read from the file: usbsas fills them
 at runtime.
+
+## Tests
+
+`cargo test -p usbsas-config` parses the configuration files of the repository
+(including the commented out sections of the examples), every TOML example of
+the [configuration documentation](../doc/configuration.md), a configuration
+setting every option, and invalid ones: syntax errors, wrong types, missing
+mandatory options, unknown sections and options, runtime fields, empty filters.

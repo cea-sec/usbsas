@@ -208,3 +208,6 @@ pub fn conf_parse(conf_str: &str) -> io::Result<Config> {
     }
     Ok(config)
 }
+
+#[cfg(test)]
+mod tests;
