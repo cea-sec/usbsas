@@ -133,7 +133,7 @@ $ docker run -t -u $(id -u):$(id -g) -v $(pwd):/SRC \
 Packages are built with [cargo-deb](https://github.com/kornelski/cargo-deb):
 
 ```shell
-$ cargo install cargo-deb
+$ cargo install cargo-deb --version 3.8.0 --locked
 ```
 
 Build all the packages with the Makefile (it builds with

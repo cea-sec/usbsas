@@ -20,7 +20,7 @@ RUN set -eux; \
     dpkg-dev \
     clamav-daemon \
     clamav-freshclam && \
-    cargo install cargo-deb && \
+    cargo install cargo-deb --version 3.8.0 --locked && \
     freshclam
 
 # Install the toolchain pinned in rust-toolchain.toml
