@@ -163,9 +163,12 @@ pub struct Config {
     /// Keep the session's working files after the session (false by default)
     pub keep_tmp_files: Option<bool>,
     // filled by usbsas process
-    /// Free space in `out_directory`, in bytes (set by usbsas at runtime)
+    /// Free space in `out_directory`, in bytes (set by usbsas at runtime, not
+    /// read from the file)
+    #[serde(skip)]
     pub available_space: Option<u64>,
-    /// Id of the session (set by usbsas at runtime)
+    /// Id of the session (set by usbsas at runtime, not read from the file)
+    #[serde(skip)]
     pub session_id: Option<String>,
 }
 
