@@ -231,7 +231,8 @@ match:
 * `contain`: the path contains all the values.
 
 Filters are case insensitive (write them in lower case) and tested on the full
-path from the root of the source (not the base name). Filtered files are listed
+path from the root of the source (not the base name). A filter without any
+directive would match every file, it's an error. Filtered files are listed
 in the report.
 
 ```toml

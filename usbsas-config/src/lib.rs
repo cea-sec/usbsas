@@ -75,6 +75,15 @@ pub struct Filter {
     pub exact: Option<String>,
 }
 
+impl Filter {
+    fn is_empty(&self) -> bool {
+        self.contain.as_ref().is_none_or(Vec::is_empty)
+            && self.start.is_none()
+            && self.end.is_none()
+            && self.exact.is_none()
+    }
+}
+
 /// Remote analyzer (`[analyzer]`). Only files from USB sources are analyzed.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -184,10 +193,15 @@ pub fn conf_read(config_path: &str) -> io::Result<String> {
 
 /// Parse the content of a configuration file.
 pub fn conf_parse(conf_str: &str) -> io::Result<Config> {
-    toml::from_str(conf_str).map_err(|err| {
+    let invalid = |err: String| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("Couldn't parse config: {err}"),
         )
-    })
+    };
+    let config: Config = toml::from_str(conf_str).map_err(|err| invalid(err.to_string()))?;
+    if config.filters.iter().flatten().any(Filter::is_empty) {
+        return Err(invalid("filter without condition".into()));
+    }
+    Ok(config)
 }
