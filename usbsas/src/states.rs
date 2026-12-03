@@ -1617,6 +1617,7 @@ impl RunState for ImgDiskState {
                 devnum: self.device.devnum,
             })?;
         let (block_size, dev_size) = (rep.block_size, rep.dev_size);
+        check_disk_geometry(dev_size, block_size)?;
         self.device.block_size = Some(block_size);
         self.device.dev_size = Some(dev_size);
 
@@ -1645,6 +1646,11 @@ impl RunState for ImgDiskState {
                     offset,
                     count: sector_count,
                 })?;
+            check_read_size(
+                &format!("sectors {offset}+{sector_count}"),
+                &rep.data,
+                sector_count * block_size,
+            )?;
             children
                 .files2fs
                 .comm
@@ -1676,6 +1682,14 @@ impl RunState for ImgDiskState {
             report: Some(report),
         }))
     }
+}
+
+/// Check the geometry of a device to image, as reported by scsi2files.
+fn check_disk_geometry(dev_size: u64, block_size: u64) -> Result<()> {
+    if block_size == 0 || block_size > READ_FILE_MAX_SIZE || !dev_size.is_multiple_of(block_size) {
+        bail!("Bad device geometry (size: {dev_size}B, block size: {block_size}B)");
+    }
+    Ok(())
 }
 
 /// Wipes a USB device (fills it with zeros unless `quick`) and writes a new
