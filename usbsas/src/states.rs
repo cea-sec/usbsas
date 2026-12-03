@@ -350,6 +350,9 @@ impl InitState {
             if userid.is_none() {
                 bail!("Unidentified");
             }
+            if req.source == req.destination {
+                bail!("Source and destination are the same device");
+            }
             if !src.is_src() {
                 bail!("Selected source device error");
             }
