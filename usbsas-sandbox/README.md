@@ -14,7 +14,8 @@ There is one module per process (`dev2scsi`, `scsi2files`, `files2fs`,
 
 - `read` / `write` / `close` only on the given file descriptors (pipes to the
   parent and children, opened files), plus stdout / stderr for logging,
-- memory allocation, but never with `PROT_EXEC`,
+- memory allocation, but never with `PROT_EXEC` (`mmap`, and `mprotect` when
+  a process needs it, are only allowed without it),
 - a few harmless syscalls (`exit`, `sigaltstack`, `futex`...).
 
 It then adds what the process needs: `lseek` on its file, the `USBDEVFS_*`
@@ -37,6 +38,15 @@ advance:
 By default, landlock is applied in best effort mode: on a kernel without (full)
 landlock support, a warning is logged and the process continues. With the
 `landlock-enforce` feature, an unsupported rule is an error.
+
+## Tests
+
+`cargo test -p usbsas-sandbox` applies each filter in a forked child process,
+which then makes syscalls: those the process needs must work, others must kill
+it (seccomp) or be denied (landlock): file descriptors other than the allowed
+ones, executable memory, `execve`, opening files, paths outside the allowed
+ones, TCP ports... landlock tests are skipped if the kernel doesn't support the
+needed landlock ABI.
 
 `build.rs` compiles a small C file to get the values of the `USBDEVFS_*` ioctl
 numbers, which bindgen can't generate.

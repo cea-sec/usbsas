@@ -3,7 +3,8 @@ use syscallz::{Action, Cmp, Comparator, Syscall};
 
 /// landlock (`paths_ro` and `paths_rw`, see [`crate::landlock`])
 /// and seccomp allowing what the GUI needs (Unix and netlink sockets, GPU
-/// access...), without executing programs.
+/// access...), without executing programs. Executable memory is allowed, for
+/// Mesa's software rendering.
 pub fn sandbox(paths_ro: Option<&[&str]>, paths_rw: Option<&[&str]>) -> Result<()> {
     crate::landlock(paths_ro, paths_rw, None, None, None)?;
 
@@ -32,18 +33,9 @@ pub fn sandbox(paths_ro: Option<&[&str]>, paths_rw: Option<&[&str]>) -> Result<(
         )],
     )?;
 
-    // Allow mprotect without PROT_EXEC
+    // PROT_EXEC is allowed (mmap below too): Mesa's software rendering
+    // compiles shaders to executable memory
     ctx.allow_syscall(Syscall::mprotect)?;
-    ctx.set_rule_for_syscall(
-        Action::KillThread,
-        Syscall::mprotect,
-        &[Comparator::new(
-            2,
-            Cmp::MaskedEq,
-            libc::PROT_EXEC as u64,
-            Some(libc::PROT_EXEC as u64),
-        )],
-    )?;
 
     ctx.allow_syscall(Syscall::bind)?;
     ctx.allow_syscall(Syscall::clone3)?;
@@ -108,24 +100,11 @@ pub fn sandbox(paths_ro: Option<&[&str]>, paths_rw: Option<&[&str]>) -> Result<(
     ctx.allow_syscall(Syscall::write)?;
     ctx.allow_syscall(Syscall::writev)?;
 
+    // Any address, PROT_EXEC included (see mprotect)
     #[cfg(not(target_arch = "arm"))]
     ctx.allow_syscall(Syscall::mmap)?;
     #[cfg(target_arch = "arm")]
     ctx.allow_syscall(Syscall::mmap2)?;
-    // Disallow mmap with PROT_EXEC
-    ctx.set_rule_for_syscall(
-        Action::KillThread,
-        #[cfg(not(target_arch = "arm"))]
-        Syscall::mmap,
-        #[cfg(target_arch = "arm")]
-        Syscall::mmap2,
-        &[Comparator::new(
-            2,
-            Cmp::MaskedEq,
-            libc::PROT_EXEC as u64,
-            Some(libc::PROT_EXEC as u64),
-        )],
-    )?;
 
     ctx.load()?;
 
