@@ -28,6 +28,29 @@ fn err_str(err: std::io::Error) -> String {
     format!("{err}")
 }
 
+/// Name of the file of a report saved locally. Its fields come from the
+/// server: only ASCII alphanumerics, `-` and `_` are kept, so that the name
+/// can't be a path.
+fn report_file_name(report: &proto::common::TransferReport) -> String {
+    let sanitize = |field: &str| -> String {
+        field
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    };
+    format!(
+        "usbsas_report_{}_{}.json",
+        sanitize(&report.datetime),
+        sanitize(&report.transfer_id)
+    )
+}
+
 /// Stream status responses from usbsas until AllDone or an error. The comm is
 /// locked for each status only.
 fn recv_status(comm: Arc<Mutex<ComRqUsbsas>>) -> impl Stream<Item = Status> {
@@ -228,10 +251,7 @@ impl GUI {
                     if let Some(ref report_conf) = self.config.report
                         && let Some(path) = &report_conf.write_local
                     {
-                        let filename = format!(
-                            "usbsas_report_{}_{}.json",
-                            report.datetime, report.transfer_id
-                        );
+                        let filename = report_file_name(report);
                         match fs::File::create(path::Path::new(path).join(filename)) {
                             Ok(mut file) => {
                                 if let Err(err) = serde_json::to_writer_pretty(&mut file, report) {
