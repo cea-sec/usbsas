@@ -35,7 +35,9 @@ use usbsas_config::Config;
 use usbsas_process::{ChildMngt, UsbsasChild};
 use usbsas_proto::{
     self as proto,
-    common::{FileType, FsType, Network, OutFileType, Status, UsbDevice, device::Device},
+    common::{
+        AnalyzeReport, FileType, FsType, Network, OutFileType, Status, UsbDevice, device::Device,
+    },
     files::ReadDirPages,
     usbsas::{SelectedPages, request::Msg},
 };
@@ -1188,20 +1190,12 @@ impl RunState for AnalyzeState {
 
         if let Some(ref report) = report {
             match report.version {
-                Some(2) => self.transfer.files.files.iter_mut().for_each(|(path, fi)| {
-                    if let Some(file_status) = report.files.get(path.trim_start_matches('/')) {
-                        match file_status.status.as_str() {
-                            "CLEAN" => fi.status = FileStatus::Clean,
-                            "DIRTY" => {
-                                if let Some(size) = self.transfer.selected_size.as_mut() {
-                                    *size -= fi.size;
-                                }
-                                fi.status = FileStatus::Dirty
-                            }
-                            _ => (),
-                        }
+                Some(2) => {
+                    let rejected_size = apply_analyzer_report(&mut self.transfer.files, report);
+                    if let Some(size) = self.transfer.selected_size.as_mut() {
+                        *size = size.saturating_sub(rejected_size);
                     }
-                }),
+                }
                 _ => {
                     error!("transfer aborted: unsupported remote analyzer version");
                     comm.error("Unsupported remote analyzer version")?;
@@ -1257,6 +1251,34 @@ impl RunState for AnalyzeState {
             transfer: self.transfer,
         }))
     }
+}
+
+/// Set the status of the regular files of the transfer from the analyzer's
+/// `report` and return the size of the rejected ones. Only files reported
+/// `CLEAN` are transferred: the others, even without a verdict, are rejected.
+/// Files already in error are left as is.
+fn apply_analyzer_report(files: &mut TransferFiles, report: &AnalyzeReport) -> u64 {
+    let mut rejected_size = 0u64;
+    for (path, fi) in files.files.iter_mut() {
+        if fi.ftype != FileType::Regular || fi.status != FileStatus::Unknown {
+            continue;
+        }
+        match report
+            .files
+            .get(path.trim_start_matches('/'))
+            .map(|file| file.status.as_str())
+        {
+            Some("CLEAN") => fi.status = FileStatus::Clean,
+            verdict => {
+                if verdict != Some("DIRTY") {
+                    warn!("no verdict from the analyzer for '{path}' ({verdict:?})");
+                }
+                fi.status = FileStatus::Dirty;
+                rejected_size = rejected_size.saturating_add(fi.size);
+            }
+        }
+    }
+    rejected_size
 }
 
 /// Reads files back from the session tar and writes them into a new file system
