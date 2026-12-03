@@ -39,6 +39,15 @@ access the working files of the server.
 
 Log level is set with `RUST_LOG` (see `env_logger`).
 
+## Tests
+
+`cargo test -p usbsas-client` tests the client logic without displaying the
+interface: messages are given to `GUI::update` and the tasks it returns are
+run, the requests being answered by a fake usbsas server on a Unix socket.
+They cover the connection, device polling, transfers from USB and network
+sources, user identification, wipe and disk image, reports, session resets,
+file selection and the translations.
+
 ## Packaging
 
 `cargo deb -p usbsas-client` builds the `usbsas-kiosk` Debian package. It

@@ -368,7 +368,30 @@ impl GUI {
         let config_path = matches.get_one::<String>("config").expect("config cmdline");
         let config = conf_parse(&conf_read(config_path).expect("can't read config"))
             .expect("can't parse config");
+        (
+            Self::build(
+                config,
+                matches.get_one::<String>("socket").unwrap().to_string(),
+                !*matches.get_one::<bool>("nosandbox").unwrap_or(&false),
+                *matches.get_one::<bool>("fullscreen").unwrap_or(&false),
+            ),
+            Task::none(),
+        )
+    }
 
+    /// Initial state connecting to `socket_path`, sandboxed on the first tick
+    /// if `sandbox`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the `lang` of the configuration is unsupported or if the
+    /// report directory can't be created.
+    fn build(
+        config: usbsas_config::Config,
+        socket_path: String,
+        sandbox: bool,
+        fullscreen: bool,
+    ) -> Self {
         let lang = match config.lang {
             Some(ref opt) => match opt.as_str() {
                 "en" => LANG::EN,
@@ -402,42 +425,37 @@ impl GUI {
             serde_json::from_str(LANG_FR_DATA).expect("can't parse lang json");
         i18n.insert(LANG::FR, fr);
 
-        let socket_path = matches.get_one::<String>("socket").unwrap().to_string();
-
-        (
-            Self {
-                comm: None,
-                generation: 0,
-                busy: false,
-                polling: false,
-                state: if *matches.get_one::<bool>("nosandbox").unwrap_or(&false) {
-                    State::Connect
-                } else {
-                    State::Sandbox
-                },
-                devices: BTreeMap::new(),
-                src_id: None,
-                dst_id: None,
-                userid: None,
-                download_pin: None,
-                current_dir: "".into(),
-                current_files: Vec::new(),
-                max_depth_warning: None,
-                selected: HashSet::new(),
-                seen_status: BTreeSet::new(),
-                version: env!("CARGO_PKG_VERSION").into(),
-                report: None,
-                status_title: None,
-                config,
-                i18n,
-                lang,
-                fstype: FsType::Ntfs,
-                fullscreen: *matches.get_one::<bool>("fullscreen").unwrap_or(&false),
-                socket_path,
-                spinner: spinner::Spinner::new(200.0),
+        Self {
+            comm: None,
+            generation: 0,
+            busy: false,
+            polling: false,
+            state: if sandbox {
+                State::Sandbox
+            } else {
+                State::Connect
             },
-            Task::none(),
-        )
+            devices: BTreeMap::new(),
+            src_id: None,
+            dst_id: None,
+            userid: None,
+            download_pin: None,
+            current_dir: "".into(),
+            current_files: Vec::new(),
+            max_depth_warning: None,
+            selected: HashSet::new(),
+            seen_status: BTreeSet::new(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            report: None,
+            status_title: None,
+            config,
+            i18n,
+            lang,
+            fstype: FsType::Ntfs,
+            fullscreen,
+            socket_path,
+            spinner: spinner::Spinner::new(200.0),
+        }
     }
 }
 
@@ -594,3 +612,6 @@ impl GUI {
         self.download_pin = None;
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -21,6 +21,10 @@ usbsas-proto = { path = "../usbsas-proto" }
 usbsas-sandbox = { path = "../usbsas-sandbox" }
 usbsas-utils = { path = "../usbsas-utils" }
 
+[dev-dependencies]
+iced_runtime = "0.14"
+tempfile = "3.27"
+
 # cargo-deb
 [package.metadata.deb]
 name = "usbsas-kiosk"
