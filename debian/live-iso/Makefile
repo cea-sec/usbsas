@@ -1,4 +1,4 @@
-ISO_VER=0.3.3
+ISO_VER=0.3.4
 
 DST_PKG_DIR=config/includes.chroot
 SRC_PKG_DIR=../../target/debian
@@ -29,6 +29,12 @@ pkgs: $(PKGS)
 
 $(DST_PKG_DIR)/%.deb: $(SRC_PKG_DIR)/%.deb
 	cp $< $@
+
+# Built by debian/packages, never removed here
+.PRECIOUS: $(SRC_PKG_DIR)/%.deb
+$(SRC_PKG_DIR)/%.deb:
+	@echo "$@ is missing: build the packages first (make -C debian/packages)" >&2
+	@exit 1
 
 # Start from a clean tree (the package cache is kept), otherwise stage files
 # of a previous build could make lb skip the chroot stages

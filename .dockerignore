@@ -1,4 +1,2 @@
-# The Docker build context is the repository root (docker build -f
-# debian/Dockerfile .), only send what debian/Dockerfile needs.
 *
 !rust-toolchain.toml

@@ -48,7 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: build docker image
-        run: docker build -t usbsas-builder:debian -f debian/Dockerfile .
+        run: docker build -t usbsas-builder:debian -f debian/packages/Dockerfile .
       - name: build
         run: |
           docker run -t -u $(id -u):$(id -g) -v $(pwd)/:/SRC \

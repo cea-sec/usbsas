@@ -116,13 +116,14 @@ a production build.
 
 ## <a name="docker">Building with Docker</a>
 
-`debian/Dockerfile` describes the build environment used by the continuous
-integration and for releases (Debian trixie with all the dependencies,
-`cargo-deb`, `live-build` and ClamAV). Building in this container gives the
-same result as the official packages, without installing anything on the host:
+`debian/packages/Dockerfile` describes the build environment used by the
+continuous integration and for releases (Debian trixie with all the build
+dependencies, `cargo-deb`, and `clamd` for the integration tests). Building in
+this container gives the same result as the official packages, without
+installing anything on the host:
 
 ```shell
-$ docker build -t usbsas-builder:debian -f debian/Dockerfile .
+$ docker build -t usbsas-builder:debian -f debian/packages/Dockerfile .
 $ docker run -t -u $(id -u):$(id -g) -v $(pwd):/SRC \
       usbsas-builder:debian \
       cargo build --release --all
@@ -134,7 +135,7 @@ builds pass `--build-arg REPRODUCIBLE=1`, which installs them from
 built from, so that the build environment can be rebuilt with the same packages:
 
 ```shell
-$ docker build --build-arg REPRODUCIBLE=1 -t usbsas-builder:debian -f debian/Dockerfile .
+$ docker build --build-arg REPRODUCIBLE=1 -t usbsas-builder:debian -f debian/packages/Dockerfile .
 ```
 
 ## <a name="packages">Debian packages</a>
@@ -149,7 +150,7 @@ Build all the packages with the Makefile (it builds with
 `USBSAS_BIN_PATH=/usr/libexec`):
 
 ```shell
-$ make -C debian pkgs
+$ make -C debian/packages
 ```
 
 or in the Docker container:
@@ -157,7 +158,7 @@ or in the Docker container:
 ```shell
 $ docker run -t -u $(id -u):$(id -g) -v $(pwd):/SRC \
       usbsas-builder:debian \
-      make -C debian pkgs
+      make -C debian/packages
 ```
 
 Packages are written in `target/debian`:
@@ -192,15 +193,28 @@ installed, it uses the demo analyzer server, and the system isn't hardened.
 
 It can be downloaded from the [release
 page](https://github.com/cea-sec/usbsas/releases/latest) or
-built with the following instructions:
+built from the [packages](#packages) in `target/debian`, which must be built
+first:
 
 ```shell
+$ make -C debian/packages
 $ sudo apt install live-build
-$ make -C debian all
+$ make -C debian/live-iso
 ```
 
 The image is `debian/live-iso/usbsas-X.Y.Z-amd64.hybrid.iso`. `live-build`
 needs root privileges (the Makefile uses `sudo`).
+
+`debian/live-iso/Dockerfile` describes a separate build environment with
+`live-build` only (the ISO installs the current Debian packages, it isn't
+reproducible). It needs a privileged container:
+
+```shell
+$ docker build -t usbsas-live-iso:debian -f debian/live-iso/Dockerfile .
+$ docker run -t --privileged -v $(pwd):/SRC \
+      usbsas-live-iso:debian \
+      make SU= -C debian/live-iso
+```
 
 
 Write it to a USB drive (with `dd`) or burn it on a
@@ -231,8 +245,9 @@ $ cargo test --all --exclude usbsas
 The integration tests (`usbsas/tests`) run complete sessions: USB to
 USB, USB to network, network to USB and USB to command transfers, wipe,
 maximum depth... They use the `mock` feature, which replaces real USB devices
-with files, and start a local analyzer server, so `clamd` and an up to date
-ClamAV database (`freshclam`) are needed.
+with files, and start a local analyzer server, so `clamd` is needed. With
+the `integration-tests` feature, the analyzer server writes its own test
+database (EICAR signatures only), no ClamAV database is needed.
 
 ```shell
 $ cargo build --release --all --features mock,integration-tests,usbsas-net/allow-http

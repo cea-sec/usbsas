@@ -14,16 +14,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build packages and live ISO
+      - name: Build packages
         run: |
           docker build --build-arg REPRODUCIBLE=1 \
-            -t usbsas-builder:debian -f debian/Dockerfile . && \
-          docker run -t -u $(id -u):$(id -g) -v $(pwd):/SRC  \
+            -t usbsas-builder:debian -f debian/packages/Dockerfile . && \
+          docker run -t -u $(id -u):$(id -g) -v $(pwd):/SRC \
             usbsas-builder:debian \
-            make -C debian pkgs && \
-          docker run -t --privileged -v $(pwd):/SRC  \
-            usbsas-builder:debian \
-            make SU= -C debian
+            make -C debian/packages
+      - name: Build live ISO
+        run: |
+          docker build -t usbsas-live-iso:debian -f debian/live-iso/Dockerfile . && \
+          docker run -t --privileged -v $(pwd):/SRC \
+            usbsas-live-iso:debian \
+            make SU= -C debian/live-iso
       - name: Upload deb packages
         uses: actions/upload-artifact@v4
         with:

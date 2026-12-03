@@ -1,3 +1,6 @@
+# Build environment of the Debian packages (make -C debian/packages) and of
+# the integration tests.
+
 # Pinned by digest (multi-arch index), updated by Dependabot
 FROM rust:slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578
 
@@ -28,12 +31,10 @@ RUN set -eux; \
     libdbus-1-dev \
     libudev-dev \
     libseccomp-dev \
-    live-build \
     dpkg-dev \
-    clamav-daemon \
-    clamav-freshclam && \
-    cargo install cargo-deb --version 3.8.0 --locked && \
-    freshclam
+    clamav-daemon && \
+    rm -rf /var/lib/apt/lists/* && \
+    cargo install cargo-deb --version 3.8.0 --locked
 
 # Install the toolchain pinned in rust-toolchain.toml
 COPY rust-toolchain.toml /tmp/toolchain/
