@@ -18,10 +18,10 @@ jobs:
         run: |
           docker build -t usbsas-builder:debian -f debian/Dockerfile . && \
           docker run -t -u $(id -u):$(id -g) -v $(pwd):/SRC  \
-            --env CARGO_HOME=/SRC/target/.cargo usbsas-builder:debian \
+            usbsas-builder:debian \
             make -C debian pkgs && \
           docker run -t --privileged -v $(pwd):/SRC  \
-            --env CARGO_HOME=/SRC/target/.cargo usbsas-builder:debian \
+            usbsas-builder:debian \
             make SU= -C debian
       - name: Upload deb packages
         uses: actions/upload-artifact@v4

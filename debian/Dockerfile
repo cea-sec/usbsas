@@ -27,4 +27,6 @@ RUN set -eux; \
 COPY rust-toolchain.toml /tmp/toolchain/
 RUN cd /tmp/toolchain && rustup toolchain install && rm -rf /tmp/toolchain
 
+ENV CARGO_HOME=/SRC/target/.cargo
+
 WORKDIR /SRC

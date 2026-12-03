@@ -124,7 +124,6 @@ same result as the official packages, without installing anything on the host:
 ```shell
 $ docker build -t usbsas-builder:debian -f debian/Dockerfile .
 $ docker run -t -u $(id -u):$(id -g) -v $(pwd):/SRC \
-      --env CARGO_HOME=/SRC/target/.cargo \
       usbsas-builder:debian \
       cargo build --release --all
 ```
@@ -148,7 +147,6 @@ or in the Docker container:
 
 ```shell
 $ docker run -t -u $(id -u):$(id -g) -v $(pwd):/SRC \
-      --env CARGO_HOME=/SRC/target/.cargo \
       usbsas-builder:debian \
       make -C debian pkgs
 ```
