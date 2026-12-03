@@ -45,7 +45,6 @@
     "type": "Type",
     "name": "Nom",
     "select_part": "Sélectionnez la partition à lire",
-    "continue": "Continuer",
     "cancel": "Annuler",
     "wipe": "Effacement du périphérique",
     "wipe_title": "Formatage",
