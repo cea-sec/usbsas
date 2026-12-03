@@ -537,8 +537,8 @@ impl FakeDev2Scsi {
 
 /// Partition of `sectors` sectors at `start`.
 fn partition(ms: &mut MassStorageComm, start: u64, sectors: u64) {
-    ms.partition_sector_start = start;
-    ms.partition_size = sectors * u64::from(ms.block_size);
+    ms.open_partition(start, sectors * u64::from(ms.block_size))
+        .unwrap();
 }
 
 // MassStorageComm: reads
@@ -586,6 +586,7 @@ fn comm_read_at() {
 #[test]
 fn comm_read_empty() {
     let (mut ms, _dev2scsi) = comm(image(512), 512);
+    partition(&mut ms, 0, 1);
     assert_eq!(ms.read(&mut []).unwrap(), 0);
     ms.seek(SeekFrom::Start(100)).unwrap();
     assert_eq!(ms.read(&mut []).unwrap(), 0);
@@ -614,19 +615,25 @@ fn comm_seek() {
 #[test]
 fn comm_read_beyond_u64() {
     let (mut ms, dev2scsi) = comm(image(512), 512);
+    partition(&mut ms, 0, 10);
     ms.seek(SeekFrom::Start(u64::MAX - 10)).unwrap();
     let mut buf = [0; 20];
-    assert!(ms.read(&mut buf).is_err());
+    // past the end of the partition
+    assert_eq!(ms.read(&mut buf).unwrap(), 0);
+    assert!(ms.read_exact_at(u64::MAX - 10, &mut buf).is_err());
+    assert_eq!(ms.read_at(u64::MAX, &mut buf).unwrap(), 0);
     // partition start from an untrusted partition table
-    partition(&mut ms, u64::MAX - 1, 10);
-    assert!(ms.read_exact_at(1024, &mut buf).is_err());
+    assert!(ms.open_partition(u64::MAX - 1, 10).is_err());
+    assert!(ms.open_partition(u64::MAX / 512, 1024).is_err());
     assert!(dev2scsi.requests().is_empty());
 }
 
 #[test]
 fn comm_unknown_block_size() {
     let (mut ms, dev2scsi) = comm(image(512), 512);
+    partition(&mut ms, 0, 10);
     ms.block_size = 0;
+    assert!(ms.open_partition(0, 512).is_err());
     let mut buf = [0; 10];
     assert!(ms.read(&mut buf).is_err());
     assert!(ms.read_exact_at(0, &mut buf).is_err());
@@ -636,7 +643,8 @@ fn comm_unknown_block_size() {
 #[test]
 fn comm_bad_answers() {
     let img = image(512);
-    let (ms, dev2scsi) = comm(img.clone(), 512);
+    let (mut ms, dev2scsi) = comm(img.clone(), 512);
+    partition(&mut ms, 0, IMAGE_SECTORS);
     let mut buf = vec![0; 600];
     for answer in [Answer::Short, Answer::Long] {
         dev2scsi.answer(answer);
@@ -653,6 +661,98 @@ fn comm_bad_answers() {
     ms.read_exact_at(0, &mut buf).unwrap();
     assert_eq!(buf, img[..600]);
     assert_eq!(ms.seek, 0);
+}
+
+// MassStorageComm: partition
+
+#[test]
+fn comm_no_partition() {
+    let (mut ms, dev2scsi) = comm(image(512), 512);
+    let mut buf = [0; 10];
+    assert!(ms.read(&mut buf).is_err());
+    assert!(ms.read_at(0, &mut buf).is_err());
+    assert!(ms.read_exact_at(0, &mut buf).is_err());
+    assert!(ms.seek(SeekFrom::End(0)).is_err());
+    assert!(dev2scsi.requests().is_empty());
+}
+
+#[test]
+fn comm_partition_outside_device() {
+    for block_size in [512u32, 4096] {
+        let (mut ms, dev2scsi) = comm(image(block_size), block_size);
+        let bs = u64::from(block_size);
+        for (start, size) in [
+            (IMAGE_SECTORS, 1),
+            (IMAGE_SECTORS - 1, bs + 1),
+            (0, IMAGE_SECTORS * bs + 1),
+            (u64::MAX / bs + 1, 0),
+            (1, u64::MAX),
+        ] {
+            assert!(ms.open_partition(start, size).is_err(), "{start} {size}");
+        }
+        // up to the end of the device
+        ms.open_partition(0, IMAGE_SECTORS * bs).unwrap();
+        ms.open_partition(IMAGE_SECTORS - 1, bs).unwrap();
+        ms.open_partition(IMAGE_SECTORS, 0).unwrap();
+        assert!(dev2scsi.requests().is_empty());
+    }
+}
+
+#[test]
+fn comm_read_inside_partition() {
+    let img = image(512);
+    let (mut ms, dev2scsi) = comm(img.clone(), 512);
+    partition(&mut ms, 4, 8);
+    let part = &img[4 * 512..12 * 512];
+    let end = 8 * 512;
+    let mut buf = [0; 20];
+
+    // read_exact_at past the end: refused before reading
+    let err = ms.read_exact_at(end - 10, &mut buf).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::UnexpectedEof);
+    assert!(ms.read_exact_at(end, &mut buf[..1]).is_err());
+    assert!(dev2scsi.requests().is_empty());
+
+    // read_at and read stop at the end
+    assert_eq!(ms.read_at(end - 10, &mut buf).unwrap(), 10);
+    assert_eq!(buf[..10], part[end as usize - 10..]);
+    assert_eq!(ms.read_at(end, &mut buf).unwrap(), 0);
+    assert_eq!(ms.read_at(end + 100, &mut buf).unwrap(), 0);
+    ms.seek(SeekFrom::End(-15)).unwrap();
+    assert_eq!(ms.read(&mut buf).unwrap(), 15);
+    assert_eq!(buf[..15], part[end as usize - 15..]);
+    assert_eq!(ms.read(&mut buf).unwrap(), 0);
+    assert_eq!(ms.seek, end);
+    let mut rest = vec![];
+    ms.seek(SeekFrom::Start(end - 600)).unwrap();
+    ms.read_to_end(&mut rest).unwrap();
+    assert_eq!(rest, part[end as usize - 600..]);
+    // a read_exact past the end fails
+    ms.seek(SeekFrom::End(-5)).unwrap();
+    assert_eq!(
+        ms.read_exact(&mut buf).unwrap_err().kind(),
+        ErrorKind::UnexpectedEof
+    );
+
+    // only the sectors of the partition were read
+    let requests = dev2scsi.requests();
+    assert!(!requests.is_empty());
+    for (offset, count) in requests {
+        assert!(offset >= 4 && offset + count <= 12, "{offset} {count}");
+    }
+}
+
+#[test]
+fn comm_open_partition_resets_position() {
+    let img = image(512);
+    let (mut ms, _dev2scsi) = comm(img.clone(), 512);
+    partition(&mut ms, 0, 10);
+    ms.seek(SeekFrom::Start(1000)).unwrap();
+    partition(&mut ms, 20, 10);
+    assert_eq!(ms.seek, 0);
+    let mut buf = [0; 10];
+    ms.read_exact(&mut buf).unwrap();
+    assert_eq!(buf, img[20 * 512..20 * 512 + 10]);
 }
 
 // MassStorageComm: cache

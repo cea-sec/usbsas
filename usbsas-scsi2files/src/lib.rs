@@ -275,7 +275,7 @@ impl DevOpenedState {
 }
 
 impl PartitionsListedState {
-    fn run(self, comm: &mut ComRpFiles) -> Result<State> {
+    fn run(mut self, comm: &mut ComRpFiles) -> Result<State> {
         loop {
             match comm.recv_req()? {
                 Msg::Partitions(_) => comm.partitions(proto::files::ResponsePartitions {
@@ -296,6 +296,13 @@ impl PartitionsListedState {
                             continue;
                         }
                     };
+                    if let Err(err) = self
+                        .usb_mass
+                        .open_partition(part_infos.start, part_infos.size)
+                    {
+                        comm.error(Error::Partition(err.to_string()))?;
+                        continue;
+                    }
                     // Keep comm in case of error so we can end dev2scsi properly
                     let comm_bk = self.usb_mass.comm.clone();
                     return match self.open_partition(comm, part_infos) {
@@ -324,13 +331,11 @@ impl PartitionsListedState {
 
     /// Mount the file system of a partition.
     fn open_partition(
-        mut self,
+        self,
         comm: &mut ComRpFiles,
         part_infos: PartitionInfo,
     ) -> Result<Box<dyn FSRead<MassStorageComm>>> {
         log::info!("Reading partition: {part_infos:?}");
-        self.usb_mass.partition_sector_start = part_infos.start;
-        self.usb_mass.partition_size = part_infos.size;
         let sector_size = self.usb_mass.block_size;
         let fs: Box<dyn FSRead<MassStorageComm>> = match part_infos.type_str.as_str() {
             "EXFAT" => Box::new(ff::ExFatFsReader::new(self.usb_mass, sector_size)?),

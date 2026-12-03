@@ -261,16 +261,22 @@ pub struct MassStorageComm {
     pub seek: u64,
     /// Device size in bytes
     pub dev_size: u64,
-    /// First sector of the opened partition
-    pub partition_sector_start: u64,
-    /// Byte length of the currently opened partition, needed to resolve
-    /// SeekFrom::End
-    pub partition_size: u64,
+    /// Opened partition, `Read` and `ReadAt` are limited to it
+    partition: Option<Partition>,
     /// Channel to dev2scsi
     // RwLock because we need to impl ReadAt which takes a non mut ref
     pub comm: Arc<RwLock<ComRqScsi>>,
     /// Small cache to avoid reading the same sectors multiple time
     cache: RwLock<ReadCache>,
+}
+
+/// Partition opened by [`MassStorageComm::open_partition`].
+#[derive(Debug, Clone, Copy)]
+struct Partition {
+    /// First sector
+    sector_start: u64,
+    /// Size in bytes
+    size: u64,
 }
 
 /// LRU cache of small reads, keyed by `(offset, count)` and bounded by the
@@ -311,15 +317,14 @@ impl ReadCache {
 }
 
 impl MassStorageComm {
-    /// New reader using `comm` to talk to dev2scsi. Sizes and partition must
-    /// be set once known.
+    /// New reader using `comm` to talk to dev2scsi. Sizes must be set once
+    /// known, then a partition opened to use `Read` and `ReadAt`.
     pub fn new(comm: ComRqScsi) -> Self {
         MassStorageComm {
             block_size: 0,
             seek: 0,
             dev_size: 0,
-            partition_sector_start: 0,
-            partition_size: 0,
+            partition: None,
             comm: Arc::new(RwLock::new(comm)),
             cache: RwLock::new(ReadCache::new(CACHE_MAX_BYTES)),
         }
@@ -369,9 +374,59 @@ impl MassStorageComm {
         Ok(rep.data)
     }
 
+    /// Open the partition of `size` bytes starting at sector `sector_start`
+    /// `Read`, `Seek` and `ReadAt` are relative to it and can't read outside of
+    /// it.
+    pub fn open_partition(&mut self, sector_start: u64, size: u64) -> io::Result<()> {
+        let block_size = u64::from(self.block_size);
+        if block_size == 0 {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "unknown sector size",
+            ));
+        }
+        let end = sector_start
+            .checked_mul(block_size)
+            .and_then(|start| start.checked_add(size));
+        if end.is_none_or(|end| end > self.dev_size) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!(
+                    "partition of {size}B at sector {sector_start} is beyond the end of the device"
+                ),
+            ));
+        }
+        self.partition = Some(Partition { sector_start, size });
+        self.seek = 0;
+        Ok(())
+    }
+
+    /// The opened partition.
+    fn partition(&self) -> io::Result<Partition> {
+        self.partition
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "no partition opened"))
+    }
+
+    /// Number of bytes that can be read at `pos` of the partition, at most
+    /// `len`.
+    fn readable(&self, pos: u64, len: usize) -> io::Result<usize> {
+        let left = self.partition()?.size.saturating_sub(pos);
+        Ok(usize::try_from(left).map_or(len, |left| left.min(len)))
+    }
+
     /// Read `buf.len()` bytes at byte position `pos` of the partition.
     fn read_partition(&self, pos: u64, buf: &mut [u8]) -> io::Result<()> {
         let invalid = |msg: &str| io::Error::new(ErrorKind::InvalidInput, msg.to_string());
+        let partition = self.partition()?;
+        if pos
+            .checked_add(buf.len() as u64)
+            .is_none_or(|end| end > partition.size)
+        {
+            return Err(io::Error::new(
+                ErrorKind::UnexpectedEof,
+                "read beyond the end of the partition",
+            ));
+        }
         let block_size = u64::from(self.block_size);
         if block_size == 0 {
             return Err(invalid("unknown sector size"));
@@ -379,7 +434,7 @@ impl MassStorageComm {
         let read_offset = pos % block_size;
         let sectors_to_read = (read_offset + buf.len() as u64).div_ceil(block_size);
         let offset = (pos / block_size)
-            .checked_add(self.partition_sector_start)
+            .checked_add(partition.sector_start)
             .ok_or_else(|| invalid("read beyond u64"))?;
         let data = self.read_sectors(offset, sectors_to_read)?;
         let read_offset = read_offset as usize;
@@ -390,13 +445,13 @@ impl MassStorageComm {
 
 impl Read for MassStorageComm {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let end = self
-            .seek
-            .checked_add(buf.len() as u64)
-            .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "read beyond u64"))?;
-        self.read_partition(self.seek, buf)?;
-        self.seek = end;
-        Ok(buf.len())
+        let len = self.readable(self.seek, buf.len())?;
+        if len == 0 {
+            return Ok(0);
+        }
+        self.read_partition(self.seek, &mut buf[..len])?;
+        self.seek += len as u64;
+        Ok(len)
     }
 }
 
@@ -414,7 +469,7 @@ impl Seek for MassStorageComm {
                     return Err(io::Error::new(ErrorKind::InvalidInput, "Unsupported seek"));
                 }
             },
-            SeekFrom::End(pos) => match self.partition_size.checked_add_signed(pos) {
+            SeekFrom::End(pos) => match self.partition()?.size.checked_add_signed(pos) {
                 Some(result) => {
                     self.seek = result;
                 }
@@ -430,8 +485,12 @@ impl Seek for MassStorageComm {
 // Needed for ext4-rs
 impl ReadAt for MassStorageComm {
     fn read_at(&self, pos: u64, buf: &mut [u8]) -> io::Result<usize> {
-        self.read_exact_at(pos, buf)?;
-        Ok(buf.len())
+        let len = self.readable(pos, buf.len())?;
+        if len == 0 {
+            return Ok(0);
+        }
+        self.read_partition(pos, &mut buf[..len])?;
+        Ok(len)
     }
 
     fn read_exact_at(&self, pos: u64, buf: &mut [u8]) -> io::Result<()> {

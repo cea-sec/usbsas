@@ -513,18 +513,73 @@ fn mount_error_waits_end() {
 }
 
 #[test]
-fn mount_out_of_device_partition() {
-    // Partition beyond the end of the device
-    let mut running = Running::opened(Dev {
-        partitions: Ok(vec![PartitionInfo {
+fn open_partition_outside_device() {
+    let dev_sectors = mock_in_dev().len() as u64 / SECTOR;
+    let fat = mock_partitions()[1].clone();
+    let mut partitions = vec![
+        PartitionInfo {
             start: 1 << 40,
-            ..mock_partitions()[1].clone()
-        }]),
+            ..fat.clone()
+        },
+        PartitionInfo {
+            start: dev_sectors - 10,
+            ..fat.clone()
+        },
+        PartitionInfo {
+            start: u64::MAX / SECTOR + 1,
+            size: 0,
+            ..fat.clone()
+        },
+    ];
+    partitions.push(fat);
+    let mut running = Running::opened(Dev {
+        partitions: Ok(partitions),
         ..Dev::default()
     });
     running.partitions().unwrap();
-    assert!(running.openpartition(0).is_err());
-    assert_eq!(running.end().last().unwrap(), "end");
+    // refused before reading, the device stays usable
+    for index in 0..3 {
+        assert_err(running.openpartition(index), "beyond the end of the device");
+    }
+    assert_eq!(running.log(), ["unlock 1-2", "partitions"]);
+    running.openpartition(3).unwrap();
+    running.end();
+}
+
+#[test]
+fn file_system_larger_than_partition() {
+    // The 8MiB FAT file system in a 1MiB partition: nothing is read past the
+    // end of the partition
+    let fat = mock_partitions()[1].clone();
+    let (start, sectors) = (fat.start, MIB / SECTOR);
+    let mut running = Running::opened(Dev {
+        partitions: Ok(vec![PartitionInfo { size: MIB, ..fat }]),
+        ..Dev::default()
+    });
+    running.partitions().unwrap();
+    if running.openpartition(0).is_ok() {
+        let _ = running.readdir("/");
+        for file in FILES {
+            if let Ok(attr) = running.getattr(file) {
+                let _ = running.readfile(file, 0, attr.size);
+            }
+        }
+    }
+    let log = running.end();
+    let reads: Vec<(u64, u64)> = log
+        .iter()
+        .filter_map(|entry| {
+            let mut words = entry.strip_prefix("read ")?.split(' ');
+            Some((words.next()?.parse().ok()?, words.next()?.parse().ok()?))
+        })
+        .collect();
+    assert!(!reads.is_empty());
+    for (offset, count) in reads {
+        assert!(
+            offset >= start && offset + count <= start + sectors,
+            "read of {count} sectors at {offset}"
+        );
+    }
 }
 
 // Partition opened
