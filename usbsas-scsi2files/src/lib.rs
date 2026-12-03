@@ -329,8 +329,8 @@ impl PartitionsListedState {
         part_infos: PartitionInfo,
     ) -> Result<Box<dyn FSRead<MassStorageComm>>> {
         log::info!("Reading partition: {part_infos:?}");
-        self.usb_mass.partition_sector_start = part_infos.start;
-        self.usb_mass.partition_size = part_infos.size;
+        self.usb_mass
+            .open_partition(part_infos.start, part_infos.size)?;
         let sector_size = self.usb_mass.block_size;
         let fs: Box<dyn FSRead<MassStorageComm>> = match part_infos.type_str.as_str() {
             "EXFAT" => Box::new(ff::ExFatFsReader::new(self.usb_mass, sector_size)?),
