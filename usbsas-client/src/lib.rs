@@ -22,7 +22,6 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     os::unix::net::UnixStream,
-    path::Path,
     sync::Arc,
     time::Duration,
 };
@@ -352,9 +351,6 @@ pub struct GUI {
     lang: LANG,
     /// File system of the destination
     fstype: FsType,
-    /// Unique id of the session, also exported as `USBSAS_SESSION_ID` and
-    /// used in the names of the output files
-    session_id: String,
     fullscreen: bool,
     socket_path: String,
     spinner: spinner::Spinner,
@@ -372,10 +368,30 @@ impl GUI {
         let config_path = matches.get_one::<String>("config").expect("config cmdline");
         let config = conf_parse(&conf_read(config_path).expect("can't read config"))
             .expect("can't parse config");
+        (
+            Self::build(
+                config,
+                matches.get_one::<String>("socket").unwrap().to_string(),
+                !*matches.get_one::<bool>("nosandbox").unwrap_or(&false),
+                *matches.get_one::<bool>("fullscreen").unwrap_or(&false),
+            ),
+            Task::none(),
+        )
+    }
 
-        let session_id = uuid::Uuid::new_v4().simple().to_string();
-        unsafe { std::env::set_var("USBSAS_SESSION_ID", &session_id) };
-
+    /// Initial state connecting to `socket_path`, sandboxed on the first tick
+    /// if `sandbox`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the `lang` of the configuration is unsupported or if the
+    /// report directory can't be created.
+    fn build(
+        config: usbsas_config::Config,
+        socket_path: String,
+        sandbox: bool,
+        fullscreen: bool,
+    ) -> Self {
         let lang = match config.lang {
             Some(ref opt) => match opt.as_str() {
                 "en" => LANG::EN,
@@ -409,43 +425,37 @@ impl GUI {
             serde_json::from_str(LANG_FR_DATA).expect("can't parse lang json");
         i18n.insert(LANG::FR, fr);
 
-        let socket_path = matches.get_one::<String>("socket").unwrap().to_string();
-
-        (
-            Self {
-                comm: None,
-                generation: 0,
-                busy: false,
-                polling: false,
-                state: if *matches.get_one::<bool>("nosandbox").unwrap_or(&false) {
-                    State::Connect
-                } else {
-                    State::Sandbox
-                },
-                devices: BTreeMap::new(),
-                src_id: None,
-                dst_id: None,
-                userid: None,
-                download_pin: None,
-                current_dir: "".into(),
-                current_files: Vec::new(),
-                max_depth_warning: None,
-                selected: HashSet::new(),
-                seen_status: BTreeSet::new(),
-                version: env!("CARGO_PKG_VERSION").into(),
-                report: None,
-                status_title: None,
-                config,
-                i18n,
-                lang,
-                fstype: FsType::Ntfs,
-                session_id,
-                fullscreen: *matches.get_one::<bool>("fullscreen").unwrap_or(&false),
-                socket_path,
-                spinner: spinner::Spinner::new(200.0),
+        Self {
+            comm: None,
+            generation: 0,
+            busy: false,
+            polling: false,
+            state: if sandbox {
+                State::Sandbox
+            } else {
+                State::Connect
             },
-            Task::none(),
-        )
+            devices: BTreeMap::new(),
+            src_id: None,
+            dst_id: None,
+            userid: None,
+            download_pin: None,
+            current_dir: "".into(),
+            current_files: Vec::new(),
+            max_depth_warning: None,
+            selected: HashSet::new(),
+            seen_status: BTreeSet::new(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            report: None,
+            status_title: None,
+            config,
+            i18n,
+            lang,
+            fstype: FsType::Ntfs,
+            fullscreen,
+            socket_path,
+            spinner: spinner::Spinner::new(200.0),
+        }
     }
 }
 
@@ -460,11 +470,6 @@ impl GUI {
         {
             paths_rw.push(path);
         };
-        let paths_rm: Option<&[&str]> = if let Some(false) = self.config.keep_tmp_files {
-            Some(&[self.config.out_directory.as_str()])
-        } else {
-            None
-        };
         usbsas_sandbox::client::sandbox(
             Some(&[
                 "/proc/cpuinfo",
@@ -478,7 +483,6 @@ impl GUI {
                 "/etc/localtime",
             ]),
             Some(&paths_rw),
-            paths_rm,
         )
         .expect("Unable to sandbox client");
         self.state = State::Connect;
@@ -575,54 +579,12 @@ impl GUI {
         }
     }
 
-    /// Finish a reset started by [`GUI::reset`]: remove empty (or all, if
-    /// `keep_tmp_files` is false) output files of the session, clear the
-    /// session state and start a new session.
+    /// Finish a reset started by [`GUI::reset`]: clear the session state and
+    /// start a new session. The server removes its working files.
     fn reset_done(&mut self, generation: u64) -> Task<Message> {
         if generation != self.generation {
             // A newer reset was requested meanwhile
             return Task::none();
-        }
-
-        // Delete out & temp files if empty
-        let tar_path = format!(
-            "{}/usbsas_{}.tar",
-            self.config.out_directory.trim_end_matches('/'),
-            self.session_id,
-        );
-        let clean_tar_path = format!(
-            "{}/usbsas_{}_clean.tar",
-            self.config.out_directory.trim_end_matches('/'),
-            self.session_id
-        );
-        let fs_path = format!(
-            "{}/usbsas_{}.img",
-            self.config.out_directory.trim_end_matches('/'),
-            self.session_id,
-        );
-        // in case usbsas failed to do it
-        if let Some(false) = self.config.keep_tmp_files {
-            let _ = fs::remove_file(&tar_path);
-            let _ = fs::remove_file(&clean_tar_path);
-            let _ = fs::remove_file(&fs_path);
-        } else {
-            if let Ok(metadata) = fs::metadata(&fs_path)
-                && metadata.len() == 0
-                && let Err(err) = fs::remove_file(Path::new(&fs_path))
-            {
-                log::error!("couldn't rm file {}: {err}", fs_path);
-            };
-
-            for path in &[&tar_path, &clean_tar_path] {
-                if let Ok(metadata) = fs::metadata(path) {
-                    // Empty tar with only data/ dir
-                    if metadata.len() == 512
-                        && let Err(err) = fs::remove_file(Path::new(&path))
-                    {
-                        log::error!("couldn't rm file {}: {err}", path);
-                    };
-                };
-            }
         }
 
         self.state = State::Connect;
@@ -639,8 +601,6 @@ impl GUI {
         self.report = None;
         self.status_title = None;
         self.fstype = FsType::Ntfs;
-        self.session_id = uuid::Uuid::new_v4().simple().to_string();
-        unsafe { std::env::set_var("USBSAS_SESSION_ID", &self.session_id) };
 
         Task::none()
     }
@@ -652,3 +612,6 @@ impl GUI {
         self.download_pin = None;
     }
 }
+
+#[cfg(test)]
+mod tests;

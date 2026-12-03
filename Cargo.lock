@@ -6356,18 +6356,19 @@ dependencies = [
  "bytesize",
  "clap",
  "iced",
+ "iced_runtime",
  "libc",
  "log",
  "serde_json",
  "smol",
  "sysinfo",
+ "tempfile",
  "time",
  "usbsas-comm",
  "usbsas-config",
  "usbsas-proto",
  "usbsas-sandbox",
  "usbsas-utils",
- "uuid",
 ]
 
 [[package]]

@@ -1,0 +1,1161 @@
+//! Unit tests of the client logic, without the graphical interface: messages
+//! are given to `GUI::update` and the tasks it returns are run until there is
+//! nothing left to do, the requests being answered by a fake usbsas server
+//! listening on a Unix socket.
+
+use super::*;
+use iced::futures::StreamExt;
+use iced_runtime::{Action, task::into_stream};
+use proto::{
+    common::{
+        FileType, Network, PartitionInfo, Status as ProtoStatus, UsbDevice, device::Device as Dev,
+    },
+    usbsas::{
+        ResponseInitTransfer, ResponseOpenPartition, ResponsePartitions, ResponseReadDir,
+        ResponseReport, ResponseSelectFiles, ResponseUserId, ResponseWipe, request::Msg,
+    },
+};
+use std::{
+    collections::VecDeque,
+    fs::File,
+    os::{fd::OwnedFd, unix::net::UnixListener},
+    path::PathBuf,
+    sync::Mutex as StdMutex,
+    thread::{self, JoinHandle},
+};
+use usbsas_comm::{ComRpUsbsas, Comm, ProtoRespCommon, ProtoRespUsbsas};
+
+// Fake usbsas server
+
+/// How the fake server answers, shared with the test to change it during the
+/// session.
+#[derive(Default)]
+struct Server {
+    devices: Vec<proto::common::Device>,
+    /// `None`: no user identified yet
+    userid: Option<String>,
+    init_error: Option<String>,
+    partitions: Vec<PartitionInfo>,
+    /// Content of the directories
+    dirs: HashMap<String, Vec<FileInfo>>,
+    /// Directories at the maximum depth
+    max_depth: Vec<String>,
+    /// Statuses sent once an operation starts, the last one should be AllDone
+    statuses: Vec<ProtoStatus>,
+    report: Option<TransferReport>,
+    /// Requests received
+    log: Vec<String>,
+}
+
+type Shared = Arc<StdMutex<Server>>;
+
+/// Small pages and chunks, so that the client has to request several
+const PAGE_SIZE: usize = 64;
+
+/// Send `statuses`. If the last one isn't AllDone, the server stops (closing
+/// the connection).
+fn send_statuses(comm: &mut ComRpUsbsas, statuses: &[ProtoStatus]) -> std::io::Result<()> {
+    for (i, status) in statuses.iter().enumerate() {
+        let done = *status == ProtoStatus::AllDone;
+        comm.status(i as u64, statuses.len() as u64, done, *status)?;
+    }
+    if statuses.last() != Some(&ProtoStatus::AllDone) {
+        return Err(std::io::Error::other("server stopped"));
+    }
+    Ok(())
+}
+
+fn serve(listener: UnixListener, server: Shared) {
+    let Ok((stream, _)) = listener.accept() else {
+        return;
+    };
+    let mut comm: ComRpUsbsas = Comm::new(
+        File::from(OwnedFd::from(stream.try_clone().unwrap())),
+        File::from(OwnedFd::from(stream)),
+    );
+    let mut encoded_report = None;
+    while let Ok(req) = comm.recv_req() {
+        let mut server = server.lock().unwrap();
+        let res = match req {
+            Msg::Devices(_) => {
+                server.log.push("devices".into());
+                comm.devices(proto::usbsas::ResponseDevices {
+                    devices: server.devices.clone(),
+                })
+            }
+            Msg::UserId(_) => {
+                server.log.push("userid".into());
+                match server.userid.clone() {
+                    Some(userid) => comm.userid(ResponseUserId { userid }),
+                    None => comm.error("no user"),
+                }
+            }
+            Msg::InitTransfer(req) => {
+                server.log.push(format!(
+                    "inittransfer {} {} {:?} {:?}",
+                    req.source, req.destination, req.fstype, req.pin
+                ));
+                let src = server
+                    .devices
+                    .iter()
+                    .find(|dev| dev.id == req.source)
+                    .and_then(|dev| dev.device.clone());
+                if let Some(err) = server.init_error.clone() {
+                    comm.error(err)
+                } else {
+                    comm.inittransfer(ResponseInitTransfer {})
+                        .and_then(|_| match src {
+                            // the download starts right away
+                            Some(Dev::Network(_)) => send_statuses(&mut comm, &server.statuses),
+                            _ => Ok(()),
+                        })
+                }
+            }
+            Msg::Partitions(_) => {
+                server.log.push("partitions".into());
+                comm.partitions(ResponsePartitions {
+                    partitions: server.partitions.clone(),
+                })
+            }
+            Msg::OpenPartition(req) => {
+                server.log.push(format!("openpartition {}", req.index));
+                comm.openpartition(ResponseOpenPartition {})
+            }
+            Msg::ReadDir(req) => {
+                server
+                    .log
+                    .push(format!("readdir {} {}", req.path, req.index));
+                match server.dirs.get(&req.path) {
+                    Some(entries) => {
+                        let page =
+                            proto::files::ResponseReadDir::page(entries, req.index, PAGE_SIZE)
+                                .unwrap();
+                        comm.readdir(ResponseReadDir {
+                            filesinfo: page.filesinfo,
+                            total: page.total,
+                            max_depth_reached: server.max_depth.contains(&req.path),
+                        })
+                    }
+                    None => comm.error("no such directory"),
+                }
+            }
+            Msg::SelectFiles(req) => {
+                let mut selected = req.selected.clone();
+                selected.sort();
+                server.log.push(format!("selectfiles {selected:?}"));
+                comm.selectfiles(ResponseSelectFiles {
+                    selected_size: 42,
+                    received: req.selected.len() as u64,
+                })
+                .and_then(|_| send_statuses(&mut comm, &server.statuses))
+            }
+            Msg::Report(req) => {
+                server.log.push(format!("report {}", req.offset));
+                let encoded = encoded_report
+                    .get_or_insert_with(|| ResponseReport::encode_report(server.report.as_ref()));
+                comm.report(ResponseReport::chunk(encoded, req.offset, PAGE_SIZE).unwrap())
+            }
+            Msg::Wipe(req) => {
+                server.log.push(format!(
+                    "wipe {} {} {:?}",
+                    req.id,
+                    req.quick,
+                    FsType::try_from(req.fstype).unwrap()
+                ));
+                comm.wipe(ResponseWipe {})
+                    .and_then(|_| send_statuses(&mut comm, &server.statuses))
+            }
+            Msg::ImgDisk(req) => {
+                server.log.push(format!("imgdisk {}", req.id));
+                comm.imgdisk(proto::usbsas::ResponseImgDisk {})
+                    .and_then(|_| send_statuses(&mut comm, &server.statuses))
+            }
+            Msg::End(_) => {
+                server.log.push("end".into());
+                let _ = comm.end();
+                break;
+            }
+            Msg::GetAttr(_) => comm.error("unexpected"),
+        };
+        if res.is_err() {
+            break;
+        }
+    }
+}
+
+fn usb(id: u64, is_src: bool, is_dst: bool) -> proto::common::Device {
+    proto::common::Device {
+        device: Some(Dev::Usb(UsbDevice {
+            busnum: 1,
+            devnum: id as u32,
+            manufacturer: "Manufacturer".into(),
+            description: format!("Key {id}"),
+            is_src,
+            is_dst,
+            ..Default::default()
+        })),
+        id,
+    }
+}
+
+fn network(id: u64, is_src: bool, is_dst: bool) -> proto::common::Device {
+    proto::common::Device {
+        device: Some(Dev::Network(Network {
+            url: "http://127.0.0.1:8042/api".into(),
+            title: format!("Net {id}"),
+            is_src,
+            is_dst,
+            ..Default::default()
+        })),
+        id,
+    }
+}
+
+fn file(path: &str, ftype: FileType) -> FileInfo {
+    FileInfo {
+        path: path.into(),
+        ftype: ftype.into(),
+        size: 10,
+        timestamp: 0,
+    }
+}
+
+fn report(transfer_id: &str) -> TransferReport {
+    TransferReport {
+        title: format!("transfer_20251201120000000_{transfer_id}"),
+        datetime: "20251201120000000".into(),
+        transfer_id: transfer_id.into(),
+        status: "success".into(),
+        // large enough to be sent in several chunks
+        file_names: (0..10).map(|i| format!("/dir/file_{i}.txt")).collect(),
+        ..Default::default()
+    }
+}
+
+/// Server with a source and a destination USB device, a single partition
+/// with `/a.txt` and `/dir` (holding 10 files), and an operation reading the
+/// source then writing the destination.
+fn server() -> Server {
+    let mut dir: Vec<FileInfo> = (0..10)
+        .map(|i| file(&format!("/dir/file_{i}.txt"), FileType::Regular))
+        .collect();
+    dir.push(file("/dir/sub", FileType::Directory));
+    Server {
+        devices: vec![usb(1, true, false), usb(2, false, true)],
+        userid: Some("alice".into()),
+        partitions: vec![PartitionInfo {
+            size: 1 << 20,
+            start: 2048,
+            ptype: 0xb,
+            name_str: "KEY".into(),
+            type_str: "FAT".into(),
+        }],
+        dirs: HashMap::from([
+            (
+                "/".into(),
+                vec![
+                    file("/a.txt", FileType::Regular),
+                    file("/dir", FileType::Directory),
+                ],
+            ),
+            ("/dir".into(), dir),
+            ("/dir/sub".into(), vec![]),
+        ]),
+        statuses: vec![
+            ProtoStatus::ReadSrc,
+            ProtoStatus::WriteDst,
+            ProtoStatus::AllDone,
+        ],
+        report: Some(report("0123abcd")),
+        ..Default::default()
+    }
+}
+
+// Client
+
+/// Client connected (or connecting) to a fake server, in a temporary
+/// directory.
+struct Client {
+    gui: GUI,
+    server: Shared,
+    thread: Option<JoinHandle<()>>,
+    dir: tempfile::TempDir,
+}
+
+impl Client {
+    /// Client with the configuration `config` (`REPORTS` replaced by the
+    /// report directory), the server isn't started.
+    fn with_config(server: Server, config: &str) -> Self {
+        let dir = tempfile::TempDir::new().unwrap();
+        let reports = dir.path().join("reports").display().to_string();
+        let config = conf_parse(&config.replace("REPORTS", &reports)).unwrap();
+        let socket = dir.path().join("usbsas.sock").display().to_string();
+        Client {
+            gui: GUI::build(config, socket, false, false),
+            server: Arc::new(StdMutex::new(server)),
+            thread: None,
+            dir,
+        }
+    }
+
+    /// Client connected to a server answering as `server`.
+    fn new(server: Server) -> Self {
+        let mut client = Self::with_config(
+            server,
+            "[report]\nwrite_dest = false\nwrite_local = \"REPORTS\"\n",
+        );
+        client.start_server();
+        client.run(Message::Tick(Instant::now()));
+        assert!(matches!(client.gui.state, State::Init));
+        client
+    }
+
+    fn start_server(&mut self) {
+        // left by the previous server
+        let _ = fs::remove_file(&self.gui.socket_path);
+        let listener = UnixListener::bind(&self.gui.socket_path).unwrap();
+        let server = self.server.clone();
+        self.thread = Some(thread::spawn(move || serve(listener, server)));
+    }
+
+    /// Give `message` to the client, then the messages produced by the tasks
+    /// it returns, until there is nothing left to do.
+    fn run(&mut self, message: Message) {
+        let mut queue = VecDeque::from([message]);
+        while let Some(message) = queue.pop_front() {
+            for message in run_task(self.gui.update(message)) {
+                queue.push_back(message);
+            }
+        }
+    }
+
+    fn tick(&mut self) {
+        self.run(Message::Tick(Instant::now()));
+    }
+
+    /// Requests received by the server, cleared.
+    fn log(&self) -> Vec<String> {
+        std::mem::take(&mut self.server.lock().unwrap().log)
+    }
+
+    fn server(&self) -> std::sync::MutexGuard<'_, Server> {
+        self.server.lock().unwrap()
+    }
+
+    fn reports(&self) -> PathBuf {
+        self.dir.path().join("reports")
+    }
+
+    /// Select USB source 1 and destination 2 and open the partition.
+    fn open_source(&mut self) {
+        self.tick();
+        assert!(matches!(self.gui.state, State::DevSelect));
+        self.run(Message::SrcSelect(1));
+        self.run(Message::DstSelect(2));
+        self.run(Message::Ok);
+        assert!(
+            matches!(self.gui.state, State::ReadDir(ref files) if files.len() == 2),
+            "{:?}",
+            self.gui.state
+        );
+    }
+
+    /// End the session (`Nok` or `Ok` once done): `End` is sent and the
+    /// client waits for the next server.
+    fn reset(&mut self) {
+        self.run(Message::Reset);
+        assert!(matches!(self.gui.state, State::Connect));
+        assert!(self.gui.comm.is_none());
+        assert_eq!(self.log().last().map(String::as_str), Some("end"));
+        self.join();
+    }
+
+    fn join(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap();
+        }
+    }
+}
+
+/// Messages produced by `task`, which must be done in 10 seconds.
+fn run_task(task: Task<Message>) -> Vec<Message> {
+    let Some(stream) = into_stream(task) else {
+        return Vec::new();
+    };
+    let actions = smol::block_on(stream.collect::<Vec<_>>().or(async {
+        Timer::after(Duration::from_secs(10)).await;
+        panic!("task blocked");
+    }));
+    actions
+        .into_iter()
+        .filter_map(|action| match action {
+            Action::Output(message) => Some(message),
+            _ => None,
+        })
+        .collect()
+}
+
+fn selected(gui: &GUI) -> Vec<&str> {
+    let mut selected: Vec<&str> = gui.selected.iter().map(String::as_str).collect();
+    selected.sort();
+    selected
+}
+
+// Connection and devices
+
+#[test]
+fn connect_waits_for_server() {
+    let mut client = Client::with_config(Server::default(), "");
+    assert!(matches!(client.gui.state, State::Connect));
+    client.tick();
+    client.tick();
+    assert!(matches!(client.gui.state, State::Connect));
+    client.start_server();
+    client.tick();
+    assert!(matches!(client.gui.state, State::Init));
+    client.reset();
+}
+
+#[test]
+fn sandbox_on_first_tick() {
+    let gui = GUI::build(conf_parse("").unwrap(), "/nonexistent".into(), true, false);
+    assert!(matches!(gui.state, State::Sandbox));
+}
+
+#[test]
+fn devices_polling() {
+    let mut client = Client::new(Server {
+        devices: vec![network(10, false, true)],
+        ..server()
+    });
+    // only a network: still waiting for a USB device
+    client.tick();
+    assert!(matches!(client.gui.state, State::Init));
+    assert_eq!(client.gui.devices.len(), 1);
+    client.server().devices.push(usb(1, true, true));
+    client.tick();
+    assert!(matches!(client.gui.state, State::DevSelect));
+    assert_eq!(client.gui.devices.len(), 2);
+    // unplugged
+    client.server().devices.truncate(1);
+    client.tick();
+    assert!(matches!(client.gui.state, State::Init));
+    assert_eq!(client.log(), ["devices"; 3]);
+
+    // requests don't pile up while the server is slow to answer
+    let pending = client.gui.update(Message::Devices);
+    assert!(client.gui.polling);
+    assert!(into_stream(client.gui.update(Message::Devices)).is_none());
+    assert!(into_stream(client.gui.update(Message::Tick(Instant::now()))).is_none());
+    for message in run_task(pending) {
+        client.run(message);
+    }
+    assert!(!client.gui.polling);
+    assert_eq!(client.log(), ["devices"]);
+    client.reset();
+}
+
+#[test]
+fn devices_without_device_skipped() {
+    let devices = devices_from_proto(vec![
+        usb(1, true, false),
+        proto::common::Device {
+            device: None,
+            id: 2,
+        },
+        network(3, false, true),
+    ]);
+    assert_eq!(devices.keys().copied().collect::<Vec<_>>(), [1, 3]);
+}
+
+#[test]
+fn source_destination_selection() {
+    let mut client = Client::new(Server {
+        devices: vec![
+            usb(1, true, true),
+            usb(2, true, true),
+            network(3, true, false),
+            network(4, false, true),
+        ],
+        ..server()
+    });
+    client.tick();
+    let gui = &mut client.gui;
+    let _ = gui.update(Message::SrcSelect(1));
+    let _ = gui.update(Message::DstSelect(2));
+    assert_eq!((gui.src_id, gui.dst_id), (Some(1), Some(2)));
+    // the same device can't be both
+    let _ = gui.update(Message::SrcSelect(2));
+    assert_eq!((gui.src_id, gui.dst_id), (Some(2), None));
+    let _ = gui.update(Message::DstSelect(2));
+    assert_eq!((gui.src_id, gui.dst_id), (None, Some(2)));
+    // network to network isn't supported
+    let _ = gui.update(Message::DstSelect(4));
+    let _ = gui.update(Message::SrcSelect(3));
+    assert_eq!((gui.src_id, gui.dst_id), (Some(3), None));
+    let _ = gui.update(Message::DstSelect(4));
+    assert_eq!((gui.src_id, gui.dst_id), (None, Some(4)));
+    let _ = gui.update(Message::SrcSelect(1));
+    assert_eq!((gui.src_id, gui.dst_id), (Some(1), Some(4)));
+    // Nok clears the selection
+    let _ = gui.update(Message::Nok);
+    assert_eq!((gui.src_id, gui.dst_id), (None, None));
+    assert!(matches!(gui.state, State::DevSelect));
+    // Ok without both does nothing
+    let _ = gui.update(Message::SrcSelect(1));
+    client.run(Message::Ok);
+    assert!(matches!(client.gui.state, State::DevSelect));
+    assert_eq!(client.log(), ["devices", "userid"]);
+    client.reset();
+}
+
+// Transfers
+
+#[test]
+fn usb_transfer() {
+    let mut client = Client::new(server());
+    client.open_source();
+    assert_eq!(
+        client.log(),
+        [
+            "devices",
+            "userid",
+            "inittransfer 1 2 Some(0) None",
+            "partitions",
+            "openpartition 0",
+            "readdir / 0",
+        ]
+    );
+    assert_eq!(client.gui.userid.as_deref(), Some("alice"));
+    assert_eq!(client.gui.current_dir, "/");
+
+    // browse: the listing comes in several pages
+    client.run(Message::ReadDir("/dir".into()));
+    assert!(matches!(client.gui.state, State::ReadDir(ref files) if files.len() == 11));
+    assert_eq!(client.gui.current_files.len(), 11);
+    assert!(client.log().len() > 2);
+    client.run(Message::SelectFile("/dir/file_3.txt".into()));
+    client.run(Message::PreviousDir);
+    assert_eq!(client.gui.current_dir, "/");
+    client.run(Message::SelectFile("/a.txt".into()));
+    client.log();
+
+    // copy, status, report
+    client.run(Message::Ok);
+    assert!(matches!(client.gui.state, State::Done));
+    let log = client.log();
+    assert_eq!(log[0], r#"selectfiles ["/a.txt", "/dir/file_3.txt"]"#);
+    assert!(log[1..].iter().all(|line| line.starts_with("report ")));
+    assert!(log.len() > 2, "report in a single chunk: {log:?}");
+    assert_eq!(
+        client.gui.seen_status.iter().copied().collect::<Vec<_>>(),
+        [
+            ProtoStatus::ReadSrc,
+            ProtoStatus::WriteDst,
+            ProtoStatus::AllDone
+        ]
+    );
+    assert_eq!(client.gui.report, Some(report("0123abcd")));
+
+    // report saved locally
+    let path = client
+        .reports()
+        .join("usbsas_report_20251201120000000_0123abcd.json");
+    let saved: serde_json::Value = serde_json::from_reader(File::open(path).unwrap()).unwrap();
+    assert_eq!(saved, serde_json::to_value(report("0123abcd")).unwrap());
+
+    // Ok: end of the session, everything is cleared for the next one
+    let generation = client.gui.generation;
+    client.run(Message::Ok);
+    assert!(matches!(client.gui.state, State::Connect));
+    assert_eq!(client.gui.generation, generation + 1);
+    assert_eq!(client.log(), ["end"]);
+    assert!(client.gui.selected.is_empty());
+    assert!(client.gui.report.is_none());
+    assert!(client.gui.userid.is_none());
+    assert!(client.gui.seen_status.is_empty());
+    assert_eq!((client.gui.src_id, client.gui.dst_id), (None, None));
+    client.join();
+}
+
+#[test]
+fn usb_transfer_fstype() {
+    let mut client = Client::new(server());
+    client.run(Message::FsTypeSelect(FsType::Exfat));
+    client.open_source();
+    assert!(client.log().contains(&format!(
+        "inittransfer 1 2 Some({}) None",
+        FsType::Exfat as i32
+    )));
+    client.reset();
+    assert_eq!(client.gui.fstype, FsType::Ntfs);
+}
+
+#[test]
+fn several_partitions() {
+    let mut partitions = server().partitions;
+    partitions.push(PartitionInfo {
+        start: 4096,
+        name_str: "OTHER".into(),
+        ..partitions[0].clone()
+    });
+    let mut client = Client::new(Server {
+        partitions,
+        ..server()
+    });
+    client.tick();
+    client.run(Message::SrcSelect(1));
+    client.run(Message::DstSelect(2));
+    client.run(Message::Ok);
+    assert!(matches!(client.gui.state, State::PartSelect(ref parts) if parts.len() == 2));
+    client.log();
+    client.run(Message::PartSelect(1));
+    assert!(matches!(client.gui.state, State::ReadDir(_)));
+    assert_eq!(client.log()[0], "openpartition 1");
+    client.reset();
+}
+
+#[test]
+fn network_source() {
+    let mut client = Client::new(Server {
+        devices: vec![network(3, true, false), usb(2, false, true)],
+        statuses: vec![
+            ProtoStatus::DlSrc,
+            ProtoStatus::WriteDst,
+            ProtoStatus::AllDone,
+        ],
+        ..server()
+    });
+    client.tick();
+    client.run(Message::SrcSelect(3));
+    client.run(Message::DstSelect(2));
+    client.run(Message::Ok);
+    assert!(matches!(client.gui.state, State::DownloadPin));
+    for digit in [1, 2, 3, 4] {
+        client.run(Message::UserInput(digit));
+    }
+    client.run(Message::ClearInput(false));
+    assert_eq!(client.gui.download_pin.as_deref(), Some("123"));
+    client.run(Message::ClearInput(true));
+    assert_eq!(client.gui.download_pin, None);
+    for digit in [9, 0, 5] {
+        client.run(Message::UserInput(digit));
+    }
+    client.log();
+    client.run(Message::Ok);
+    assert!(matches!(client.gui.state, State::Done));
+    let log = client.log();
+    assert_eq!(log[0], r#"inittransfer 3 2 Some(0) Some("905")"#);
+    assert!(log[1..].iter().all(|line| line.starts_with("report ")));
+    assert!(client.gui.seen_status.contains(&ProtoStatus::DlSrc));
+    client.reset();
+    assert_eq!(client.gui.download_pin, None);
+}
+
+#[test]
+fn user_identification() {
+    let mut client = Client::new(Server {
+        userid: None,
+        ..server()
+    });
+    client.tick();
+    client.run(Message::SrcSelect(1));
+    client.run(Message::DstSelect(2));
+    client.run(Message::Ok);
+    assert!(matches!(client.gui.state, State::UserID));
+    // asked again on each tick
+    client.tick();
+    assert!(matches!(client.gui.state, State::UserID));
+    assert_eq!(client.log(), ["devices", "userid", "userid"]);
+    // once identified, the transfer goes on
+    client.server().userid = Some("bob".into());
+    client.tick();
+    assert!(matches!(client.gui.state, State::ReadDir(_)));
+    assert_eq!(client.gui.userid.as_deref(), Some("bob"));
+    assert_eq!(
+        client.log()[..2],
+        ["userid", "inittransfer 1 2 Some(0) None"]
+    );
+    client.reset();
+}
+
+#[test]
+fn user_identification_cancelled() {
+    let mut client = Client::new(Server {
+        userid: None,
+        ..server()
+    });
+    client.tick();
+    client.run(Message::SrcSelect(1));
+    client.run(Message::DstSelect(2));
+    client.run(Message::Ok);
+    assert!(matches!(client.gui.state, State::UserID));
+    client.run(Message::Nok);
+    assert!(matches!(client.gui.state, State::Init));
+    assert_eq!((client.gui.src_id, client.gui.dst_id), (None, None));
+    client.reset();
+}
+
+#[test]
+fn errors_end_the_session() {
+    let mut client = Client::new(Server {
+        init_error: Some("can't open the device".into()),
+        ..server()
+    });
+    client.tick();
+    client.run(Message::SrcSelect(1));
+    client.run(Message::DstSelect(2));
+    client.run(Message::Ok);
+    assert!(
+        matches!(client.gui.state, State::Error(ref err) if err.contains("can't open the device")),
+        "{:?}",
+        client.gui.state
+    );
+    assert!(!client.gui.busy);
+    client.log();
+    // Nok ends the session
+    client.run(Message::Nok);
+    assert!(matches!(client.gui.state, State::Connect));
+    assert_eq!(client.log(), ["end"]);
+    client.join();
+}
+
+#[test]
+fn readdir_error() {
+    let mut client = Client::new(server());
+    client.open_source();
+    client.run(Message::ReadDir("/missing".into()));
+    assert!(matches!(client.gui.state, State::Error(ref err) if err.contains("no such directory")));
+    client.reset();
+}
+
+#[test]
+fn server_gone_during_status() {
+    let mut client = Client::new(Server {
+        // the server stops without AllDone
+        statuses: vec![ProtoStatus::ReadSrc],
+        ..server()
+    });
+    client.open_source();
+    client.run(Message::SelectFile("/a.txt".into()));
+    client.run(Message::Ok);
+    assert!(
+        matches!(client.gui.state, State::Status(Status::Error(_))),
+        "{:?}",
+        client.gui.state
+    );
+    assert!(client.gui.seen_status.contains(&ProtoStatus::ReadSrc));
+    client.run(Message::Nok);
+    assert!(matches!(client.gui.state, State::Connect));
+    client.join();
+}
+
+// Tools
+
+#[test]
+fn wipe() {
+    let mut client = Client::new(Server {
+        devices: vec![usb(2, false, true)],
+        statuses: vec![ProtoStatus::Wipe, ProtoStatus::AllDone],
+        report: None,
+        ..server()
+    });
+    client.tick();
+    client.run(Message::Tools);
+    client.run(Message::Wipe(false));
+    client.run(Message::FsTypeSelect(FsType::Fat));
+    client.run(Message::DstSelect(2));
+    client.log();
+    client.run(Message::Ok);
+    assert!(matches!(client.gui.state, State::Done));
+    assert_eq!(client.gui.status_title.as_deref(), Some("wipe_title"));
+    assert_eq!(client.log(), ["wipe 2 false Fat", "report 0"]);
+    assert!(client.gui.report.is_none());
+    assert_eq!(fs::read_dir(client.reports()).unwrap().count(), 0);
+    client.reset();
+    assert!(client.gui.status_title.is_none());
+}
+
+#[test]
+fn wipe_without_device() {
+    let mut client = Client::new(server());
+    client.run(Message::Wipe(true));
+    client.run(Message::Ok);
+    assert!(matches!(client.gui.state, State::Wipe(true)));
+    client.run(Message::Nok);
+    assert!(matches!(client.gui.state, State::Init));
+    assert!(client.log().is_empty());
+    client.reset();
+}
+
+#[test]
+fn disk_image() {
+    let mut client = Client::new(Server {
+        statuses: vec![ProtoStatus::DiskImg, ProtoStatus::AllDone],
+        report: Some(report("img")),
+        ..server()
+    });
+    client.tick();
+    client.run(Message::DiskImg);
+    client.run(Message::SrcSelect(1));
+    client.log();
+    client.run(Message::Ok);
+    assert!(matches!(client.gui.state, State::Done));
+    assert_eq!(client.log()[0], "imgdisk 1");
+    assert_eq!(client.gui.status_title.as_deref(), Some("diskimg"));
+    assert!(
+        client
+            .reports()
+            .join("usbsas_report_20251201120000000_img.json")
+            .exists()
+    );
+    client.reset();
+}
+
+// Reports
+
+#[test]
+fn report_file_name_from_server() {
+    // the name can't be a path
+    let mut client = Client::new(Server {
+        report: Some(TransferReport {
+            datetime: "../../2025".into(),
+            ..report("../x/y z")
+        }),
+        ..server()
+    });
+    client.open_source();
+    client.run(Message::SelectFile("/a.txt".into()));
+    client.run(Message::Ok);
+    assert!(matches!(client.gui.state, State::Done));
+    let names: Vec<String> = fs::read_dir(client.reports())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(names, ["usbsas_report_______2025____x_y_z.json"]);
+    assert!(!client.dir.path().join("x").exists());
+    client.reset();
+}
+
+#[test]
+fn report_directory_created() {
+    let client = Client::with_config(
+        server(),
+        "[report]\nwrite_dest = false\nwrite_local = \"REPORTS\"\n",
+    );
+    assert!(client.reports().is_dir());
+}
+
+#[test]
+fn report_not_written_without_write_local() {
+    let mut client = Client::with_config(server(), "");
+    client.start_server();
+    client.tick();
+    client.open_source();
+    client.run(Message::SelectFile("/a.txt".into()));
+    client.run(Message::Ok);
+    assert!(matches!(client.gui.state, State::Done));
+    assert!(!client.reports().exists());
+    client.reset();
+}
+
+// Sessions
+
+#[test]
+fn stale_responses_dropped() {
+    let mut client = Client::new(server());
+    client.tick();
+    // a request of the session is in flight when it's reset
+    let pending = client.gui.update(Message::UserID);
+    assert!(client.gui.busy);
+    let old = client.gui.generation;
+    client.reset();
+    assert!(!client.gui.busy);
+    client.start_server();
+    client.tick();
+    // its response, and statuses of the old session, are dropped
+    client.run(Message::Response(old, Response::UserId(Ok("old".into()))));
+    client.run(Message::Response(
+        old,
+        Response::InitTransfer(Err("old error".into())),
+    ));
+    assert!(client.gui.userid.is_none());
+    assert!(matches!(client.gui.state, State::Init));
+    client.gui.state = State::Status(Status::init());
+    client.run(Message::Status(old, Status::Error("old".into())));
+    assert!(matches!(
+        client.gui.state,
+        State::Status(Status::Progress(_))
+    ));
+    drop(pending);
+    client.gui.state = State::Init;
+    client.reset();
+}
+
+#[test]
+fn reset_done_of_older_reset_ignored() {
+    let mut client = Client::new(server());
+    let first = client.gui.reset();
+    let second = client.gui.reset();
+    // the first one ends the session
+    for message in run_task(first) {
+        client.run(message);
+    }
+    assert!(matches!(client.gui.state, State::Init));
+    for message in run_task(second) {
+        client.run(message);
+    }
+    assert!(matches!(client.gui.state, State::Connect));
+    client.join();
+}
+
+#[test]
+fn busy_ignores_requests() {
+    let mut client = Client::new(server());
+    client.open_source();
+    client.log();
+    // double click on a directory
+    let pending = client.gui.update(Message::ReadDir("/dir".into()));
+    assert!(client.gui.busy);
+    for message in [
+        Message::ReadDir("/dir".into()),
+        Message::Ok,
+        Message::PreviousDir,
+        Message::ListFiles,
+        Message::UserID,
+    ] {
+        assert!(into_stream(client.gui.update(message)).is_none());
+    }
+    for message in run_task(pending) {
+        client.run(message);
+    }
+    assert!(!client.gui.busy);
+    assert!(
+        client
+            .log()
+            .iter()
+            .all(|line| line.starts_with("readdir /dir"))
+    );
+    client.reset();
+}
+
+#[test]
+fn requests_without_connection() {
+    let mut client = Client::with_config(server(), "");
+    client.gui.state = State::DevSelect;
+    client.run(Message::UserID);
+    assert!(matches!(client.gui.state, State::Error(ref err) if err == "not connected"));
+}
+
+#[test]
+fn drop_ends_the_session() {
+    let mut client = Client::new(server());
+    let Client { gui, thread, .. } = &mut client;
+    let gui = std::mem::replace(
+        gui,
+        GUI::build(conf_parse("").unwrap(), "/nonexistent".into(), false, false),
+    );
+    drop(gui);
+    thread.take().unwrap().join().unwrap();
+    assert_eq!(client.log(), ["end"]);
+}
+
+// File selection
+
+/// Client browsing `/dir` (`/dir/file_0.txt`... `/dir/file_9.txt`,
+/// `/dir/sub`).
+fn browsing_dir() -> Client {
+    let mut client = Client::new(server());
+    client.open_source();
+    client.run(Message::ReadDir("/dir".into()));
+    client
+}
+
+#[test]
+fn select_all_files_selects_directory() {
+    let mut client = browsing_dir();
+    let files = client.gui.current_files.clone();
+    for file in &files[..10] {
+        client.run(Message::SelectFile(file.clone()));
+        assert!(!client.gui.selected.contains("/dir"));
+    }
+    client.run(Message::SelectFile("/dir/sub".into()));
+    assert!(client.gui.selected.contains("/dir"));
+    assert_eq!(client.gui.selected.len(), 12);
+    // unselecting one unselects the directory
+    client.run(Message::UnSelectFile("/dir/file_0.txt".into()));
+    assert!(!client.gui.selected.contains("/dir"));
+    assert_eq!(client.gui.selected.len(), 10);
+    client.reset();
+}
+
+#[test]
+fn select_all_unselect_all() {
+    let mut client = browsing_dir();
+    let files = client.gui.current_files.clone();
+    client.run(Message::SelectAll(files.clone()));
+    assert_eq!(client.gui.selected.len(), 12);
+    assert!(client.gui.selected.contains("/dir"));
+    client.run(Message::UnselectAll(files));
+    assert!(client.gui.selected.is_empty());
+    client.reset();
+}
+
+#[test]
+fn selected_directory_selects_its_content() {
+    let mut client = Client::new(server());
+    client.open_source();
+    client.run(Message::SelectFile("/dir".into()));
+    client.run(Message::ReadDir("/dir".into()));
+    assert_eq!(client.gui.selected.len(), 12);
+    // unselecting a file unselects its parents
+    client.run(Message::UnSelectFile("/dir/file_5.txt".into()));
+    assert!(!client.gui.selected.contains("/dir"));
+    assert_eq!(client.gui.selected.len(), 10);
+    client.reset();
+}
+
+#[test]
+fn unselect_directory_unselects_its_content() {
+    let mut client = browsing_dir();
+    client.gui.selected = [
+        "/",
+        "/dir",
+        "/dir/sub",
+        "/dir/sub/x",
+        "/dir/file_1.txt",
+        "/dirx",
+        "/a.txt",
+    ]
+    .iter()
+    .map(|path| path.to_string())
+    .collect();
+    client.run(Message::UnSelectFile("/dir".into()));
+    // "/dirx" isn't in "/dir"
+    assert_eq!(selected(&client.gui), ["/a.txt", "/dirx"]);
+    client.reset();
+}
+
+#[test]
+fn previous_dir() {
+    let mut client = Client::new(server());
+    client.open_source();
+    client.run(Message::ReadDir("/dir/sub".into()));
+    assert_eq!(client.gui.current_dir, "/dir/sub");
+    for parent in ["/dir", "/", "/"] {
+        client.run(Message::PreviousDir);
+        assert_eq!(client.gui.current_dir, parent);
+    }
+    client.reset();
+}
+
+#[test]
+fn empty_directory_not_selected() {
+    let mut client = Client::new(server());
+    client.open_source();
+    client.run(Message::ReadDir("/dir/sub".into()));
+    assert!(client.gui.current_files.is_empty());
+    assert!(client.gui.selected.is_empty());
+    client.reset();
+}
+
+#[test]
+fn max_depth_reached() {
+    let mut client = Client::new(Server {
+        max_depth: vec!["/dir".into()],
+        ..server()
+    });
+    client.open_source();
+    // the user stays in the current directory, warned
+    client.run(Message::ReadDir("/dir".into()));
+    assert_eq!(client.gui.current_dir, "/");
+    assert_eq!(client.gui.max_depth_warning.as_deref(), Some("/dir"));
+    // opening another directory clears the warning
+    client.run(Message::ReadDir("/".into()));
+    assert!(client.gui.max_depth_warning.is_none());
+    client.reset();
+}
+
+// Translations
+
+/// Keys used by the interface: literals and the keys built from states.
+fn i18n_keys() -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
+    for source in [
+        include_str!("lib.rs"),
+        include_str!("update.rs"),
+        include_str!("view.rs"),
+    ] {
+        for (pattern, end) in [
+            ("i18n_txt(\"", '"'),
+            ("State::Wait(\"", '"'),
+            ("status_title = Some(\"", '"'),
+        ] {
+            for part in source.split(pattern).skip(1) {
+                keys.insert(part.split(end).next().unwrap().to_string());
+            }
+        }
+    }
+    for i in 1..=view::FAQ_COUNT {
+        keys.insert(format!("faq{i}"));
+        keys.insert(format!("faqr{i}"));
+    }
+    for status in 0.. {
+        let Ok(status) = ProtoStatus::try_from(status) else {
+            break;
+        };
+        keys.insert(status.as_str_name().to_lowercase());
+    }
+    keys
+}
+
+#[test]
+fn translations() {
+    let gui = GUI::build(conf_parse("").unwrap(), "/nonexistent".into(), false, false);
+    let keys = i18n_keys();
+    assert!(keys.len() > 50, "{keys:?}");
+    for lang in LANGS {
+        let translations = &gui.i18n[lang];
+        for key in &keys {
+            assert!(translations.contains_key(key), "{lang:?}: no '{key}'");
+        }
+        // every translation has the keys of the others
+        for other in LANGS {
+            for key in gui.i18n[other].keys() {
+                assert!(translations.contains_key(key), "{lang:?}: no '{key}'");
+            }
+        }
+    }
+    // the questions displayed are all the questions translated
+    let faq = format!("faq{}", view::FAQ_COUNT + 1);
+    assert!(!gui.i18n[&LANG::EN].contains_key(&faq));
+}
+
+#[test]
+fn config_lang() {
+    for (lang, expected) in [
+        (None, LANG::EN),
+        (Some("en"), LANG::EN),
+        (Some("fr"), LANG::FR),
+    ] {
+        let config = lang.map_or(String::new(), |lang| format!("lang = \"{lang}\""));
+        let gui = GUI::build(
+            conf_parse(&config).unwrap(),
+            "/nonexistent".into(),
+            false,
+            false,
+        );
+        assert_eq!(gui.lang, expected);
+    }
+}
+
+#[test]
+#[should_panic(expected = "Unsupported lang")]
+fn config_unsupported_lang() {
+    GUI::build(
+        conf_parse("lang = \"de\"").unwrap(),
+        "/nonexistent".into(),
+        false,
+        false,
+    );
+}

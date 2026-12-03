@@ -21,6 +21,9 @@ use iced::{
 use sysinfo::System;
 use usbsas_proto::common::FileType;
 
+/// Number of questions of the FAQ, `faq<N>` and `faqr<N>` in the translations.
+pub(crate) const FAQ_COUNT: usize = 5;
+
 impl GUI {
     /// iced view function. The window is made of a top menu (tools, FAQ,
     /// language, hostname), a body depending on the current `State`, a
@@ -200,7 +203,7 @@ impl GUI {
             }
             State::Faq => {
                 let mut col = Column::new();
-                for i in 1..5 {
+                for i in 1..=FAQ_COUNT {
                     col = col
                         .push(
                             Row::new()
