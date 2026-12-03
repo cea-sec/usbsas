@@ -314,7 +314,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             USBSAS_BIN_PATH,
         ]),
         Some(&["/dev/bus/usb", "/dev/uinput"]),
-        Some(&[USBSAS_BIN_PATH]),
+        // hid-user and its dynamic loader
+        Some(&[USBSAS_BIN_PATH, "/lib", "/usr/lib"]),
         None,
         None,
     )?;

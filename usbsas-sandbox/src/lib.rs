@@ -125,14 +125,14 @@ pub fn landlock(
     if let Some(paths) = paths_ro {
         ruleset = ruleset.add_rules(path_beneath_rules(
             paths,
-            AccessFs::from_read(landlock::ABI::V2),
+            AccessFs::from_read(landlock::ABI::V2) & !AccessFs::Execute,
         ))?;
     }
 
     if let Some(paths) = paths_rw {
         ruleset = ruleset.add_rules(path_beneath_rules(
             paths,
-            AccessFs::from_all(landlock::ABI::V2),
+            AccessFs::from_all(landlock::ABI::V2) & !AccessFs::Execute,
         ))?;
     }
 
