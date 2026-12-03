@@ -62,3 +62,4 @@ opt-level = 3
 
 [patch.crates-io]
 ntfs = { git = "https://github.com/losynix/ntfs", branch = "dont-panic" }
+fscommon = { git = "https://github.com/rafalh/rust-fscommon", rev = "89706258032efff88689f6083510ed34b845fe46" }
