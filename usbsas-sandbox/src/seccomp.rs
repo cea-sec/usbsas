@@ -105,43 +105,18 @@ pub(crate) fn new_context_with_common_rules(
         ],
     )?;
 
-    // Allow mmap (for NULL addr only)
-    ctx.set_rule_for_syscall(
-        Action::Allow,
+    // Allow mmap (for NULL addr only), without PROT_EXEC
+    allow_without_exec(
+        &mut ctx,
         #[cfg(not(target_arch = "arm"))]
         Syscall::mmap,
         #[cfg(target_arch = "arm")]
         Syscall::mmap2,
         &[Comparator::new(0, Cmp::Eq, 0, None)],
     )?;
-    // Disallow mmap with PROT_EXEC
-    ctx.set_rule_for_syscall(
-        Action::KillThread,
-        #[cfg(not(target_arch = "arm"))]
-        Syscall::mmap,
-        #[cfg(target_arch = "arm")]
-        Syscall::mmap2,
-        &[Comparator::new(
-            2,
-            Cmp::MaskedEq,
-            libc::PROT_EXEC as u64,
-            Some(libc::PROT_EXEC as u64),
-        )],
-    )?;
 
-    // Allow mremap
+    // Allow mremap, it keeps the protection of the mapping
     ctx.allow_syscall(Syscall::mremap)?;
-    // but disallow with PROT_EXEC
-    ctx.set_rule_for_syscall(
-        Action::KillThread,
-        Syscall::mremap,
-        &[Comparator::new(
-            2,
-            Cmp::MaskedEq,
-            libc::PROT_EXEC as u64,
-            Some(libc::PROT_EXEC as u64),
-        )],
-    )?;
 
     // Allow more syscalls
     ctx.allow_syscall(Syscall::rt_sigprocmask)?;
@@ -162,6 +137,25 @@ pub(crate) fn new_context_with_common_rules(
     ctx.allow_syscall(Syscall::fcntl)?;
 
     Ok(ctx)
+}
+
+/// Allow `syscall` (`mmap` or `mprotect`, whose third argument is the memory
+/// protection) without `PROT_EXEC`, if `comparators` also match. The process
+/// is killed otherwise.
+pub(crate) fn allow_without_exec(
+    ctx: &mut Context,
+    syscall: Syscall,
+    comparators: &[Comparator],
+) -> Result<()> {
+    let mut comparators = comparators.to_vec();
+    comparators.push(Comparator::new(
+        2,
+        Cmp::MaskedEq,
+        libc::PROT_EXEC as u64,
+        Some(0),
+    ));
+    ctx.set_rule_for_syscall(Action::Allow, syscall, &comparators)?;
+    Ok(())
 }
 
 /// Allow what libusb needs to use the device opened as `device_fd`: some

@@ -14,7 +14,8 @@ There is one module per process (`dev2scsi`, `scsi2files`, `files2fs`,
 
 - `read` / `write` / `close` only on the given file descriptors (pipes to the
   parent and children, opened files), plus stdout / stderr for logging,
-- memory allocation, but never with `PROT_EXEC`,
+- memory allocation, but never with `PROT_EXEC` (`mmap`, and `mprotect` when
+  a process needs it, are only allowed without it),
 - a few harmless syscalls (`exit`, `sigaltstack`, `futex`...).
 
 It then adds what the process needs: `lseek` on its file, the `USBDEVFS_*`

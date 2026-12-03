@@ -58,17 +58,7 @@ pub fn seccomp_thread(udev_socket: RawFd, poll_fd: RawFd) -> Result<()> {
     }
 
     // Allow mprotect without PROT_EXEC
-    ctx.allow_syscall(Syscall::mprotect)?;
-    ctx.set_rule_for_syscall(
-        Action::KillThread,
-        Syscall::mprotect,
-        &[Comparator::new(
-            2,
-            Cmp::MaskedEq,
-            libc::PROT_EXEC as u64,
-            Some(libc::PROT_EXEC as u64),
-        )],
-    )?;
+    seccomp::allow_without_exec(&mut ctx, Syscall::mprotect, &[])?;
 
     // Allocator
     ctx.allow_syscall(Syscall::madvise)?;
@@ -93,17 +83,7 @@ pub fn seccomp_scan() -> Result<()> {
     ctx.allow_syscall(Syscall::poll)?;
 
     // Allow mprotect without PROT_EXEC
-    ctx.allow_syscall(Syscall::mprotect)?;
-    ctx.set_rule_for_syscall(
-        Action::KillThread,
-        Syscall::mprotect,
-        &[Comparator::new(
-            2,
-            Cmp::MaskedEq,
-            libc::PROT_EXEC as u64,
-            Some(libc::PROT_EXEC as u64),
-        )],
-    )?;
+    seccomp::allow_without_exec(&mut ctx, Syscall::mprotect, &[])?;
 
     // Read sysfs and the udev database
     ctx.allow_syscall(Syscall::fstat)?;

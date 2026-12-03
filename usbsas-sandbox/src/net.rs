@@ -1,5 +1,5 @@
 use crate::{Result, seccomp};
-use syscallz::{Action, Cmp, Comparator, Syscall};
+use syscallz::Syscall;
 
 /// landlock (see [`crate::landlock`]) and seccomp allowing network access.
 /// TCP connections are restricted to `connect_ports` by landlock.
@@ -78,17 +78,7 @@ pub fn sandbox(
     ctx.allow_syscall(Syscall::writev)?;
 
     // Allow mprotect without PROT_EXEC
-    ctx.allow_syscall(Syscall::mprotect)?;
-    ctx.set_rule_for_syscall(
-        Action::KillThread,
-        Syscall::mprotect,
-        &[Comparator::new(
-            2,
-            Cmp::MaskedEq,
-            libc::PROT_EXEC as u64,
-            Some(libc::PROT_EXEC as u64),
-        )],
-    )?;
+    seccomp::allow_without_exec(&mut ctx, Syscall::mprotect, &[])?;
 
     ctx.load()?;
 
