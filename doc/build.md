@@ -128,6 +128,15 @@ $ docker run -t -u $(id -u):$(id -g) -v $(pwd):/SRC \
       cargo build --release --all
 ```
 
+By default the image installs its Debian packages from the live archive. Release
+builds pass `--build-arg REPRODUCIBLE=1`, which installs them from
+[snapshot.debian.org](https://snapshot.debian.org) at the date the base image was
+built from, so that the build environment can be rebuilt with the same packages:
+
+```shell
+$ docker build --build-arg REPRODUCIBLE=1 -t usbsas-builder:debian -f debian/Dockerfile .
+```
+
 ## <a name="packages">Debian packages</a>
 
 Packages are built with [cargo-deb](https://github.com/kornelski/cargo-deb):

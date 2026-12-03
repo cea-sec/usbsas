@@ -16,7 +16,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build packages and live ISO
         run: |
-          docker build -t usbsas-builder:debian -f debian/Dockerfile . && \
+          docker build --build-arg REPRODUCIBLE=1 \
+            -t usbsas-builder:debian -f debian/Dockerfile . && \
           docker run -t -u $(id -u):$(id -g) -v $(pwd):/SRC  \
             usbsas-builder:debian \
             make -C debian pkgs && \
