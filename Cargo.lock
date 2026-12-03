@@ -6623,6 +6623,7 @@ dependencies = [
  "log",
  "procfs",
  "syscallz",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

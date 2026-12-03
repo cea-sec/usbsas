@@ -165,3 +165,6 @@ pub fn landlock(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
