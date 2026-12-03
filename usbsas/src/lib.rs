@@ -324,7 +324,121 @@ impl Drop for TmpFiles {
 
 #[cfg(test)]
 mod tests {
-    use super::path_depth;
+    use super::{FileInfo, FileStatus, TransferFiles, path_depth, report};
+    use usbsas_proto::common::{FileType, UsbDevice, device::Device};
+
+    fn file(ftype: FileType, size: u64, status: FileStatus, cksum: Option<&str>) -> FileInfo {
+        FileInfo {
+            size,
+            ftype,
+            timestamp: 42,
+            status,
+            cksum: cksum.map(String::from),
+        }
+    }
+
+    #[test]
+    fn transfer_files() {
+        let mut files = TransferFiles::new();
+        files.add("/a", file(FileType::Regular, 1, FileStatus::Unknown, None));
+        files.errors.push("/b".into());
+        files.filtered.push("/c".into());
+        files.depth_exceeded.push("/d".into());
+        for path in ["/a", "/b", "/c", "/d"] {
+            assert!(files.contains(path), "{path}");
+        }
+        assert!(!files.contains("/e"));
+        assert!(!files.contains("a"));
+
+        files.set_error("/a");
+        assert_eq!(files.files["/a"].status, FileStatus::Error);
+        // not added
+        files.set_error("/e");
+        assert!(!files.contains("/e"));
+    }
+
+    #[test]
+    fn report_files() {
+        let mut files = TransferFiles::new();
+        for (path, ftype, status, cksum) in [
+            ("/dir", FileType::Directory, FileStatus::Unknown, None),
+            (
+                "/dir/copied",
+                FileType::Regular,
+                FileStatus::Unknown,
+                Some("aa"),
+            ),
+            ("/clean", FileType::Regular, FileStatus::Clean, Some("bb")),
+            (
+                "/dir/dirty",
+                FileType::Regular,
+                FileStatus::Dirty,
+                Some("cc"),
+            ),
+            ("/failed", FileType::Regular, FileStatus::Error, None),
+            ("/link", FileType::Other, FileStatus::Unknown, None),
+        ] {
+            files.add(path, file(ftype, 10, status, cksum));
+        }
+        files.errors.push("/unreadable".into());
+        files.filtered.push("/__MACOSX".into());
+        files.depth_exceeded.push("/deep".into());
+
+        let report = report(
+            "usbsas_transfer",
+            "success",
+            Some("user".into()),
+            None,
+            None,
+            Some(&files),
+            None,
+        );
+        assert!(report.title.starts_with("usbsas_transfer_"));
+        assert!(report.title.ends_with(&format!("_{}", report.transfer_id)));
+        assert_eq!(report.status, "success");
+        assert_eq!(report.user.as_deref(), Some("user"));
+        // regular files, neither dirty nor in error
+        assert_eq!(report.file_names, ["/clean", "/dir/copied"]);
+        assert_eq!(
+            report.files_info.keys().collect::<Vec<_>>(),
+            ["/clean", "/dir/copied"]
+        );
+        let info = &report.files_info["/dir/copied"];
+        assert_eq!((info.size, info.timestamp), (10, 42));
+        assert_eq!(info.sha256.as_deref(), Some("aa"));
+        assert_eq!(report.rejected, ["dir/dirty"]);
+        assert_eq!(report.errors, ["/unreadable", "/failed"]);
+        assert_eq!(report.filtered, ["/__MACOSX"]);
+        assert_eq!(report.depth_exceeded, ["/deep"]);
+
+        // without files
+        let empty = super::report("t", "error", None, None, None, None, None);
+        assert!(empty.file_names.is_empty() && empty.errors.is_empty());
+    }
+
+    #[test]
+    fn report_devices() {
+        let device = UsbDevice {
+            manufacturer: "vendor".into(),
+            ..Default::default()
+        };
+        let wipe = super::report_wipe(device.clone());
+        assert!(wipe.title.starts_with("wipe_"));
+        assert!(wipe.source.is_some() && wipe.destination.is_none());
+        let img = super::report_diskimg(device.clone());
+        assert!(img.title.starts_with("diskimg_"));
+        assert!(img.source.is_none() && img.destination.is_some());
+        let transfer = report(
+            "t",
+            "success",
+            None,
+            Some(&Device::Usb(device.clone())),
+            Some(&Device::Usb(device)),
+            None,
+            None,
+        );
+        assert!(transfer.source.is_some() && transfer.destination.is_some());
+    }
 
     #[test]
     fn depth() {
