@@ -1,9 +1,9 @@
 [package]
 name = "usbsas-fsrw"
 description = "usbsas-fsrw"
-version = "0.1.5"
-edition = "2024"
-license = "GPL-3.0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 
 [dependencies]
 anyhow = "1.0"

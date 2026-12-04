@@ -1,9 +1,9 @@
 [package]
 name = "usbsas-utils"
 description = "usbsas-utils"
-version = "0.1.4"
-edition = "2024"
-license = "GPL-3.0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 
 [dependencies]
 clap = "4.6"

@@ -1,9 +1,9 @@
 [package]
 name = "usbsas-files2fs"
 description = "usbsas-files2fs"
-version = "0.2.0"
-edition = "2024"
-license = "GPL-3.0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 
 [dependencies]
 bitvec = { version = "1.1", default-features = false, features = ["std"] }

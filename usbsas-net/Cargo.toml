@@ -1,9 +1,9 @@
 [package]
 name = "usbsas-net"
 description = "usbsas-net"
-version = "0.3.2"
-edition = "2024"
-license = "GPL-3.0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 
 [dependencies]
 base64 = { version = "0.23", default-features = false, features = ["std"], optional = true }

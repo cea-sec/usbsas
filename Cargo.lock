@@ -1707,7 +1707,7 @@ dependencies = [
 
 [[package]]
 name = "ff"
-version = "0.1.3"
+version = "0.3.5"
 dependencies = [
  "bindgen 0.73.2",
  "cc",
@@ -3728,7 +3728,7 @@ dependencies = [
 
 [[package]]
 name = "ntfs3g"
-version = "0.2.0"
+version = "0.3.5"
 dependencies = [
  "bindgen 0.73.2",
  "cc",
@@ -6271,7 +6271,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -6301,7 +6301,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-analyzer-server"
-version = "0.3.0"
+version = "0.3.5"
 dependencies = [
  "actix-files",
  "actix-web",
@@ -6343,7 +6343,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-cmdexec"
-version = "0.1.4"
+version = "0.3.5"
 dependencies = [
  "byteorder",
  "log",
@@ -6357,7 +6357,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-comm"
-version = "0.2.2"
+version = "0.3.5"
 dependencies = [
  "byteorder",
  "futures-lite",
@@ -6370,7 +6370,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-config"
-version = "0.2.2"
+version = "0.3.5"
 dependencies = [
  "log",
  "serde",
@@ -6379,7 +6379,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-dev2scsi"
-version = "0.1.4"
+version = "0.3.5"
 dependencies = [
  "bootsector",
  "byteorder",
@@ -6397,7 +6397,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-files2fs"
-version = "0.2.0"
+version = "0.3.5"
 dependencies = [
  "bitvec",
  "fscommon",
@@ -6413,7 +6413,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-files2tar"
-version = "0.1.7"
+version = "0.3.5"
 dependencies = [
  "log",
  "tar",
@@ -6427,7 +6427,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-fs2dev"
-version = "0.1.5"
+version = "0.3.5"
 dependencies = [
  "bitvec",
  "byteorder",
@@ -6444,7 +6444,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-fsrw"
-version = "0.1.5"
+version = "0.3.5"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -6466,7 +6466,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-hid"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "bitfield",
  "libc",
@@ -6481,7 +6481,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-identifier"
-version = "0.2.0"
+version = "0.3.5"
 dependencies = [
  "log",
  "thiserror 2.0.21",
@@ -6493,7 +6493,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-local2files"
-version = "0.1.0"
+version = "0.3.5"
 dependencies = [
  "libc",
  "log",
@@ -6508,7 +6508,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-mass-storage"
-version = "0.2.1"
+version = "0.3.5"
 dependencies = [
  "log",
  "lru 0.19.2",
@@ -6522,14 +6522,14 @@ dependencies = [
 
 [[package]]
 name = "usbsas-mbr"
-version = "0.1.2"
+version = "0.3.5"
 dependencies = [
  "byteorder",
 ]
 
 [[package]]
 name = "usbsas-mock"
-version = "0.1.3"
+version = "0.3.5"
 dependencies = [
  "log",
  "positioned-io2",
@@ -6540,7 +6540,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-net"
-version = "0.3.2"
+version = "0.3.5"
 dependencies = [
  "base64 0.23.1",
  "byteorder",
@@ -6563,7 +6563,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-process"
-version = "0.2.0"
+version = "0.3.5"
 dependencies = [
  "libc",
  "log",
@@ -6575,7 +6575,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-proto"
-version = "0.3.1"
+version = "0.3.5"
 dependencies = [
  "prost",
  "prost-build",
@@ -6585,7 +6585,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-sandbox"
-version = "0.2.2"
+version = "0.3.5"
 dependencies = [
  "cc",
  "landlock",
@@ -6599,7 +6599,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-scsi"
-version = "0.2.0"
+version = "0.3.5"
 dependencies = [
  "log",
  "rusb",
@@ -6608,7 +6608,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-scsi2files"
-version = "0.1.5"
+version = "0.3.5"
 dependencies = [
  "byteorder",
  "flate2",
@@ -6625,7 +6625,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-tar2files"
-version = "0.1.7"
+version = "0.3.5"
 dependencies = [
  "byteorder",
  "log",
@@ -6639,7 +6639,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-tools"
-version = "0.2.0"
+version = "0.3.5"
 dependencies = [
  "bitvec",
  "clap",
@@ -6665,7 +6665,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-usbdev"
-version = "0.1.5"
+version = "0.3.5"
 dependencies = [
  "libc",
  "log",
@@ -6682,7 +6682,7 @@ dependencies = [
 
 [[package]]
 name = "usbsas-utils"
-version = "0.1.4"
+version = "0.3.5"
 dependencies = [
  "clap",
  "env_logger",

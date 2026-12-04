@@ -5,10 +5,10 @@ SRC_PKG_DIR=../../target/debian
 
 export USBSAS_ISO_VER=$(ISO_VER)
 
-SRV_VER := $(shell grep '^version = ' ../../usbsas/Cargo.toml | cut -d'"' -f2)-1
-ASRV_VER := $(shell grep '^version = ' ../../usbsas-analyzer-server/Cargo.toml | cut -d'"' -f2)-1
+SRV_VER := $(shell grep -A3 "^\[workspace.package\]" ../../Cargo.toml | grep "^version = " | cut -d'"' -f2)-1
+ASRV_VER := $(shell grep -A3 "^\[workspace.package\]" ../../Cargo.toml | grep "^version = " | cut -d'"' -f2)-1
 HID_VER := $(shell grep '^version = ' ../../usbsas-hid/Cargo.toml | cut -d'"' -f2)-1
-KIOSK_VER := $(shell grep '^version = ' ../../usbsas-client/Cargo.toml | cut -d'"' -f2)-1
+KIOSK_VER := $(shell grep -A3 "^\[workspace.package\]" ../../Cargo.toml | grep "^version = " | cut -d'"' -f2)-1
 
 SU=sudo
 

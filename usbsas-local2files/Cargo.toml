@@ -1,9 +1,9 @@
 [package]
 name = "usbsas-local2files"
 description = "usbsas-local2files"
-version = "0.1.0"
-edition = "2024"
-license = "GPL-3.0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 
 [dependencies]
 libc = "0.2"
