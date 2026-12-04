@@ -45,6 +45,11 @@ A secure station combines several layers, each one covered below:
   and the network (PXE).
 - **Disable what isn't needed**: Wi-Fi, Bluetooth, camera, microphone, memory
   card readers, unused USB controllers and ports.
+- **Only keep the screen in use**: the interface spreads over every connected
+  video output (with cage's default `extend` mode), and some machines report
+  outputs as connected with nothing plugged in, which leaves part of the
+  interface out of the screen. Disable the other outputs in the firmware if
+  needed, or with a kernel command line.
 - **Protect against DMA attacks**: disable Thunderbolt / external PCIe if not
   needed, enable the IOMMU (VT-d / AMD-Vi) and the kernel DMA protection.
 - Enable the **TPM 2.0** (needed for [automatic disk
