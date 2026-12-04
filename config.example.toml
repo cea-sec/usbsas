@@ -22,7 +22,7 @@ out_directory = "/tmp/usbsas"
 #lang = "en"
 
 # Logo/image displayed next to hostname in upper right corner of GUI
-#menu_img = "/path/to/image"
+#menu_img = "/path/to/image.png" # PNG or JPEG
 
 # Network URLs (networks, source_network and analyzer):
 # Only https URLs are allowed, with TLS >= 1.3. Plain http (and TLS < 1.3) is

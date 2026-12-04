@@ -329,7 +329,7 @@ menu_img = "/path/to/image"
 |--------|---------|-------------|
 | `lang` | `en` | Default language of the interface, `en` or `fr` (users can change it) |
 | `window_title` | `USBSAS` | Title displayed in the menu bar |
-| `menu_img` | none | Image (logo) displayed in the menu bar, next to the host name |
+| `menu_img` | none | Image (logo) displayed in the menu bar, next to the host name. PNG or JPEG only |
 
 ### <a name="postcopy">Post copy command</a>
 

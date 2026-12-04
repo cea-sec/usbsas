@@ -8,7 +8,8 @@ description = "Graphical User Interface for usbsas"
 [dependencies]
 bytesize = "2.7"
 clap = { version = "4.6", features = ["string"] }
-iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "thread-pool", "advanced", "image", "smol", "svg", "wayland", "canvas"] }
+iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "thread-pool", "advanced", "image-without-codecs", "smol", "svg", "wayland", "canvas"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 libc = "0.2"
 log = "0.4"
 serde_json = "1.0"
