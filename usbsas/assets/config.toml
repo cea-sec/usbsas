@@ -22,7 +22,7 @@ window_title = "USBSAS"
 lang = "en"
 
 # Logo/image displayed next to hostname in upper right corner of GUI
-#menu_img = "/path/to/image"
+#menu_img = "/path/to/image.png" # PNG or JPEG
 
 # Network URLs (networks, source_network and analyzer) must be https, servers
 # must support TLS 1.3 and have a certificate trusted by the system (see
