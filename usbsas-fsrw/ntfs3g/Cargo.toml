@@ -1,9 +1,9 @@
 [package]
 name = "ntfs3g"
 description = "ntfs3g"
-version = "0.2.0"
-edition = "2024"
-license = "GPL-3.0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 
 [build-dependencies]
 bindgen = { version = "0.73", default-features = false, features = ["runtime"] }

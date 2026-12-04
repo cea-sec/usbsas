@@ -1,9 +1,9 @@
 [package]
 name = "usbsas-files2tar"
 description = "usbsas-files2tar"
-version = "0.1.7"
-edition = "2024"
-license = "GPL-3.0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 
 [dependencies]
 log = "0.4"

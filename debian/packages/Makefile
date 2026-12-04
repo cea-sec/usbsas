@@ -3,11 +3,11 @@ PKG_DIR=$(SRC_DIR)/target/debian
 
 export USBSAS_BIN_PATH=/usr/libexec
 
-SRV_VER := $(shell grep '^version = ' $(SRC_DIR)/usbsas/Cargo.toml | cut -d'"' -f2)-1
-ASRV_VER := $(shell grep '^version = ' $(SRC_DIR)/usbsas-analyzer-server/Cargo.toml | cut -d'"' -f2)-1
+SRV_VER := $(shell grep -A3 "^\[workspace.package\]" $(SRC_DIR)/Cargo.toml | grep "^version = " | cut -d'"' -f2)-1
+ASRV_VER := $(shell grep -A3 "^\[workspace.package\]" $(SRC_DIR)/Cargo.toml | grep "^version = " | cut -d'"' -f2)-1
 HID_VER := $(shell grep '^version = ' $(SRC_DIR)/usbsas-hid/Cargo.toml | cut -d'"' -f2)-1
-KIOSK_VER := $(shell grep '^version = ' $(SRC_DIR)/usbsas-client/Cargo.toml | cut -d'"' -f2)-1
-TOOLS_VER := $(shell grep '^version = ' $(SRC_DIR)/usbsas-tools/Cargo.toml | cut -d'"' -f2)-1
+KIOSK_VER := $(shell grep -A3 "^\[workspace.package\]" $(SRC_DIR)/Cargo.toml | grep "^version = " | cut -d'"' -f2)-1
+TOOLS_VER := $(shell grep -A3 "^\[workspace.package\]" $(SRC_DIR)/Cargo.toml | grep "^version = " | cut -d'"' -f2)-1
 
 # Timestamp of the files in the packages: the date of the last commit, so that
 # two builds of the same commit give the same packages.

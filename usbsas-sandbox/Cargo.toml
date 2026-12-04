@@ -1,9 +1,9 @@
 [package]
 name = "usbsas-sandbox"
 description = "usbsas-sandbox"
-version = "0.2.2"
-edition = "2024"
-license = "GPL-3.0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 
 [build-dependencies]
 cc = "1.11"

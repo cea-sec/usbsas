@@ -1,9 +1,9 @@
 [package]
 name = "usbsas-comm"
 description = "usbsas-comm"
-version = "0.2.2"
-edition = "2024"
-license = "GPL-3.0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 
 [features]
 # Async (runtime agnostic, futures-io based) CommAsync, used by the client
