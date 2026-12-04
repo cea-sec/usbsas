@@ -1,3 +1,5 @@
 live-boot
 live-config
 live-config-systemd
+ca-certificates
+openssl

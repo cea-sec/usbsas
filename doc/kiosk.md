@@ -45,6 +45,11 @@ A secure station combines several layers, each one covered below:
   and the network (PXE).
 - **Disable what isn't needed**: Wi-Fi, Bluetooth, camera, microphone, memory
   card readers, unused USB controllers and ports.
+- **Only keep the screen in use**: the interface spreads over every connected
+  video output (with cage's default `extend` mode), and some machines report
+  outputs as connected with nothing plugged in, which leaves part of the
+  interface out of the screen. Disable the other outputs in the firmware if
+  needed, or with a kernel command line.
 - **Protect against DMA attacks**: disable Thunderbolt / external PCIe if not
   needed, enable the IOMMU (VT-d / AMD-Vi) and the kernel DMA protection.
 - Enable the **TPM 2.0** (needed for [automatic disk
@@ -123,6 +128,13 @@ Installing it is recommended. Without it, the kernel drivers handle mice and
 keyboards, so a malicious device pretending to be a keyboard could type
 commands.
 
+**Warning**: once `usbsas-hid` is installed, keyboards no longer work, on the
+console as well (the kernel keyboard drivers are disabled, including in the
+initramfs). Keep another way to administer the station, such as SSH (see
+[Accounts and access](#accounts)), before rebooting. This also applies to an
+encrypted disk without [TPM unlock](#tpm): the passphrase can't be typed at
+boot anymore.
+
 #### <a name="debanalyzer">usbsas-analyzer-server</a>
 
 The **demo** analyzer server (ClamAV), see
@@ -140,7 +152,9 @@ production station.
 **Warning**: once these packages are installed and the services enabled, the
 station boots to the usbsas interface and, with `usbsas-hid`, keyboards no
 longer work. Make sure you have another way to administer it (SSH for
-instance, see [Accounts and access](#accounts)) before rebooting.
+instance, see [Accounts and access](#accounts)) before rebooting. If the disk
+is encrypted, set up the [TPM unlock](#tpm) first: otherwise the passphrase
+can't be typed at boot and the station won't start.
 
 ```shell
 $ sudo apt install ./usbsas-server_X.Y.Z-1_amd64.deb \
@@ -197,7 +211,8 @@ attention to:
 
 - **Analyzer**: configure a real analysis platform (`[analyzer]`), not the demo
   server, and enable the analysis for every destination.
-- **Remote servers**: use HTTPS, and Kerberos authentication if available
+- **Remote servers**: set up their certificates and the station's trust store
+  (see [certificates](./pki.md)), and use Kerberos authentication if available
   (`krb_service_name`).
 - **USB ports**: restrict sources, destinations and HID devices to dedicated
   ports (`[usb_port_accesses]`, use `usbsas-devmonitor` to find their paths).
@@ -243,6 +258,10 @@ executed, so the station can't be made to boot a modified system.
 Setup automatic TPM2 LUKS decryption (with at least PCR 7), keep the passphrase
 as recovery key.
 
+**Warning**: with `usbsas-hid` installed, keyboards don't work, so the
+passphrase can't be entered at boot. Set up and test the TPM unlock before
+installing `usbsas-hid`, and keep an SSH access.
+
 ### <a name="kernel">Kernel</a>
 
 - Keep the kernel up to date: its USB host controller drivers and USB core
@@ -281,7 +300,7 @@ analyzer, it's connected to a network: limit what it can reach.
   administration network; outgoing connections only to the analyzer, the
   remote servers, and the needed infrastructure (DNS, NTP, Kerberos KDC, update
   mirror, log server).
-- Use HTTPS with certificates checked against your own certificate authority.
+- Only trust your own certificate authority, see [certificates](./pki.md).
 - If the station doesn't need the network, don't connect it.
 
 ### <a name="updates">Updates and logs</a>
@@ -289,7 +308,7 @@ analyzer, it's connected to a network: limit what it can reach.
 - Install **security updates** regularly, for Debian and for usbsas, for
   instance with `unattended-upgrades` or your configuration management.
 - **Synchronize the clock** (NTP), so that logs and reports have meaningful
-  timestamps.
+  timestamps and certificates are checked against the right time.
 - **Centralize the logs**: forward the journal (with `systemd-journal-upload`,
   rsyslog...) to a log server. At the `info` level, usbsas logs every user
   action and transferred file (see [logs](./configuration.md#services)); the

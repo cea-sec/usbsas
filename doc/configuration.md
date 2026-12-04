@@ -372,6 +372,11 @@ and the network source. `USER` is the user id.
 | Network destination (`[[networks]] url`) | `POST URL/USER` with the tar archive |
 | Network source (`[source_network] url`) | `HEAD URL/USER/PIN` must give the size of the archive in the `X-Uncompressed-Content-Length` header, then `GET URL/USER/PIN` downloads it (gzip encoding is supported) |
 
+By default, only `https://` URLs are accepted, and servers must support TLS 1.3.
+Their certificates are checked against the system trust store: see
+[certificates](./pki.md) to set it up. This can be disabled with the
+`allow-http` build feature.
+
 Archives contain the files under a `data/` directory, and a `config.json` file
 describing the transfer.
 
@@ -409,7 +414,9 @@ maximum file size) are documented in its
 [README](../usbsas-analyzer-server/README.md).
 
 The `usbsas-analyzer-server` package installs it with a systemd service
-listening on `127.0.0.1:8042`. It starts its own `clamd`, so the system
+listening on `127.0.0.1:8042` in plain HTTP: to use it from a station, give it
+a certificate with `--cert` and `--key` (see its
+[README](../usbsas-analyzer-server/README.md#https)). It starts its own `clamd`, so the system
 `clamav-daemon` service should be disabled, and `clamav-freshclam` needs to
 reach the Internet (or a mirror) to update the virus database:
 

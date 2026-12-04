@@ -27,8 +27,10 @@ out_directory = "/tmp/usbsas"
 # Network URLs (networks, source_network and analyzer):
 # Only https URLs are allowed, with TLS >= 1.3. Plain http (and TLS < 1.3) is
 # only accepted if usbsas is built with the "usbsas-net/allow-http" feature,
-# which is meant for tests and must not be enabled in production. The
-# 127.0.0.1 http URLs below are examples for test builds.
+# which is meant for tests and must not be enabled in production. Server
+# certificates are checked against the system trust store (see doc/pki.md).
+# The 127.0.0.1 URLs below are the demo usbsas-analyzer-server, which needs
+# --cert and --key to serve HTTPS.
 
 # Destination "network". (Optional)
 # Upload copied files (in a tar) to a remote network.
@@ -39,13 +41,13 @@ out_directory = "/tmp/usbsas"
 # [[networks]]
 # description = "Network XXX"
 # longdescr = "Send files on network XXX"
-# url = "http://127.0.0.1:8042/api/uploadbundle"
+# url = "https://127.0.0.1:8042/api/uploadbundle"
 # krb_service_name = "HTTP@your.domain"
 
 # [[networks]]
 # description = "Network YYY"
 # longdescr = "Send files on network YYY"
-# url = "http://127.0.0.1:8043/api/uploadbundle"
+# url = "https://127.0.0.1:8043/api/uploadbundle"
 # krb_service_name = "HTTP@your.domain"
 
 
@@ -55,7 +57,7 @@ out_directory = "/tmp/usbsas"
 #[source_network]
 #description = "Source Network XXX"
 #longdescr = "Export files from network XXX"
-#url = "http://127.0.0.1:8042/api/downloadbundle"
+#url = "https://127.0.0.1:8042/api/downloadbundle"
 #krb_service_name = "HTTP@your.domain"
 
 
@@ -88,7 +90,7 @@ out_directory = "/tmp/usbsas"
 # Analyzing files can be enabled/disabled based on destination (usb, net (upload)
 # or cmd (command), analysis only happens if source is usb.
 [analyzer]
-url = "http://127.0.0.1:8042/api/scanbundle"
+url = "https://127.0.0.1:8042/api/scanbundle"
 #krb_service_name = "HTTP@your.domain"
 analyze_usb = true
 analyze_net = false
