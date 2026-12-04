@@ -128,6 +128,13 @@ Installing it is recommended. Without it, the kernel drivers handle mice and
 keyboards, so a malicious device pretending to be a keyboard could type
 commands.
 
+**Warning**: once `usbsas-hid` is installed, keyboards no longer work, on the
+console as well (the kernel keyboard drivers are disabled, including in the
+initramfs). Keep another way to administer the station, such as SSH (see
+[Accounts and access](#accounts)), before rebooting. This also applies to an
+encrypted disk without [TPM unlock](#tpm): the passphrase can't be typed at
+boot anymore.
+
 #### <a name="debanalyzer">usbsas-analyzer-server</a>
 
 The **demo** analyzer server (ClamAV), see
@@ -145,7 +152,9 @@ production station.
 **Warning**: once these packages are installed and the services enabled, the
 station boots to the usbsas interface and, with `usbsas-hid`, keyboards no
 longer work. Make sure you have another way to administer it (SSH for
-instance, see [Accounts and access](#accounts)) before rebooting.
+instance, see [Accounts and access](#accounts)) before rebooting. If the disk
+is encrypted, set up the [TPM unlock](#tpm) first: otherwise the passphrase
+can't be typed at boot and the station won't start.
 
 ```shell
 $ sudo apt install ./usbsas-server_X.Y.Z-1_amd64.deb \
@@ -248,6 +257,10 @@ executed, so the station can't be made to boot a modified system.
 
 Setup automatic TPM2 LUKS decryption (with at least PCR 7), keep the passphrase
 as recovery key.
+
+**Warning**: with `usbsas-hid` installed, keyboards don't work, so the
+passphrase can't be entered at boot. Set up and test the TPM unlock before
+installing `usbsas-hid`, and keep an SSH access.
 
 ### <a name="kernel">Kernel</a>
 
