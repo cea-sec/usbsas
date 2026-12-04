@@ -14,15 +14,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build packages and live ISO
+      - name: Build packages
         run: |
-          docker build -t usbsas-builder:debian -f debian/Dockerfile . && \
-          docker run -t -u $(id -u):$(id -g) -v $(pwd):/SRC  \
-            --env CARGO_HOME=/SRC/target/.cargo usbsas-builder:debian \
-            make -C debian pkgs && \
-          docker run -t --privileged -v $(pwd):/SRC  \
-            --env CARGO_HOME=/SRC/target/.cargo usbsas-builder:debian \
-            make SU= -C debian
+          docker build --build-arg REPRODUCIBLE=1 \
+            -t usbsas-builder:debian -f debian/packages/Dockerfile . && \
+          docker run -t -u $(id -u):$(id -g) -v $(pwd):/SRC \
+            usbsas-builder:debian \
+            make -C debian/packages
+      - name: Build live ISO
+        run: |
+          docker build -t usbsas-live-iso:debian -f debian/live-iso/Dockerfile . && \
+          docker run -t --privileged -v $(pwd):/SRC \
+            usbsas-live-iso:debian \
+            make SU= -C debian/live-iso
       - name: Upload deb packages
         uses: actions/upload-artifact@v4
         with:
@@ -57,11 +61,23 @@ jobs:
           echo "U_PKG_HID=$(ls usbsas-hid*.deb)" >> "$GITHUB_OUTPUT" && \
           echo "U_PKG_TOOLS=$(ls usbsas-tools*.deb)" >> "$GITHUB_OUTPUT" && \
           echo "U_ISO=$(ls usbsas-*.hybrid.iso)" >> "$GITHUB_OUTPUT"
+      - name: Compute checksums
+        run: |
+          sha256sum usbsas-*.deb usbsas-*.hybrid.iso > SHA256SUMS && \
+          {
+            echo '## SHA-256 checksums'
+            echo
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } > release-notes.md
       - name: Create draft release
         uses: softprops/action-gh-release@v2
         with:
           draft: true
+          body_path: release-notes.md
           files: |
+            SHA256SUMS
             ${{ steps.artifacts_names.outputs.U_PKG_ASRV }}
             ${{ steps.artifacts_names.outputs.U_PKG_SRV }}
             ${{ steps.artifacts_names.outputs.U_PKG_KIOSK }}
