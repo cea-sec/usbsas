@@ -354,6 +354,7 @@ fn parent_gone_before_unlock() {
 /// The only test using `USBSAS_MOCK_IN_DEV`, as the environment is shared by
 /// all tests.
 #[test]
+#[allow(unsafe_code)]
 fn unlock_opens_device() {
     let img = mock_in_dev();
     let dev = TmpDev::new(img);

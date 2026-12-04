@@ -17,6 +17,8 @@
 //! States: `Init` (sandbox, start the udev thread) -> `Running` (`Devices`) ->
 //! `End`.
 
+#![forbid(unsafe_code)]
+
 use log::{error, info, trace};
 use mio::{Events, Interest, Poll, Token};
 use std::{

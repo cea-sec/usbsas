@@ -8,6 +8,8 @@
 //!
 //! [`common`] also provides helpers on the generated types (device accessors,
 //! conversions from the configuration...).
+
+#![forbid(unsafe_code)]
 #![allow(clippy::derive_partial_eq_without_eq)]
 
 /// Number of `items` (at least one, if any) whose encoded fields, measured by

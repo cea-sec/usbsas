@@ -4,6 +4,8 @@
 //! exFAT, NTFS, ext4, ISO9660), [`FSWrite`] by the writers of the destination
 //! file systems (FAT, exFAT, NTFS).
 
+#![forbid(unsafe_code)]
+
 use std::io::{Seek, Write};
 use thiserror::Error;
 use usbsas_proto::common::{FileInfo, FileType, FsType};

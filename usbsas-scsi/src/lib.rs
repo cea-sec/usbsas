@@ -13,6 +13,8 @@
 //! The USB handle is abstracted by [`UsbTransport`] so that the protocol can be
 //! tested against a simulated device (see `tests/simulated_device.rs`).
 
+#![forbid(unsafe_code)]
+
 mod bot;
 mod cdb;
 mod error;

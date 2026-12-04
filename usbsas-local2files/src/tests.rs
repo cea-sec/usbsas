@@ -62,9 +62,11 @@ impl Tree {
     }
 
     fn mkfifo(&self, path: &str) {
-        let cpath = std::ffi::CString::new(self.path(path).as_os_str().as_bytes()).unwrap();
-        // SAFETY: valid C string
-        assert_eq!(unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) }, 0);
+        nix::unistd::mkfifo(
+            &self.path(path),
+            nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+        )
+        .unwrap();
     }
 }
 

@@ -2,6 +2,8 @@
 //!
 //! Parses and writes the primary partition entries of an MBR.
 
+#![forbid(unsafe_code)]
+
 use byteorder::{ByteOrder, LittleEndian};
 
 use std::io;

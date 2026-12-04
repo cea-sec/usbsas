@@ -7,6 +7,8 @@
 //! States: `Init` (open archive, sandbox) -> `WaitNewFile` <-> `WritingFile`
 //! -> `WaitEnd` (after `Close`) -> `End`.
 
+#![forbid(unsafe_code)]
+
 use thiserror::Error;
 use usbsas_proto::common::FileType;
 

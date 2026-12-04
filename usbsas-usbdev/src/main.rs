@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 #[cfg(feature = "mock")]
 use usbsas_mock::usbdev::MockUsbDev as UsbDev;
 #[cfg(not(feature = "mock"))]

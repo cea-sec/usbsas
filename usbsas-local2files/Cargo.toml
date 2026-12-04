@@ -16,4 +16,5 @@ usbsas-sandbox = { path = "../usbsas-sandbox" }
 usbsas-utils = { path = "../usbsas-utils" }
 
 [dev-dependencies]
+nix = { version = "0.32", features = ["fs"] }
 tempfile = "3.27"

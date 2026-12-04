@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 fn main() -> usbsas_scsi2files::Result<()> {
     usbsas_utils::log::init_logger();
 
