@@ -197,7 +197,8 @@ attention to:
 
 - **Analyzer**: configure a real analysis platform (`[analyzer]`), not the demo
   server, and enable the analysis for every destination.
-- **Remote servers**: use HTTPS, and Kerberos authentication if available
+- **Remote servers**: set up their certificates and the station's trust store
+  (see [certificates](./pki.md)), and use Kerberos authentication if available
   (`krb_service_name`).
 - **USB ports**: restrict sources, destinations and HID devices to dedicated
   ports (`[usb_port_accesses]`, use `usbsas-devmonitor` to find their paths).
@@ -281,7 +282,7 @@ analyzer, it's connected to a network: limit what it can reach.
   administration network; outgoing connections only to the analyzer, the
   remote servers, and the needed infrastructure (DNS, NTP, Kerberos KDC, update
   mirror, log server).
-- Use HTTPS with certificates checked against your own certificate authority.
+- Only trust your own certificate authority, see [certificates](./pki.md).
 - If the station doesn't need the network, don't connect it.
 
 ### <a name="updates">Updates and logs</a>
@@ -289,7 +290,7 @@ analyzer, it's connected to a network: limit what it can reach.
 - Install **security updates** regularly, for Debian and for usbsas, for
   instance with `unattended-upgrades` or your configuration management.
 - **Synchronize the clock** (NTP), so that logs and reports have meaningful
-  timestamps.
+  timestamps and certificates are checked against the right time.
 - **Centralize the logs**: forward the journal (with `systemd-journal-upload`,
   rsyslog...) to a log server. At the `info` level, usbsas logs every user
   action and transferred file (see [logs](./configuration.md#services)); the
