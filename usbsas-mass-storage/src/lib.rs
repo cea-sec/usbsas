@@ -4,6 +4,10 @@
 //!   fs2dev).
 //! - [`MassStorageComm`] reads sectors from dev2scsi (scsi2files).
 
+// `forbid` isn't possible: rusb's `open_device_with_fd` is `unsafe`. That call
+// is the only one allowed.
+#![deny(unsafe_code)]
+
 use positioned_io2::ReadAt;
 use rusb::{DeviceHandle, Direction, GlobalContext, TransferType, UsbContext};
 use std::{
@@ -172,6 +176,10 @@ impl MassStorage {
         }
 
         let context = rusb::GlobalContext::default();
+        // SAFETY: `file` is an open usbdevfs file. It is moved into the
+        // returned `MassStorage` (`_inner`), which drops the handle before it,
+        // and on errors `handle` (a later local) is dropped before `file`.
+        #[allow(unsafe_code)]
         let handle = unsafe { context.open_device_with_fd(file.as_raw_fd())? };
         for interface in handle.device().active_config_descriptor()?.interfaces() {
             for desc in interface.descriptors() {

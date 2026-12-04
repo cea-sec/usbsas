@@ -9,6 +9,8 @@
 //! regular files are read. Landlock restricts the process to the configured
 //! directories on top of that.
 
+#![forbid(unsafe_code)]
+
 use log::{error, trace, warn};
 use std::{
     fs::{self, File, Metadata},

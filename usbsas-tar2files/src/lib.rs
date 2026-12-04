@@ -7,6 +7,8 @@
 //! States: `Init` (wait for unlock value) -> `LoadMetadata` (read tar headers)
 //! -> `MainLoop` -> `End`.
 
+#![forbid(unsafe_code)]
+
 use byteorder::{LittleEndian, ReadBytesExt};
 use log::{debug, error, trace};
 use std::{

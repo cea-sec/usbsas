@@ -4,6 +4,8 @@
 //! sandboxed process. HTTP requests are made with `reqwest`, with optional
 //! Kerberos authentication (`authkrb` feature).
 
+#![forbid(unsafe_code)]
+
 pub mod analyzer;
 pub mod downloader;
 pub mod jsonparser;

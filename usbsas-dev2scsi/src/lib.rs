@@ -4,6 +4,10 @@
 //! States: `Init` (wait for unlock value, open device, sandbox) -> `DevOpened`
 //! (`Partitions`, `ReadSectors`) -> `PartitionsListed` (`ReadSectors`) -> `End`.
 
+// Tests may only use `unsafe` where explicitly allowed (environment changes).
+#![cfg_attr(not(test), forbid(unsafe_code))]
+#![cfg_attr(test, deny(unsafe_code))]
+
 use byteorder::{ByteOrder, LittleEndian};
 use log::{debug, error, trace, warn};
 use positioned_io2::ReadAt;

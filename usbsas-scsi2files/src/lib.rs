@@ -11,6 +11,8 @@
 //! not opened, file system not mounted) lead to `WaitEnd`. dev2scsi is always
 //! ended with the process.
 
+#![forbid(unsafe_code)]
+
 use log::{error, trace};
 use std::{
     convert::TryFrom,

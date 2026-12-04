@@ -306,6 +306,7 @@ fn unlock_missing_fs_image() {
 /// The only test using `USBSAS_MOCK_OUT_DEV`, as the environment is shared by
 /// all tests.
 #[test]
+#[allow(unsafe_code)]
 fn unlock_opens_device() {
     let fs = tmpfile(&fs_image(4));
     let dev = device(16 * SECTOR, 0xAA);

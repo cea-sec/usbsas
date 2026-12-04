@@ -12,6 +12,8 @@
 //! `WritingFile` -> `ForwardBitVec` (after `Close`) -> `WaitEnd` -> `End`, or
 //! `WaitFsInfos` -> `WriteRaw` -> `End`.
 
+#![forbid(unsafe_code)]
+
 use fscommon::StreamSlice;
 use log::{debug, error, trace, warn};
 use std::{

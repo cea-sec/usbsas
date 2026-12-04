@@ -5,6 +5,8 @@
 //! [`children`]) accordingly. This module contains the bookkeeping of a
 //! transfer and the generation of its report.
 
+#![forbid(unsafe_code)]
+
 pub mod children;
 pub mod socket;
 use crate::children::Children;

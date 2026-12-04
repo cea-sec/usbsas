@@ -6,6 +6,8 @@
 //!
 //! States: `Init` (seccomp) -> `Running` (`UserId` requests) -> `End`.
 
+#![forbid(unsafe_code)]
+
 use thiserror::Error;
 use usbsas_comm::{ComRpIdentifier, ProtoRespCommon, ProtoRespIdentifier, ToFd};
 use usbsas_proto::{self as proto, identifier::request::Msg};

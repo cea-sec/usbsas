@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 fn main() -> usbsas_dev2scsi::Result<()> {
     usbsas_utils::log::init_logger();
     log::info!("start ({})", std::process::id());

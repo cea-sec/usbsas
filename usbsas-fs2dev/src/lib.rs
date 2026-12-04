@@ -8,6 +8,10 @@
 //! -> `Wiping` -> `DevOpened`, or `DevOpened` -> `BitVecLoaded` -> `Copying` ->
 //! `WaitEnd` -> `End`.
 
+// Tests may only use `unsafe` where explicitly allowed (environment changes).
+#![cfg_attr(not(test), forbid(unsafe_code))]
+#![cfg_attr(test, deny(unsafe_code))]
+
 use bitvec::prelude::*;
 use byteorder::{LittleEndian, ReadBytesExt};
 use log::{debug, error, trace};

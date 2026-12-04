@@ -8,6 +8,8 @@
 //! States: `Init` (wait for unlock value) -> `Running` (`Exec`,
 //! `PostCopyExec`) -> `End`, or `WaitEnd` if the process isn't needed.
 
+#![forbid(unsafe_code)]
+
 use byteorder::{LittleEndian, ReadBytesExt};
 use log::{error, info, trace};
 use std::process::{Command, Stdio};

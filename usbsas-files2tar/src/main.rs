@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use usbsas_utils::{self, clap::UsbsasClap};
 
 fn main() -> usbsas_files2tar::Result<()> {
