@@ -414,7 +414,9 @@ maximum file size) are documented in its
 [README](../usbsas-analyzer-server/README.md).
 
 The `usbsas-analyzer-server` package installs it with a systemd service
-listening on `127.0.0.1:8042`. It starts its own `clamd`, so the system
+listening on `127.0.0.1:8042` in plain HTTP: to use it from a station, give it
+a certificate with `--cert` and `--key` (see its
+[README](../usbsas-analyzer-server/README.md#https)). It starts its own `clamd`, so the system
 `clamav-daemon` service should be disabled, and `clamav-freshclam` needs to
 reach the Internet (or a mirror) to update the virus database:
 

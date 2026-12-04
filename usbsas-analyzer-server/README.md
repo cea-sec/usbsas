@@ -26,6 +26,7 @@ stopped when the server exits, even if the server is killed with `SIGKILL`.
 |----------------------------------|--------------------|----------------------------------------------------------------------------------------------|
 | `-d, --working-dir DIR`          | temporary dir      | Where bundles are stored. A temporary directory is removed at exit, along with every bundle in it. |
 | `-b, --bind ADDR:PORT`           | `127.0.0.1:8042`   | Listening address.                                                                           |
+| `--cert FILE`, `--key FILE`      | none (HTTP)        | Serve HTTPS, TLS 1.3 only, with this PEM certificate chain and key (see [HTTPS](#https)).    |
 | `--workers N`                    | number of CPUs     | HTTP worker threads.                                                                         |
 | `--max-concurrent-scans N`       | number of CPUs     | Analyses running at the same time; the others wait (status `processing`).                    |
 | `--max-bundle-size BYTES`        | unlimited          | Larger uploads are rejected with 413.                                                        |
@@ -37,6 +38,25 @@ stopped when the server exits, even if the server is killed with `SIGKILL`.
 | `--disable-shutdown`             | off                | Disable `GET /shutdown` (do this in production).                                             |
 
 Logging uses `RUST_LOG` (default `info`).
+
+### <a name="https">HTTPS</a>
+
+Without `--cert` and `--key`, the server speaks plain HTTP, which usbsas only
+accepts when built with the `usbsas-net/allow-http` feature (tests). For a
+station, serve HTTPS:
+
+```sh
+usbsas-analyzer-server --bind 0.0.0.0:8443 --cert /etc/usbsas-analyzer-server/server.crt \
+    --key /etc/usbsas-analyzer-server/server.key ...
+```
+
+`--cert` is the server certificate followed by the intermediate CAs (PEM), and
+`--key` its private key (PEM), both readable by the server's user. Only TLS 1.3
+is accepted, like usbsas does. Both files are checked at each new connection
+and reloaded when they change, so renewed certificates are used without a
+restart; if the new pair can't be loaded (for instance a key that doesn't match
+the certificate yet), the previous one is kept and a warning is logged. See
+[certificates](../doc/pki.md) to issue them.
 
 ### clamd limits
 

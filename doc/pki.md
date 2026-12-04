@@ -93,8 +93,9 @@ systemd timers](https://smallstep.com/docs/step-ca/renewal/#renewal-using-system
 Servers that already handle ACME (Caddy, certbot, Traefik...) can instead
 use step-ca's [ACME provisioner](https://smallstep.com/docs/tutorials/acme-protocol-acme-clients/).
 
-The demo `usbsas-analyzer-server` only speaks plain HTTP: put a TLS reverse
-proxy in front of it.
+The demo `usbsas-analyzer-server` serves HTTPS with `--cert server.crt --key
+server.key`, and reloads them when they change: no reload command is needed
+after a renewal.
 
 ## <a name="station">Station configuration</a>
 

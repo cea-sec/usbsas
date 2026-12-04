@@ -8,6 +8,7 @@ mod clamav;
 mod error;
 mod scan;
 mod storage;
+mod tls;
 
 use actix_web::{App, HttpServer, web};
 use clap::{Arg, ArgAction, Command, value_parser};
@@ -18,6 +19,8 @@ use std::{io, path::PathBuf, sync::Arc, time::Duration};
 struct Args {
     working_dir: Option<PathBuf>,
     bind: String,
+    cert: Option<PathBuf>,
+    key: Option<PathBuf>,
     workers: Option<usize>,
     max_concurrent_scans: Option<usize>,
     max_bundle_size: Option<u64>,
@@ -55,6 +58,25 @@ impl Args {
                     .value_name("ADDR:PORT")
                     .default_value("127.0.0.1:8042")
                     .help("Address to listen on"),
+            )
+            .arg(
+                Arg::new("cert")
+                    .long("cert")
+                    .value_name("FILE")
+                    .value_parser(value_parser!(PathBuf))
+                    .requires("key")
+                    .help(
+                        "Serve HTTPS (TLS 1.3 only) with this PEM certificate chain (server \
+                         certificate first, then the intermediate CAs). Reloaded when it changes",
+                    ),
+            )
+            .arg(
+                Arg::new("key")
+                    .long("key")
+                    .value_name("FILE")
+                    .value_parser(value_parser!(PathBuf))
+                    .requires("cert")
+                    .help("PEM private key of --cert. Reloaded when it changes"),
             )
             .arg(
                 Arg::new("workers")
@@ -139,6 +161,8 @@ impl Args {
         Args {
             working_dir: m.get_one::<PathBuf>("working-dir").cloned(),
             bind: m.get_one::<String>("bind").expect("default value").clone(),
+            cert: m.get_one::<PathBuf>("cert").cloned(),
+            key: m.get_one::<PathBuf>("key").cloned(),
             workers: m.get_one::<usize>("workers").copied(),
             max_concurrent_scans: m.get_one::<usize>("max-concurrent-scans").copied(),
             max_bundle_size: m.get_one::<u64>("max-bundle-size").copied(),
@@ -159,6 +183,14 @@ impl Args {
 async fn main() -> io::Result<()> {
     env_logger::init_from_env(env_logger::Env::default().filter_or("RUST_LOG", "info"));
     let args = Args::parse();
+
+    // Load the certificate first, to fail before starting clamd.
+    let tls = match (&args.cert, &args.key) {
+        (Some(cert), Some(key)) => Some(tls::acceptor(cert, key).inspect_err(|err| {
+            log::error!("couldn't load the TLS certificate: {err}");
+        })?),
+        _ => None,
+    };
 
     let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
 
@@ -213,15 +245,19 @@ async fn main() -> io::Result<()> {
             .app_data(app_state.clone())
             .configure(api::configure)
     })
-    .workers(args.workers.unwrap_or(cpus))
-    .bind(&args.bind)
+    .workers(args.workers.unwrap_or(cpus));
+    let scheme = if tls.is_some() { "https" } else { "http" };
+    let server = match tls {
+        Some(acceptor) => server.bind_openssl(&args.bind, acceptor),
+        None => server.bind(&args.bind),
+    }
     .inspect_err(|err| {
         log::error!("couldn't listen on {}: {err}", args.bind);
         clamav.shutdown();
     })?
     .run();
     let _ = state.server.set(server.handle());
-    log::info!("listening on {}", args.bind);
+    log::info!("listening on {scheme}://{}", args.bind);
 
     // Periodically drop the reports nobody fetched.
     actix_web::rt::spawn(async move {
