@@ -1,0 +1,8 @@
+[Unit]
+Description=Generate the TLS certificate of the demo analyzer server
+Before=usbsas-analyzer-server.service usbsas-server.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/usbsas-live-cert
+RemainAfterExit=yes

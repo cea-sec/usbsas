@@ -1,0 +1,40 @@
+#! /usr/bin/env sh
+
+set -eu
+
+# Certificate of the demo analyzer server, generated at each boot so that no
+# private key is shipped in the ISO. usbsas only talks HTTPS to it, and trusts
+# it through a throwaway CA added to the system trust store. The CA key is
+# deleted once the server certificate is signed.
+
+DIR=/run/usbsas-live-cert
+CA=/usr/local/share/ca-certificates/usbsas-live.crt
+
+umask 077
+TMP=$(mktemp -d)
+trap 'rm -rf "${TMP}"' EXIT
+
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc \
+	-keyout "${TMP}/ca.key" -out "${TMP}/ca.crt" -days 3650 \
+	-subj "/CN=usbsas live CA"
+
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc \
+	-keyout "${TMP}/server.key" -out "${TMP}/server.csr" -subj "/CN=127.0.0.1"
+
+cat > "${TMP}/ext" <<EXT
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = serverAuth
+subjectAltName = IP:127.0.0.1, DNS:localhost
+EXT
+
+openssl x509 -req -in "${TMP}/server.csr" -CA "${TMP}/ca.crt" -CAkey "${TMP}/ca.key" \
+	-days 3650 -extfile "${TMP}/ext" -out "${TMP}/server.crt"
+
+rm -rf "${DIR}"
+install -d -m 755 "${DIR}"
+install -m 644 "${TMP}/server.crt" "${DIR}/server.crt"
+install -m 400 -o usbsas -g usbsas "${TMP}/server.key" "${DIR}/server.key"
+
+install -m 644 "${TMP}/ca.crt" "${CA}"
+update-ca-certificates

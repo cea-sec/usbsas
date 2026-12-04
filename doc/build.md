@@ -191,6 +191,11 @@ boot medium can be removed once booted.
 **It is only meant to try usbsas, not for production**: `usbsas-hid` isn't
 installed, it uses the demo analyzer server, and the system isn't hardened.
 
+The demo analyzer server is served over HTTPS (`https://127.0.0.1:8042`) with a
+certificate generated at each boot (`usbsas-live-cert.service`), so no private
+key is shipped in the ISO. It is signed by a throwaway CA, added to the system
+trust store, whose key is deleted once used.
+
 It can be downloaded from the [release
 page](https://github.com/cea-sec/usbsas/releases/latest) or
 built from the [packages](#packages) in `target/debian`, which must be built
