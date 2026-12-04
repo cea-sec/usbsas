@@ -12,7 +12,8 @@ ext4-view = "1.0"
 fatfs = { version = "0.3", default-features = false, features = ["std", "alloc"] }
 fscommon = "0.1"
 ff = { path = "./ff" }
-hadris-iso = { version = "2.5", default-features = false, features = ["std", "sync", "joliet"] }
+hadris-iso = { version = "2.5", default-features = false, features = ["sync", "joliet"] }
+hadris-io = { version = "2.5", default-features = false, features = ["std", "sync"] }
 libc = "0.2"
 log = "0.4"
 ntfs = "0.4"
