@@ -73,7 +73,9 @@ usbsas writes its working files (archives and file system image of the current
 transfer) in `out_directory` (see [General](#general)). It must be writable by
 the `usbsas` user and large enough: when files are analyzed or written to a USB
 device, usbsas needs at least twice the size of the transferred files. It
-should not be readable by other users.
+should not be readable by other users. The server unit creates the files
+readable by the `usbsas` user only (`UMask=0077`), disk images included: read
+them as root.
 
 ## <a name="configfile">Configuration file</a>
 
