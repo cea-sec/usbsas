@@ -55,7 +55,17 @@ fn run_son(busnum: u8, devnum: u8) -> Result<Child, std::io::Error> {
 
 /// (Re)start the hid-user of a device.
 fn update_entry(busnum: u8, devnum: u8) {
-    let mut sons = HM_SONS.lock().unwrap();
+    update_sons(&mut HM_SONS.lock().unwrap(), busnum, devnum, run_son);
+}
+
+/// (Re)start the process of a device in `sons` with `spawn`, unless
+/// `MAX_HID_USERS` other devices already have one.
+fn update_sons(
+    sons: &mut HashMap<(u8, u8), Child>,
+    busnum: u8,
+    devnum: u8,
+    spawn: impl FnOnce(u8, u8) -> Result<Child, std::io::Error>,
+) {
     let key = (busnum, devnum);
     if let Some(mut child) = sons.remove(&key) {
         log::debug!("killing hid-user for {busnum} {devnum}");
@@ -65,7 +75,7 @@ fn update_entry(busnum: u8, devnum: u8) {
     }
 
     // Don't count processes that exited but weren't reaped yet
-    reap_sons(&mut sons);
+    reap_sons(sons);
     if sons.len() >= MAX_HID_USERS {
         log::error!(
             "Not running hid-user for {busnum} {devnum}: already {MAX_HID_USERS} HID devices in use"
@@ -74,7 +84,7 @@ fn update_entry(busnum: u8, devnum: u8) {
     }
 
     log::debug!("Run hid-user with {busnum} {devnum}");
-    match run_son(busnum, devnum) {
+    match spawn(busnum, devnum) {
         Ok(child) => {
             sons.insert(key, child);
         }
@@ -498,5 +508,125 @@ mod tests {
         dev.props.remove("DEVNUM");
         assert_eq!(checked_busnum_devnum(&dev, &None), None);
         assert_eq!(busnum_devnum(&dev), None);
+    }
+
+    /// Processes started by `update_sons` in a test, killed at the end even
+    /// if the test fails.
+    #[derive(Default)]
+    struct TestSons(HashMap<(u8, u8), Child>);
+
+    impl Drop for TestSons {
+        fn drop(&mut self) {
+            for child in self.0.values_mut() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    /// Stand-in for hid-user: runs until killed.
+    fn spawn_sleep(_: u8, _: u8) -> Result<Child, std::io::Error> {
+        Command::new("sleep").arg("60").spawn()
+    }
+
+    /// Stand-in for hid-user: exits at once.
+    fn spawn_true(_: u8, _: u8) -> Result<Child, std::io::Error> {
+        Command::new("true").spawn()
+    }
+
+    fn spawn_fail(_: u8, _: u8) -> Result<Child, std::io::Error> {
+        Err(std::io::Error::other("cannot spawn"))
+    }
+
+    /// Start one process per device, for devices 1 to `count` on bus 1.
+    fn fill(sons: &mut TestSons, count: u8) {
+        for devnum in 1..=count {
+            update_sons(&mut sons.0, 1, devnum, spawn_sleep);
+        }
+    }
+
+    #[test]
+    fn limit_refuses_extra_device() {
+        let mut sons = TestSons::default();
+        fill(&mut sons, MAX_HID_USERS as u8);
+        assert_eq!(sons.0.len(), MAX_HID_USERS);
+
+        let mut spawned = false;
+        update_sons(&mut sons.0, 1, 10, |b, d| {
+            spawned = true;
+            spawn_sleep(b, d)
+        });
+        assert!(!spawned, "a process was started past the limit");
+        assert_eq!(sons.0.len(), MAX_HID_USERS);
+        assert!(!sons.0.contains_key(&(1, 10)));
+
+        // The running ones are left alone
+        for child in sons.0.values_mut() {
+            assert!(matches!(child.try_wait(), Ok(None)));
+        }
+    }
+
+    #[test]
+    fn limit_frees_slot_on_remove() {
+        let mut sons = TestSons::default();
+        fill(&mut sons, MAX_HID_USERS as u8);
+
+        // Same as remove_entry
+        let mut child = sons.0.remove(&(1, 1)).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        update_sons(&mut sons.0, 1, 10, spawn_sleep);
+        assert_eq!(sons.0.len(), MAX_HID_USERS);
+        assert!(sons.0.contains_key(&(1, 10)));
+    }
+
+    #[test]
+    fn limit_ignores_exited_sons() {
+        let mut sons = TestSons::default();
+        fill(&mut sons, MAX_HID_USERS as u8 - 1);
+        // A hid-user that exits on its own (device error, seccomp kill...)
+        update_sons(&mut sons.0, 1, 9, spawn_true);
+        assert_eq!(sons.0.len(), MAX_HID_USERS);
+        sons.0.get_mut(&(1, 9)).unwrap().wait().unwrap();
+
+        // Not reaped by wait_sons yet: update_sons must not count it
+        update_sons(&mut sons.0, 1, 10, spawn_sleep);
+        assert!(sons.0.contains_key(&(1, 10)));
+        assert!(!sons.0.contains_key(&(1, 9)));
+        assert_eq!(sons.0.len(), MAX_HID_USERS);
+    }
+
+    #[test]
+    fn limit_allows_restart_of_running_device() {
+        let mut sons = TestSons::default();
+        fill(&mut sons, MAX_HID_USERS as u8);
+        let old_pid = sons.0[&(1, 2)].id();
+
+        // A change event for a device that has a process restarts it: its
+        // own slot doesn't count against the limit
+        update_sons(&mut sons.0, 1, 2, spawn_sleep);
+        assert_eq!(sons.0.len(), MAX_HID_USERS);
+        assert_ne!(sons.0[&(1, 2)].id(), old_pid);
+    }
+
+    #[test]
+    fn limit_counts_all_buses() {
+        let mut sons = TestSons::default();
+        for busnum in 1..=MAX_HID_USERS as u8 {
+            update_sons(&mut sons.0, busnum, 1, spawn_sleep);
+        }
+        update_sons(&mut sons.0, 9, 1, spawn_sleep);
+        assert_eq!(sons.0.len(), MAX_HID_USERS);
+        assert!(!sons.0.contains_key(&(9, 1)));
+    }
+
+    #[test]
+    fn spawn_error_takes_no_slot() {
+        let mut sons = TestSons::default();
+        update_sons(&mut sons.0, 1, 1, spawn_fail);
+        assert!(sons.0.is_empty());
+        fill(&mut sons, MAX_HID_USERS as u8);
+        assert_eq!(sons.0.len(), MAX_HID_USERS);
     }
 }
