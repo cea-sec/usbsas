@@ -142,32 +142,38 @@ fn port_path(busnum: u8, devpath: &str) -> Option<Vec<u8>> {
     Some(path)
 }
 
+/// The udev properties and sysfs attributes hid-dealer reads from a device,
+/// so the checks below can be tested without a real device.
+trait DevProps {
+    fn property(&self, key: &str) -> Option<String>;
+    fn attribute(&self, key: &str) -> Option<String>;
+}
+
+impl DevProps for udev::Device {
+    fn property(&self, key: &str) -> Option<String> {
+        self.property_value(key)
+            .map(|val| val.to_string_lossy().into_owned())
+    }
+    fn attribute(&self, key: &str) -> Option<String> {
+        self.attribute_value(key)
+            .map(|val| val.to_string_lossy().into_owned())
+    }
+}
+
 /// (busnum, devnum) of a device, from its udev properties.
-fn busnum_devnum(device: &udev::Device) -> Option<(u8, u8)> {
-    let busnum = device
-        .property_value("BUSNUM")?
-        .to_string_lossy()
-        .parse::<u8>()
-        .ok()?;
-    let devnum = device
-        .property_value("DEVNUM")?
-        .to_string_lossy()
-        .parse::<u8>()
-        .ok()?;
+fn busnum_devnum(device: &impl DevProps) -> Option<(u8, u8)> {
+    let busnum = device.property("BUSNUM")?.parse::<u8>().ok()?;
+    let devnum = device.property("DEVNUM")?.parse::<u8>().ok()?;
     Some((busnum, devnum))
 }
 
 /// Check device is HID and is plugged on an allowed port
 /// returns its (busnum, devnum)
 fn checked_busnum_devnum(
-    device: &udev::Device,
+    device: &impl DevProps,
     ports_hid: &Option<Vec<Vec<u8>>>,
 ) -> Option<(u8, u8)> {
-    if !has_hid_interface(
-        &device
-            .property_value("ID_USB_INTERFACES")?
-            .to_string_lossy(),
-    ) {
+    if !has_hid_interface(&device.property("ID_USB_INTERFACES")?) {
         return None;
     }
 
@@ -175,10 +181,7 @@ fn checked_busnum_devnum(
 
     // Check physical port matches config if specified
     if let Some(ports_hid) = ports_hid {
-        let dev_path = port_path(
-            busnum,
-            &device.attribute_value("devpath")?.to_string_lossy(),
-        )?;
+        let dev_path = port_path(busnum, &device.attribute("devpath")?)?;
         if !ports_hid.contains(&dev_path) {
             log::warn!(
                 "HID device ({busnum}, {devnum}) not allowed on this physical port ({dev_path:?})"
@@ -368,5 +371,132 @@ mod tests {
         assert_eq!(port_path(1, "1.x"), None);
         assert_eq!(port_path(1, "300"), None);
         assert_eq!(port_path(1, ""), None);
+    }
+
+    /// Fake udev device: properties and sysfs attributes.
+    #[derive(Default)]
+    struct FakeDev {
+        props: HashMap<&'static str, &'static str>,
+        attrs: HashMap<&'static str, &'static str>,
+    }
+
+    impl FakeDev {
+        /// HID keyboard on bus 1, device 5, plugged at `devpath`.
+        fn hid(devpath: &'static str) -> Self {
+            let mut dev = FakeDev::default();
+            dev.props.insert("ID_USB_INTERFACES", ":030101:");
+            dev.props.insert("BUSNUM", "001");
+            dev.props.insert("DEVNUM", "005");
+            dev.attrs.insert("devpath", devpath);
+            dev
+        }
+    }
+
+    impl DevProps for FakeDev {
+        fn property(&self, key: &str) -> Option<String> {
+            self.props.get(key).map(|val| val.to_string())
+        }
+        fn attribute(&self, key: &str) -> Option<String> {
+            self.attrs.get(key).map(|val| val.to_string())
+        }
+    }
+
+    #[test]
+    fn port_check_no_filter() {
+        // Without ports_hid, every HID device is accepted, wherever it is
+        assert_eq!(
+            checked_busnum_devnum(&FakeDev::hid("4"), &None),
+            Some((1, 5))
+        );
+        assert_eq!(
+            checked_busnum_devnum(&FakeDev::hid("2.3.1"), &None),
+            Some((1, 5))
+        );
+        // even when its devpath can't be read
+        let mut dev = FakeDev::hid("4");
+        dev.attrs.remove("devpath");
+        assert_eq!(checked_busnum_devnum(&dev, &None), Some((1, 5)));
+    }
+
+    #[test]
+    fn port_check_allowed() {
+        let ports = Some(vec![vec![1, 4], vec![1, 2, 3]]);
+        assert_eq!(
+            checked_busnum_devnum(&FakeDev::hid("4"), &ports),
+            Some((1, 5))
+        );
+        // Behind a hub on an allowed path
+        assert_eq!(
+            checked_busnum_devnum(&FakeDev::hid("2.3"), &ports),
+            Some((1, 5))
+        );
+    }
+
+    #[test]
+    fn port_check_denied() {
+        let ports = Some(vec![vec![1, 4], vec![1, 2, 3]]);
+        // Other port
+        assert_eq!(checked_busnum_devnum(&FakeDev::hid("3"), &ports), None);
+        // Behind a hub plugged on an allowed port: only exact paths match
+        assert_eq!(checked_busnum_devnum(&FakeDev::hid("4.1"), &ports), None);
+        // Prefix of an allowed path (the hub's own port)
+        assert_eq!(checked_busnum_devnum(&FakeDev::hid("2"), &ports), None);
+        // Same port on another bus
+        let mut dev = FakeDev::hid("4");
+        dev.props.insert("BUSNUM", "002");
+        assert_eq!(checked_busnum_devnum(&dev, &ports), None);
+        // Empty list: nothing is allowed
+        assert_eq!(
+            checked_busnum_devnum(&FakeDev::hid("4"), &Some(vec![])),
+            None
+        );
+    }
+
+    #[test]
+    fn port_check_unreadable_devpath() {
+        // With filtering on, a device whose port can't be read is refused
+        let ports = Some(vec![vec![1, 4]]);
+        let mut dev = FakeDev::hid("4");
+        dev.attrs.remove("devpath");
+        assert_eq!(checked_busnum_devnum(&dev, &ports), None);
+        for devpath in ["", "4.x", "4.300", "4."] {
+            assert_eq!(
+                checked_busnum_devnum(&FakeDev::hid(devpath), &ports),
+                None,
+                "devpath {devpath:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn port_check_not_hid() {
+        // Mass storage on an allowed port
+        let ports = Some(vec![vec![1, 4]]);
+        let mut dev = FakeDev::hid("4");
+        dev.props.insert("ID_USB_INTERFACES", ":080650:");
+        assert_eq!(checked_busnum_devnum(&dev, &ports), None);
+        assert_eq!(checked_busnum_devnum(&dev, &None), None);
+        // No interfaces property
+        dev.props.remove("ID_USB_INTERFACES");
+        assert_eq!(checked_busnum_devnum(&dev, &None), None);
+    }
+
+    #[test]
+    fn port_check_bad_numbers() {
+        for (key, val) in [
+            ("BUSNUM", "256"),
+            ("BUSNUM", "-1"),
+            ("BUSNUM", ""),
+            ("DEVNUM", "abc"),
+            ("DEVNUM", "1000"),
+        ] {
+            let mut dev = FakeDev::hid("4");
+            dev.props.insert(key, val);
+            assert_eq!(checked_busnum_devnum(&dev, &None), None, "{key}={val}");
+        }
+        let mut dev = FakeDev::hid("4");
+        dev.props.remove("DEVNUM");
+        assert_eq!(checked_busnum_devnum(&dev, &None), None);
+        assert_eq!(busnum_devnum(&dev), None);
     }
 }
