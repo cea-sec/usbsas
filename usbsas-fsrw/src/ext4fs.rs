@@ -147,12 +147,14 @@ mod tests {
     fn read_dir_root() {
         let mut fs = mount();
         // ".", ".." and "lost+found" are hidden, the non UTF-8 name is
-        // skipped, the symlink is reported as Other
+        // skipped, the symlink is reported as Other, the hardlink as a
+        // regular file
         assert_eq!(
             sorted(fs.read_dir("/").unwrap()),
             [
                 ("/dir".into(), FileType::Directory, 1024, 1_650_000_000),
                 ("/empty.txt".into(), FileType::Regular, 0, 1_600_000_000),
+                ("/hard.txt".into(), FileType::Regular, 13, 1_700_000_000),
                 ("/hello.txt".into(), FileType::Regular, 13, 1_700_000_000),
                 ("/link".into(), FileType::Other, 9, 1_700_000_000),
             ]
@@ -186,12 +188,20 @@ mod tests {
         );
         assert_eq!(
             sorted(fs.read_dir("/dir/nested").unwrap()),
-            [(
-                "/dir/nested/deep.txt".into(),
-                FileType::Regular,
-                5,
-                1_650_000_200
-            )]
+            [
+                (
+                    "/dir/nested/big_hard.bin".into(),
+                    FileType::Regular,
+                    200 * 1024,
+                    1_650_000_100
+                ),
+                (
+                    "/dir/nested/deep.txt".into(),
+                    FileType::Regular,
+                    5,
+                    1_650_000_200
+                ),
+            ]
         );
     }
 
@@ -274,6 +284,45 @@ mod tests {
             content.extend_from_slice(&buf[..n as usize]);
         }
         assert_eq!(content, expected);
+    }
+
+    #[test]
+    fn hardlinks() {
+        let mut fs = mount();
+        // Same inode: same attributes and content as the original
+        assert_eq!(
+            fs.get_attr("/hard.txt").unwrap(),
+            fs.get_attr("/hello.txt").unwrap()
+        );
+        assert_eq!(
+            fs.get_attr("/dir/nested/big_hard.bin").unwrap(),
+            fs.get_attr("/dir/big.bin").unwrap()
+        );
+
+        let mut buf = vec![0; 64];
+        assert_eq!(fs.read_file("/hard.txt", &mut buf, 0, 64).unwrap(), 13);
+        assert_eq!(&buf[..13], b"hello usbsas\n");
+        assert_eq!(fs.read_file("/hard.txt", &mut buf, 6, 64).unwrap(), 7);
+        assert_eq!(&buf[..7], b"usbsas\n");
+
+        // Hardlink in another directory, spanning many blocks
+        let mut buf = vec![0; 200 * 1024];
+        assert_eq!(
+            fs.read_file("/dir/nested/big_hard.bin", &mut buf, 0, 200 * 1024)
+                .unwrap(),
+            200 * 1024
+        );
+        assert_eq!(buf, big_bin());
+
+        // Reading both names alternately
+        let mut a = vec![0; 1000];
+        let mut b = vec![0; 1000];
+        for offset in (0..200 * 1024).step_by(10_000) {
+            fs.read_file("/dir/big.bin", &mut a, offset, 1000).unwrap();
+            fs.read_file("/dir/nested/big_hard.bin", &mut b, offset, 1000)
+                .unwrap();
+            assert_eq!(a, b);
+        }
     }
 
     #[test]
