@@ -1,4 +1,4 @@
-//! usbsas constants and logging utility.
+//! usbsas constants, logging utility and session id ([`session`]).
 //!
 //! Also provides command line helpers ([`clap`]) shared by usbsas binaries.
 
@@ -6,6 +6,7 @@ use std::env;
 
 pub mod clap;
 pub mod log;
+pub mod session;
 
 /// Environment variable holding the file descriptor a child process reads its
 /// requests from.

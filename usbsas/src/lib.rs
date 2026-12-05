@@ -15,7 +15,7 @@ pub mod states;
 
 use std::{
     collections::{BTreeMap, HashMap},
-    env, fs,
+    fs,
 };
 use usbsas_proto::common::{
     AnalyzeReport, FileInfoReport, FileType, FsType, TransferReport, UsbDevice, device::Device,
@@ -173,7 +173,9 @@ fn report(
     analyzereport: Option<AnalyzeReport>,
 ) -> TransferReport {
     let (hostname, time, datetime) = report_infos();
-    let transfer_id = env::var("USBSAS_SESSION_ID").unwrap_or("0".to_string());
+    let transfer_id = usbsas_utils::session::session_id()
+        .unwrap_or("0")
+        .to_string();
     let mut files_info: BTreeMap<String, FileInfoReport> = BTreeMap::new();
     let mut file_names = Vec::new();
     let (errors, filtered, rejected, depth_exceeded) = if let Some(tfiles) = transfer_files {

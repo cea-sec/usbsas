@@ -11,7 +11,7 @@ const DEFAULT_FILTER: &str = "info";
 ///
 /// Messages are escaped with [`Escaped`]. With the `log-json` feature, each
 /// record is a JSON object on its own line with the timestamp (RFC 3339), level,
-/// target, message and session id (`transfer_id`, from `USBSAS_SESSION_ID`).
+/// target, message and session id (`transfer_id`, see [`crate::session`]).
 pub fn init_logger() {
     init_logger_with(DEFAULT_FILTER);
 }
@@ -26,7 +26,7 @@ pub fn init_logger_with(default_filter: &str) {
 
 #[cfg(feature = "log-json")]
 fn set_format(builder: &mut Builder) {
-    let session_id: String = std::env::var("USBSAS_SESSION_ID").unwrap_or_else(|_| "0".into());
+    let session_id = crate::session::session_id().unwrap_or("0");
     builder.format(move |buf, record| {
         write!(buf, "{{")?;
         write!(
