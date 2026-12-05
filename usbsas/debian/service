@@ -15,8 +15,10 @@ RuntimeDirectory=usbsas
 # The client connects through the usbsas group
 RuntimeDirectoryMode=0750
 Restart=always
-# Working files contain users' data
-UMask=0027
+# Working files contain users' data: only the usbsas user can read them (the
+# client doesn't access them). The socket is chmod 0660 after bind, for the
+# client in the usbsas group.
+UMask=0077
 
 # Resources.
 MemoryHigh=3G
