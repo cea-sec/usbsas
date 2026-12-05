@@ -12,6 +12,8 @@
 #   /dir/nested/             (dir)                            1650000300
 #   /dir/nested/deep.txt    "deep\n"                          1650000200
 #   /link -> hello.txt      ext4 only
+#   /hard.txt               hardlink to /hello.txt, ext4 only
+#   /dir/nested/big_hard.bin hardlink to /dir/big.bin, ext4 only
 #   /bad\xff.txt            non UTF-8 name, ext4 only
 
 set -eu
@@ -43,6 +45,9 @@ mktree() {
 # ext4
 mktree "$TMP/ext4"
 ln -s hello.txt "$TMP/ext4/link"
+ln "$TMP/ext4/hello.txt" "$TMP/ext4/hard.txt"
+ln "$TMP/ext4/dir/big.bin" "$TMP/ext4/dir/nested/big_hard.bin"
+touch -d @1650000300 "$TMP/ext4/dir/nested"
 printf 'bad name\n' > "$TMP/ext4/$(printf 'bad\377.txt')"
 touch -h -d @1700000000 "$TMP/ext4/link" "$TMP/ext4"/bad* "$TMP/ext4"
 mke2fs -q -t ext4 -b 1024 -L usbsas \
