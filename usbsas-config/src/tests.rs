@@ -91,6 +91,15 @@ end = ".lnk"
 
 [[filters]]
 exact = "autorun.inf"
+
+[[faq]]
+question = "Who to contact?"
+answer = "IT support, extension 1234"
+
+[[faq]]
+question = "Qui contacter ?"
+answer = "Le support, poste 1234"
+lang = "fr"
 "#;
 
 // Valid configurations
@@ -113,6 +122,7 @@ fn defaults() {
     assert!(config.usb_port_accesses.is_none());
     assert!(config.lang.is_none());
     assert!(config.menu_img.is_none());
+    assert!(config.faq.is_none());
     assert!(config.keep_tmp_files.is_none());
     assert!(config.available_space.is_none());
     assert!(config.session_id.is_none());
@@ -194,6 +204,13 @@ fn full() {
     assert_eq!(filters[1].start.as_deref(), Some("lorem ipsum"));
     assert_eq!(filters[1].end.as_deref(), Some(".lnk"));
     assert_eq!(filters[2].exact.as_deref(), Some("autorun.inf"));
+
+    let faq = config.faq.unwrap();
+    assert_eq!(faq.len(), 2);
+    assert_eq!(faq[0].question, "Who to contact?");
+    assert_eq!(faq[0].answer, "IT support, extension 1234");
+    assert!(faq[0].lang.is_none());
+    assert_eq!(faq[1].lang.as_deref(), Some("fr"));
 }
 
 #[test]
@@ -391,4 +408,15 @@ fn filter_without_condition() {
     }
     // an empty string is a condition
     parse("[[filters]]\nstart = \"\"");
+}
+
+#[test]
+fn faq_entry() {
+    assert_err(
+        "[[faq]]\nquestion = \"q\"\nanswer = \"a\"\nlang = \"de\"",
+        "unsupported FAQ lang: de",
+    );
+    // both are needed
+    assert!(conf_parse("[[faq]]\nquestion = \"q\"").is_err());
+    assert!(conf_parse("[[faq]]\nanswer = \"a\"").is_err());
 }

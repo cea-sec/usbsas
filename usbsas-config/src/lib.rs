@@ -84,6 +84,16 @@ impl Filter {
     }
 }
 
+/// Question added by the administrator to the FAQ of the client (`[[faq]]`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FaqEntry {
+    pub question: String,
+    pub answer: String,
+    /// Only displayed in this language (`en` or `fr`), in all of them if unset
+    pub lang: Option<String>,
+}
+
 /// Remote analyzer (`[analyzer]`). Only files from USB sources are analyzed.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -160,6 +170,8 @@ pub struct Config {
     pub lang: Option<String>,
     /// Image displayed in the client menu
     pub menu_img: Option<String>,
+    /// Questions added at the end of the FAQ of the client
+    pub faq: Option<Vec<FaqEntry>>,
     /// Keep the session's working files after the session (false by default)
     pub keep_tmp_files: Option<bool>,
     // filled by usbsas process
@@ -205,6 +217,15 @@ pub fn conf_parse(conf_str: &str) -> io::Result<Config> {
     let config: Config = toml::from_str(conf_str).map_err(|err| invalid(err.to_string()))?;
     if config.filters.iter().flatten().any(Filter::is_empty) {
         return Err(invalid("filter without condition".into()));
+    }
+    if let Some(lang) = config
+        .faq
+        .iter()
+        .flatten()
+        .filter_map(|entry| entry.lang.as_deref())
+        .find(|lang| !matches!(*lang, "en" | "fr"))
+    {
+        return Err(invalid(format!("unsupported FAQ lang: {lang}")));
     }
     Ok(config)
 }

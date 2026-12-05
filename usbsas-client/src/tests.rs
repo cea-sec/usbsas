@@ -1096,9 +1096,9 @@ fn i18n_keys() -> BTreeSet<String> {
             }
         }
     }
-    for i in 1..=view::FAQ_COUNT {
-        keys.insert(format!("faq{i}"));
-        keys.insert(format!("faqr{i}"));
+    for id in view::FAQ {
+        keys.insert(format!("faq_{id}"));
+        keys.insert(format!("faqr_{id}"));
     }
     for status in 0.. {
         let Ok(status) = ProtoStatus::try_from(status) else {
@@ -1127,8 +1127,79 @@ fn translations() {
         }
     }
     // the questions displayed are all the questions translated
-    let faq = format!("faq{}", view::FAQ_COUNT + 1);
-    assert!(!gui.i18n[&LANG::EN].contains_key(&faq));
+    for key in gui.i18n[&LANG::EN].keys() {
+        if let Some(id) = key.strip_prefix("faq_").or(key.strip_prefix("faqr_")) {
+            assert!(view::FAQ.contains(&id), "'{key}' not in view::FAQ");
+        }
+    }
+}
+
+/// Ids (`view::FAQ`) of the built-in questions of the FAQ displayed with the
+/// configuration `config`.
+fn faq_ids(config: &str) -> Vec<&'static str> {
+    let gui = GUI::build(
+        conf_parse(config).unwrap(),
+        "/nonexistent".into(),
+        false,
+        false,
+    );
+    let faq = gui.faq();
+    view::FAQ
+        .iter()
+        .copied()
+        .filter(|id| {
+            let question = &gui.i18n[&LANG::EN][&format!("faq_{id}")];
+            faq.iter().any(|(q, _)| q == question)
+        })
+        .collect()
+}
+
+#[test]
+fn faq() {
+    // without the optional features, their questions are hidden
+    let optional = ["pin", "analyzing", "rejected", "protected", "privacy"];
+    let ids = faq_ids("");
+    assert_eq!(ids.len(), view::FAQ.len() - optional.len());
+    assert!(!ids.iter().any(|id| optional.contains(id)), "{ids:?}");
+
+    let analyzer = "[analyzer]\nurl = \"https://127.0.0.1/scan\"\nanalyze_net = false\n";
+    let ids = faq_ids(&format!(
+        "{analyzer}analyze_usb = true\nanalyze_cmd = false\n"
+    ));
+    for id in ["analyzing", "rejected", "protected", "privacy"] {
+        assert!(ids.contains(&id), "{id}");
+    }
+    // analyzer configured but nothing analyzed
+    let ids = faq_ids(&format!(
+        "{analyzer}analyze_usb = false\nanalyze_cmd = false\n"
+    ));
+    assert!(!ids.contains(&"rejected") && !ids.contains(&"privacy"));
+
+    let ids = faq_ids(
+        "[source_network]\ndescription = \"d\"\nlongdescr = \"l\"\nurl = \"https://127.0.0.1/dl\"\n",
+    );
+    assert!(ids.contains(&"pin") && !ids.contains(&"privacy"));
+    assert!(faq_ids("keep_tmp_files = true").contains(&"privacy"));
+    assert!(!faq_ids("keep_tmp_files = false").contains(&"privacy"));
+
+    // questions of the configuration last, in their language
+    let config = "[[faq]]\nquestion = \"Contact?\"\nanswer = \"Ext. 1234\"\n\
+        [[faq]]\nquestion = \"Contact ?\"\nanswer = \"Poste 1234\"\nlang = \"fr\"\n";
+    let mut gui = GUI::build(
+        conf_parse(config).unwrap(),
+        "/nonexistent".into(),
+        false,
+        false,
+    );
+    assert_eq!(gui.faq().last(), Some(&("Contact?", "Ext. 1234")));
+    assert!(!gui.faq().iter().any(|(q, _)| *q == "Contact ?"));
+    gui.lang = LANG::FR;
+    let faq = gui.faq();
+    assert_eq!(
+        faq[faq.len() - 2..],
+        [("Contact?", "Ext. 1234"), ("Contact ?", "Poste 1234")]
+    );
+    assert_eq!(faq[0].0, gui.i18n[&LANG::FR]["faq_what"]);
 }
 
 #[test]

@@ -24,6 +24,14 @@ lang = "en"
 # Logo/image displayed next to hostname in upper right corner of GUI
 #menu_img = "/path/to/image.png" # PNG or JPEG
 
+# Questions added at the end of the FAQ of the GUI, for instance whom to
+# contact. lang (en or fr) is optional: without it, the question is displayed
+# in every language.
+#[[faq]]
+#question = "Who should I contact?"
+#answer = "IT support, extension 1234"
+#lang = "en"
+
 # Network URLs (networks, source_network and analyzer) must be https, servers
 # must support TLS 1.3 and have a certificate trusted by the system (see
 # doc/pki.md). The 127.0.0.1 URLs below are the demo usbsas-analyzer-server,
