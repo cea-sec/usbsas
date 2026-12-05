@@ -154,8 +154,10 @@ Information about the station, for your administrators.
 
 ## <a name="faq">Questions and problems</a>
 
-The **FAQ** button answers the most common questions, and the language of the
-interface can be changed from the menu bar.
+The **FAQ** button answers the most common questions, including those about the
+transfer and its report. Your administrator may have added questions specific to
+your station at its end, such as whom to contact. The language of the interface
+can be changed from the menu bar.
 
 **My device isn't detected.** Check that it's plugged in an allowed port. Only
 USB mass storage devices are supported: phones, cameras or MP3 players

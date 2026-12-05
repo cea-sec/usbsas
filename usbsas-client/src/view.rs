@@ -1,7 +1,7 @@
 //! Rendering of the interface.
 
 use crate::{
-    Device, FSTYPES, GUI, LANGS, Message, State, Status,
+    Device, FSTYPES, GUI, LANG, LANGS, Message, State, Status,
     components::{
         FOOT_SIZE, HEADER_SIZE, MENU_SIZE, OPT_SIZE, TXT_SIZE, button_numpad, style_primary,
         style_secondary,
@@ -21,8 +21,39 @@ use iced::{
 use sysinfo::System;
 use usbsas_proto::common::FileType;
 
-/// Number of questions of the FAQ, `faq<N>` and `faqr<N>` in the translations.
-pub(crate) const FAQ_COUNT: usize = 5;
+/// Questions of the FAQ in display order: `faq_<id>` (question) and
+/// `faqr_<id>` (answer) in the translations. Some are only displayed if the
+/// configuration enables the feature they're about (see `GUI::faq`).
+pub(crate) const FAQ: &[&str] = &[
+    // about usbsas
+    "what",
+    "how",
+    "antivirus",
+    // before the transfer
+    "devices",
+    "detect",
+    "encrypted",
+    "which_device",
+    "erase",
+    "fstype",
+    "partition",
+    "userid",
+    "pin",
+    // during the transfer
+    "analyzing",
+    "unplug",
+    // after the transfer
+    "missing",
+    "rejected",
+    "protected",
+    "source_clean",
+    "source_modified",
+    "error",
+    "privacy",
+    // tools
+    "tools",
+    "wipe",
+];
 
 impl GUI {
     /// iced view function. The window is made of a top menu (tools, FAQ,
@@ -203,12 +234,12 @@ impl GUI {
             }
             State::Faq => {
                 let mut col = Column::new();
-                for i in 1..=FAQ_COUNT {
+                for (question, answer) in self.faq() {
                     col = col
                         .push(
                             Row::new()
                                 .push(
-                                    text(self.i18n_txt(&format!("faq{i}")))
+                                    text(question)
                                         .size(HEADER_SIZE)
                                         .width(Length::FillPortion(2)),
                                 )
@@ -217,11 +248,7 @@ impl GUI {
                                         .width(Length::Fixed(15.0))
                                         .height(Length::Shrink),
                                 )
-                                .push(
-                                    text(self.i18n_txt(&format!("faqr{i}")))
-                                        .size(HEADER_SIZE)
-                                        .width(Length::FillPortion(4)),
-                                ),
+                                .push(text(answer).size(HEADER_SIZE).width(Length::FillPortion(4))),
                         )
                         .push(Space::new().width(Length::Fill).height(Length::Fixed(30.0)));
                 }
@@ -1266,6 +1293,49 @@ impl GUI {
 
     /// Translation of the key `txt` (case insensitive) in the current
     /// language.
+    /// Questions and answers of the FAQ in the current language: the
+    /// built-in ones that apply to this station's configuration, then the
+    /// ones of the configuration file.
+    pub(crate) fn faq(&self) -> Vec<(&str, &str)> {
+        let conf = &self.config;
+        let analysis = conf
+            .analyzer
+            .as_ref()
+            .is_some_and(|an| an.analyze_usb || an.analyze_net || an.analyze_cmd);
+        let lang = match self.lang {
+            LANG::EN => "en",
+            LANG::FR => "fr",
+        };
+        FAQ.iter()
+            .filter(|id| match **id {
+                "analyzing" | "rejected" | "protected" => analysis,
+                "pin" => conf.source_network.is_some(),
+                // the files leave the station or are kept on it
+                "privacy" => {
+                    analysis
+                        || conf.networks.is_some()
+                        || conf.command.is_some()
+                        || conf.post_copy.is_some()
+                        || conf.keep_tmp_files == Some(true)
+                }
+                _ => true,
+            })
+            .map(|id| {
+                (
+                    self.i18n_txt(&format!("faq_{id}")),
+                    self.i18n_txt(&format!("faqr_{id}")),
+                )
+            })
+            .chain(
+                conf.faq
+                    .iter()
+                    .flatten()
+                    .filter(|entry| entry.lang.as_deref().is_none_or(|l| l == lang))
+                    .map(|entry| (entry.question.as_str(), entry.answer.as_str())),
+            )
+            .collect()
+    }
+
     pub fn i18n_txt(&self, txt: &str) -> &str {
         self.i18n
             .get(&self.lang)

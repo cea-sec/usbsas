@@ -24,6 +24,14 @@ out_directory = "/tmp/usbsas"
 # Logo/image displayed next to hostname in upper right corner of GUI
 #menu_img = "/path/to/image.png" # PNG or JPEG
 
+# Questions added at the end of the FAQ of the GUI.
+# lang (en or fr) is optional: without it, the question is displayed in every
+# language.
+#[[faq]]
+#question = "Who should I contact?"
+#answer = "IT support, extension 1234"
+#lang = "en"
+
 # Network URLs (networks, source_network and analyzer):
 # Only https URLs are allowed, with TLS >= 1.3. Plain http (and TLS < 1.3) is
 # only accepted if usbsas is built with the "usbsas-net/allow-http" feature,

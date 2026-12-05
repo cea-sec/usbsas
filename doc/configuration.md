@@ -333,6 +333,25 @@ menu_img = "/path/to/image"
 | `window_title` | `USBSAS` | Title displayed in the menu bar |
 | `menu_img` | none | Image (logo) displayed in the menu bar, next to the host name. PNG or JPEG only |
 
+The **FAQ** of the interface only shows the questions about the features the
+station uses (analyzer, network source...). Questions can be added at its end,
+for instance to tell users whom to contact:
+
+```toml
+[[faq]]
+question = "Who should I contact?"
+answer = "IT support, extension 1234"
+lang = "en"
+
+[[faq]]
+question = "Qui contacter ?"
+answer = "Le support informatique, poste 1234"
+lang = "fr"
+```
+
+`lang` (`en` or `fr`) is optional: without it, the question is displayed in
+every language.
+
 ### <a name="postcopy">Post copy command</a>
 
 Execute a command after each transfer, for instance to archive transferred

@@ -33,8 +33,11 @@ Options:
 * `-n, --nosandbox`: don't sandbox the client (landlock + seccomp)
 
 The client reads the same [configuration file](../doc/configuration.md) as the
-server. It uses `lang`, `menu_img`, `window_title` and `report.write_local`
-(transfer reports are written as JSON files in this directory). It doesn't
+server. It uses `lang`, `menu_img`, `window_title`, `faq` and
+`report.write_local` (transfer reports are written as JSON files in this
+directory). The FAQ also depends on `analyzer`, `source_network`, `networks`,
+`command`, `post_copy` and `keep_tmp_files`: questions about features the
+station doesn't use are hidden. It doesn't
 access the working files of the server.
 
 Log level is set with `RUST_LOG` (see `env_logger`).
