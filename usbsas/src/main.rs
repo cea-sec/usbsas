@@ -2,11 +2,12 @@
 //! sandboxes itself and serves requests from a client connected via a Unix
 //! socket (`-s`) or via pipes inherited from its parent.
 
+#![forbid(unsafe_code)]
+
 use anyhow::{Context, Result, bail};
 use log::{error, info, warn};
 use nix::sys::epoll::{Epoll, EpollCreateFlags};
 use std::{
-    env,
     fs::{self, File, Permissions},
     mem::forget,
     os::{
@@ -61,15 +62,12 @@ fn main() -> Result<()> {
         .add_socket_arg()
         .get_matches();
 
-    // Create and set env session id if caller didn't
-    let session_id = match env::var("USBSAS_SESSION_ID") {
-        Ok(id) => id,
-        Err(_) => {
-            let id = uuid::Uuid::new_v4().simple().to_string();
-            unsafe { env::set_var("USBSAS_SESSION_ID", &id) };
-            id
-        }
-    };
+    // Keep the caller's session id or create one, children get it from
+    // UsbsasChildSpawner
+    let session_id =
+        usbsas_utils::session::init_session_id(|| uuid::Uuid::new_v4().simple().to_string())
+            .context("session id read before init")?
+            .to_owned();
 
     usbsas_utils::log::init_logger();
     info!("init {session_id} ({})", std::process::id());
