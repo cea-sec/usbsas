@@ -32,6 +32,9 @@ Restart=always
 # Reports contain users' file names
 UMask=0027
 
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=10000
+
 # Resources and devices.
 # With PAMName=, pam_systemd moves processes to a session scope, out of the
 # cgroup of this service: cgroup settings only apply to them through

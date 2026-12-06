@@ -15,6 +15,9 @@ ExecStart=/usr/libexec/hid-dealer
 Restart=always
 UMask=0077
 
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=10000
+
 # Resources. There is one hid-user process per device: this also limits what
 # a device pretending to be a hub full of HID devices can do.
 MemoryHigh=64M
