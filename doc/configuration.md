@@ -219,7 +219,7 @@ write_local = "/var/lib/usbsas/reports"
 | Option | Description |
 |--------|-------------|
 | `write_dest` | Write the report on the destination (in the file system of a USB device, or in the uploaded archive) |
-| `write_local` | Directory where the client saves the reports, on the station. It must be writable by the `usbsas-client` user (the package creates `/var/lib/usbsas/reports`). |
+| `write_local` | Directory where the client saves the reports, on the station. It must be writable by the `usbsas-client` user (the package creates `/var/lib/usbsas/reports`). Enabled by default in the shipped configuration. |
 
 ### <a name="filters">Filters</a>
 
