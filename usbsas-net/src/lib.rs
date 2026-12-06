@@ -296,6 +296,7 @@ impl HttpClient {
         let builder = Client::builder()
             .connect_timeout(BASE_TIMEOUT)
             .tcp_user_timeout(BASE_TIMEOUT)
+            .timeout(BASE_TIMEOUT)
             .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS));
         let builder = if allow_http {
             builder
