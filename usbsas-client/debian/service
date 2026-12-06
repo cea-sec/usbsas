@@ -27,6 +27,9 @@ UnsetEnvironment=TERM
 UtmpIdentifier=tty2
 UtmpMode=user
 StandardOutput=journal
+# pam_systemd moves the processes to a session scope so journald doesn't
+# attribute their logs to this unit, tag them to use journalctl -t
+SyslogIdentifier=usbsas-client
 ExecStart=/usr/bin/cage -d /usr/bin/usbsas-client -- --fullscreen
 ExecStartPre=/usr/bin/chvt 2
 Restart=always
