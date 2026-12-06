@@ -78,6 +78,18 @@ fn path_depth(path: &str) -> usize {
     path.split('/').filter(|part| !part.is_empty()).count()
 }
 
+/// Name of a file type, for logs. `ftype` is the raw protobuf value, which may
+/// be out of range when it comes from a child.
+fn ftype_name(ftype: i32) -> &'static str {
+    match FileType::try_from(ftype) {
+        Ok(FileType::Regular) => "regular file",
+        Ok(FileType::Directory) => "directory",
+        Ok(FileType::Other) => "other (symlink, device...)",
+        Ok(FileType::Metadata) => "metadata",
+        Err(_) => "unknown",
+    }
+}
+
 /// Metadata of a file of the transfer.
 #[derive(Debug, Clone)]
 pub struct FileInfo {
@@ -480,6 +492,20 @@ mod tests {
             None,
         );
         assert!(transfer.source.is_some() && transfer.destination.is_some());
+    }
+
+    #[test]
+    fn ftype_names() {
+        use super::ftype_name;
+        assert_eq!(ftype_name(FileType::Regular.into()), "regular file");
+        assert_eq!(ftype_name(FileType::Directory.into()), "directory");
+        assert_eq!(
+            ftype_name(FileType::Other.into()),
+            "other (symlink, device...)"
+        );
+        assert_eq!(ftype_name(FileType::Metadata.into()), "metadata");
+        assert_eq!(ftype_name(42), "unknown");
+        assert_eq!(ftype_name(-1), "unknown");
     }
 
     #[test]

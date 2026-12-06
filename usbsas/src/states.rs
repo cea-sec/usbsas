@@ -18,7 +18,7 @@
 
 use crate::{
     Children, Devices, FileInfo, FileStatus, Transfer, TransferFiles, TransferReport,
-    filter::Rules, path_depth,
+    filter::Rules, ftype_name, path_depth,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use base16ct::HexDisplay;
@@ -974,7 +974,13 @@ impl FileSelectionState {
                         }
                     }
                 }
-                _ => self.transfer.files.errors.push(entry.clone()),
+                _ => {
+                    warn!(
+                        "'{entry}' skipped, unsupported file type: {}",
+                        ftype_name(rep.ftype)
+                    );
+                    self.transfer.files.errors.push(entry.clone());
+                }
             }
         }
 
@@ -1119,6 +1125,10 @@ impl FileSelectionState {
                 .files2tar
                 .comm
                 .endfile(proto::writedst::RequestEndFile { path: path.into() })?;
+            info!(
+                "read '{path}' from source (type: {})",
+                ftype_name(fileinfo.ftype.into())
+            );
             return Ok(());
         }
 
@@ -1163,7 +1173,8 @@ impl FileSelectionState {
             .endfile(proto::writedst::RequestEndFile { path: path.into() })?;
         let cksum = format!("{:x}", HexDisplay(&hasher.finalize()));
         info!(
-            "read '{path}' from source ({}B, sha256: {cksum})",
+            "read '{path}' from source (type: {}, {}B, sha256: {cksum})",
+            ftype_name(fileinfo.ftype.into()),
             fileinfo.size
         );
         fileinfo.cksum = Some(cksum);
