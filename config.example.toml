@@ -15,6 +15,11 @@ out_directory = "/tmp/usbsas"
 # (Optional, default: 100000)
 #max_entries = 100000
 
+# Maximum number of disk images (Tools menu) kept in out_directory. Once it's
+# reached, new disk images are refused until an administrator removes some.
+# (Optional, default: 3)
+#max_disk_images = 3
+
 # GUI window title (Optional)
 #window_title = "USBSAS"
 

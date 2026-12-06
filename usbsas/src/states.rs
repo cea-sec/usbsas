@@ -291,6 +291,11 @@ impl RunState for InitState {
                         &mut devices,
                     );
                 }
+                Msg::ImgDisk(_) if let Err(err) = check_disk_images(&self.config) => {
+                    warn!("disk image request rejected: {err}");
+                    comm.error(err)?;
+                    continue;
+                }
                 Msg::ImgDisk(req) => match devices.remove(&req.id) {
                     Some(Device::Usb(dev)) => {
                         return Ok(State::ImgDisk(ImgDiskState {
@@ -1684,6 +1689,19 @@ impl RunState for ImgDiskState {
     }
 }
 
+/// Check that `out_directory` doesn't already hold `max_disk_images` disk
+/// images.
+fn check_disk_images(config: &Config) -> Result<()> {
+    let count = config.disk_images.unwrap_or(0);
+    if count >= config.max_disk_images {
+        bail!(
+            "Too many disk images ({count}, max {}), remove some first",
+            config.max_disk_images
+        );
+    }
+    Ok(())
+}
+
 /// Check the geometry of a device to image, as reported by scsi2files.
 fn check_disk_geometry(dev_size: u64, block_size: u64) -> Result<()> {
     if block_size == 0 || block_size > READ_FILE_MAX_SIZE || !dev_size.is_multiple_of(block_size) {
@@ -1800,7 +1818,8 @@ impl RunState for EndState {
 #[cfg(test)]
 mod tests {
     use super::{
-        BadReadSize, InitState, apply_analyzer_report, check_disk_geometry, check_read_size,
+        BadReadSize, InitState, apply_analyzer_report, check_disk_geometry, check_disk_images,
+        check_read_size,
     };
     use crate::{Devices, FileInfo, FileStatus, TransferFiles};
     use usbsas_proto::{
@@ -1900,6 +1919,20 @@ mod tests {
                 "{dev_size} {block_size}"
             );
         }
+    }
+
+    #[test]
+    fn disk_images_limit() {
+        let mut config = usbsas_config::conf_parse("").unwrap();
+        // not counted: allowed
+        assert!(check_disk_images(&config).is_ok());
+        for (count, ok) in [(0, true), (2, true), (3, false), (4, false)] {
+            config.disk_images = Some(count);
+            assert_eq!(check_disk_images(&config).is_ok(), ok, "{count}");
+        }
+        config.max_disk_images = 0;
+        config.disk_images = Some(0);
+        assert!(check_disk_images(&config).is_err());
     }
 
     fn usb(devnum: u32, is_src: bool, is_dst: bool) -> Device {

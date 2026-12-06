@@ -30,6 +30,7 @@ out_directory = "/var/tmp/usbsas"
 keep_tmp_files = true
 max_depth = 5
 max_entries = 1000
+max_disk_images = 10
 lang = "fr"
 window_title = "Station"
 menu_img = "/usr/share/usbsas/logo.png"
@@ -110,6 +111,7 @@ fn defaults() {
     assert_eq!(config.out_directory, "/tmp/usbsas");
     assert_eq!(config.max_depth, 20);
     assert_eq!(config.max_entries, 100_000);
+    assert_eq!(config.max_disk_images, 3);
     assert!(config.report.is_none());
     assert!(config.window_title.is_none());
     assert!(config.command.is_none());
@@ -125,6 +127,7 @@ fn defaults() {
     assert!(config.faq.is_none());
     assert!(config.keep_tmp_files.is_none());
     assert!(config.available_space.is_none());
+    assert!(config.disk_images.is_none());
     assert!(config.session_id.is_none());
 }
 
@@ -135,6 +138,7 @@ fn full() {
     assert_eq!(config.keep_tmp_files, Some(true));
     assert_eq!(config.max_depth, 5);
     assert_eq!(config.max_entries, 1000);
+    assert_eq!(config.max_disk_images, 10);
     assert_eq!(config.lang.as_deref(), Some("fr"));
     assert_eq!(config.window_title.as_deref(), Some("Station"));
     assert_eq!(
@@ -409,7 +413,11 @@ fn unknown_fields() {
 #[test]
 fn runtime_fields() {
     // set by usbsas, not read from the file
-    for conf in ["available_space = 1000000", "session_id = \"0\""] {
+    for conf in [
+        "available_space = 1000000",
+        "disk_images = 0",
+        "session_id = \"0\"",
+    ] {
         assert_err(conf, "unknown field");
     }
 }

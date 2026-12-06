@@ -281,6 +281,19 @@ max_entries = 100000
 
 The default is 100000.
 
+### <a name="maxdiskimages">Maximum number of disk images</a>
+
+Maximum number of disk images (`usbsas_imgdisk_*.img`, made from the Tools
+menu) kept in `out_directory`. Once it's reached, new disk images are refused
+and the user gets an error, until an administrator moves or removes some. This
+keeps disk images from piling up on the station.
+
+```toml
+max_disk_images = 3
+```
+
+The default is 3.
+
 ### <a name="usbport">USB port assignment</a>
 
 By default, any USB device can be used as a source or a destination, whatever
@@ -561,7 +574,8 @@ $ usbsas-fuse-mount -n 1 1 12 /mnt
 
 Disk images made from the interface (Tools menu) are saved in `out_directory`
 as `usbsas_imgdisk_<session id>.img`. The image is as large as the whole
-device: it's refused if `out_directory` doesn't have enough free space.
+device: it's refused if `out_directory` doesn't have enough free space, or if
+it already holds [`max_disk_images`](#maxdiskimages) disk images.
 
 ## <a name="devrun">Running from the build directory</a>
 

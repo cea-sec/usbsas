@@ -27,6 +27,20 @@ use usbsas_comm::{ComRpUsbsas, Comm, ProtoRespUsbsas, ToFd};
 use usbsas_config::{Config, conf_parse, conf_read};
 use usbsas_utils::clap::UsbsasClap;
 
+/// Count the disk images (`usbsas_imgdisk_*.img`) in `out_dir`. Done before
+/// entering seccomp, which forbids listing directories.
+fn count_disk_images(out_dir: &str) -> Result<usize> {
+    let mut count = 0;
+    for entry in fs::read_dir(out_dir).context(format!("read dir {out_dir}"))? {
+        let name = entry?.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("usbsas_imgdisk_") && name.ends_with(".img") {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 /// Run the state machine until `State::Exit`. On error, the error is sent to
 /// the client and the server waits for the end of the session.
 ///
@@ -147,6 +161,7 @@ fn main() -> Result<()> {
         .fragment_size()
         .saturating_mul(fs_stats.blocks_available());
     config.available_space = Some(available);
+    config.disk_images = Some(count_disk_images(&config.out_directory)?);
     config.session_id = Some(session_id);
 
     if let Some(dir) = matches.get_one::<String>("socket") {
