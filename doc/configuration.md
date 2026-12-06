@@ -515,6 +515,11 @@ above:
 $ journalctl -u usbsas-server
 ```
 
+The client's processes run in a login session (see `pam_systemd` above), so
+`journalctl -u usbsas-client` doesn't show their logs: use
+`journalctl -t usbsas-client`, or `journalctl -t usbsas -t usbsas-client` for
+the server's and the client's logs together.
+
 The log level is set with the `RUST_LOG` environment variable (`info` in the
 services, see [env_logger](https://docs.rs/env_logger)). At the `info` level,
 the server logs what users do and what is transferred: user identification,
