@@ -177,6 +177,21 @@ fn busnum_devnum(device: &impl DevProps) -> Option<(u8, u8)> {
     Some((busnum, devnum))
 }
 
+/// Warning to log at startup when `ports_hid` doesn't restrict HID devices to
+/// some ports (not set), or refuses all of them (empty list).
+fn ports_hid_warning(ports_hid: &Option<Vec<Vec<u8>>>) -> Option<&'static str> {
+    match ports_hid {
+        None => Some(
+            "no HID port configured (ports_hid in [usb_port_accesses]): \
+             HID devices are accepted on every USB port",
+        ),
+        Some(ports) if ports.is_empty() => {
+            Some("ports_hid in [usb_port_accesses] is empty: every HID device is refused")
+        }
+        Some(_) => None,
+    }
+}
+
 /// Check device is HID and is plugged on an allowed port
 /// returns its (busnum, devnum)
 fn checked_busnum_devnum(
@@ -340,6 +355,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     } else {
         None
     };
+    if let Some(warning) = ports_hid_warning(&hid_ports) {
+        log::warn!("{warning}");
+    }
 
     thread::spawn(wait_sons);
 
@@ -628,5 +646,16 @@ mod tests {
         assert!(sons.0.is_empty());
         fill(&mut sons, MAX_HID_USERS as u8);
         assert_eq!(sons.0.len(), MAX_HID_USERS);
+    }
+
+    #[test]
+    fn ports_hid_warnings() {
+        assert!(ports_hid_warning(&None).unwrap().contains("every USB port"));
+        assert!(
+            ports_hid_warning(&Some(vec![]))
+                .unwrap()
+                .contains("refused")
+        );
+        assert_eq!(ports_hid_warning(&Some(vec![vec![3, 3]])), None);
     }
 }
