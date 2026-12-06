@@ -668,6 +668,102 @@ impl IntegrationTester {
 
         Ok(())
     }
+
+    /// Id of the USB source (mock input device).
+    fn usb_src_id(&mut self) -> Result<u64, Box<dyn Error>> {
+        let devices = self
+            .comm()
+            .devices(proto::usbsas::RequestDevices { include_alt: false })?
+            .devices;
+        let in_dev = devices
+            .iter()
+            .find(|dev| {
+                dev.device
+                    .as_ref()
+                    .is_some_and(|device| matches!(device, Device::Usb(_)) && device.is_src())
+            })
+            .ok_or("couldn't find input device")?;
+        Ok(in_dev.id)
+    }
+
+    /// Disk image of the source device: the image is kept in `out_directory`
+    /// under `usbsas_imgdisk_<id>.img` (FS.5) and is a copy of the device.
+    fn imgdisk(&mut self) -> Result<(), Box<dyn Error>> {
+        let id = self.usb_src_id()?;
+        let img_path = format!("{}/usbsas_imgdisk_integration-tests.img", self.wdir);
+        assert!(fs::metadata(&img_path).is_err());
+
+        self.comm().imgdisk(proto::usbsas::RequestImgDisk { id })?;
+        let mut last = 0;
+        loop {
+            let resp = self.usbsas.comm.recv_status()?;
+            if resp.status == i32::from(Status::DiskImg) {
+                assert!(resp.current >= last && resp.current <= resp.total);
+                last = resp.current;
+            }
+            if resp.status == i32::from(Status::AllDone) {
+                break;
+            }
+        }
+
+        let report = self.report()?.unwrap();
+        assert!(report.title.starts_with("diskimg_"), "{}", report.title);
+        assert_eq!(report.status, "success");
+        // The imaged device is in the report (as its destination for now,
+        // see report_diskimg)
+        assert!(matches!(
+            report
+                .source
+                .or(report.destination)
+                .and_then(|dev| dev.device),
+            Some(proto::common::device_report::Device::Usb(_))
+        ));
+
+        // Same size and content as the device
+        let mock_in_dev = env::var("USBSAS_MOCK_IN_DEV")?;
+        assert_eq!(last, fs::metadata(&mock_in_dev)?.len());
+        assert_eq!(sha256(&img_path)?, sha256(&mock_in_dev)?);
+        // It was renamed from the session's working file
+        assert!(fs::metadata(format!("{}/usbsas_integration-tests.img", self.wdir)).is_err());
+        Ok(())
+    }
+
+    /// With `max_disk_images` (default 3) images already in `out_directory`,
+    /// a new disk image is refused and none is written. Images are counted at
+    /// server startup, so the extra ones are added before resetting.
+    fn imgdisk_max_images(&mut self) -> Result<(), Box<dyn Error>> {
+        let extra = ["a", "b"].map(|name| format!("{}/usbsas_imgdisk_{name}.img", self.wdir));
+        for path in &extra {
+            fs::write(path, b"previous image")?;
+        }
+        self.reset();
+
+        let id = self.usb_src_id()?;
+        let err = self
+            .comm()
+            .imgdisk(proto::usbsas::RequestImgDisk { id })
+            .expect_err("disk image should be refused");
+        assert!(err.to_string().contains("Too many disk images"), "{err}");
+
+        // Refused before anything was read: the previous images are kept
+        // and the session can go on
+        for path in &extra {
+            assert_eq!(fs::read(path)?, b"previous image");
+        }
+        assert_eq!(
+            sha256(&format!(
+                "{}/usbsas_imgdisk_integration-tests.img",
+                self.wdir
+            ))?,
+            sha256(&env::var("USBSAS_MOCK_IN_DEV")?)?
+        );
+        assert_eq!(self.usb_src_id()?, id);
+
+        for path in &extra {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
 }
 
 impl Drop for IntegrationTester {
@@ -713,6 +809,12 @@ fn integration_tests() {
 
     tester.reset();
     tester.wipe().expect("wipe test");
+
+    tester.reset();
+    tester.imgdisk().expect("imgdisk test");
+    tester
+        .imgdisk_max_images()
+        .expect("imgdisk_max_images test");
 
     let max_depth_conf = env::var("CARGO_MANIFEST_DIR").expect("missing env var")
         + "/tests/resources/config_test_max_depth.toml";
