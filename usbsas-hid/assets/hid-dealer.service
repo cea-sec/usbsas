@@ -6,6 +6,7 @@ After=systemd-udevd.service
 # usbcore is already loaded.
 Wants=modprobe@usbcore.service
 After=modprobe@usbcore.service
+StartLimitIntervalSec=0
 
 [Service]
 User=usbsas-hid
@@ -13,6 +14,7 @@ Type=simple
 Environment="RUST_LOG=info"
 ExecStart=/usr/libexec/hid-dealer
 Restart=always
+RestartSec=1s
 UMask=0077
 
 LogRateLimitIntervalSec=30s

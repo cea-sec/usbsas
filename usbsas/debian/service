@@ -5,6 +5,7 @@ After=network-online.target
 # usbcore is already loaded.
 Wants=modprobe@usbcore.service
 After=modprobe@usbcore.service
+StartLimitIntervalSec=0
 
 [Service]
 User=usbsas
@@ -15,6 +16,7 @@ RuntimeDirectory=usbsas
 # The client connects through the usbsas group
 RuntimeDirectoryMode=0750
 Restart=always
+RestartSec=1s
 # Working files contain users' data: only the usbsas user can read them (the
 # client doesn't access them). The socket is chmod 0660 after bind, for the
 # client in the usbsas group.

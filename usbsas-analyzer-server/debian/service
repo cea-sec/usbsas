@@ -1,6 +1,7 @@
 [Unit]
 Description=usbsas analyzer server
 After=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 # Bundles are stored in /var/lib/usbsas-analyzer-server/<user id>/

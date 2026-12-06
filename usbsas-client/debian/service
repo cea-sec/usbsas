@@ -7,6 +7,7 @@ Wants=dbus.socket systemd-logind.service
 After=dbus.socket systemd-logind.service
 Conflicts=getty@tty2.service
 After=getty@tty2.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -29,6 +30,7 @@ StandardOutput=journal
 ExecStart=/usr/bin/cage -d /usr/bin/usbsas-client -- --fullscreen
 ExecStartPre=/usr/bin/chvt 2
 Restart=always
+RestartSec=1s
 # Reports contain users' file names
 UMask=0027
 
