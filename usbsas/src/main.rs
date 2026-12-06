@@ -104,6 +104,16 @@ fn main() -> Result<()> {
             }
         }
     }
+    // Working files are removed when the server exits, but not if it was killed
+    // (SIGKILL, OOM, seccomp): remove those left by previous sessions.
+    if !config.keep_tmp_files.unwrap_or(false) {
+        match usbsas::remove_stale_tmp_files(&config.out_directory) {
+            Ok(removed) => removed
+                .iter()
+                .for_each(|path| warn!("removed stale working file {}", path.display())),
+            Err(err) => warn!("couldn't remove stale working files: {err}"),
+        }
+    }
     let tar_path = format!(
         "{}/usbsas_{}.tar",
         config.out_directory.trim_end_matches('/'),
