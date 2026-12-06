@@ -163,6 +163,10 @@ pub struct Config {
     /// expanded
     #[serde(default = "default_max_entries")]
     pub max_entries: usize,
+    /// Maximum number of disk images kept in `out_directory`, new disk images
+    /// are refused once it's reached
+    #[serde(default = "default_max_disk_images")]
+    pub max_disk_images: usize,
     pub post_copy: Option<PostCopy>,
     pub analyzer: Option<Analyzer>,
     pub usb_port_accesses: Option<UsbPortAccesses>,
@@ -179,6 +183,10 @@ pub struct Config {
     /// read from the file)
     #[serde(skip)]
     pub available_space: Option<u64>,
+    /// Number of disk images in `out_directory` (set by usbsas at runtime, not
+    /// read from the file)
+    #[serde(skip)]
+    pub disk_images: Option<usize>,
     /// Id of the session (set by usbsas at runtime, not read from the file)
     #[serde(skip)]
     pub session_id: Option<String>,
@@ -194,6 +202,10 @@ fn default_max_depth() -> usize {
 
 fn default_max_entries() -> usize {
     100_000
+}
+
+fn default_max_disk_images() -> usize {
+    3
 }
 
 fn default_analyzer_poll_timeout() -> u64 {

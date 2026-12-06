@@ -146,7 +146,8 @@ Select the device to wipe and click **Continue**.
 Save a complete copy of a device on the station, for your administrators to
 analyze it (for instance if you think the device is infected). Nothing is
 written to the device. The image is refused if the station doesn't have enough
-free space for the whole device.
+free space for the whole device, or if it already holds the maximum number of
+disk images set by your administrator.
 
 ### System information
 
