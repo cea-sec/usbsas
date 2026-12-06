@@ -313,7 +313,7 @@ analyzer, it's connected to a network: limit what it can reach.
   rsyslog...) to a log server. At the `info` level, usbsas logs every user
   action and transferred file (see [logs](./configuration.md#services)); the
   `log-json` build feature eases their processing.
-- Keep the **transfer reports** (`[report] write_local`) and collect them as
-  well.
+- Keep the **transfer reports** (`[report] write_local`, enabled by default in
+  `/var/lib/usbsas/reports`) and collect them as well.
 - Monitor the station: crashes of usbsas processes (killed by seccomp, for
   instance) can be the sign of an attack and are worth looking at.

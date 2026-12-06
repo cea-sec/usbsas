@@ -271,6 +271,20 @@ fn repository_configurations_uncommented() {
     }
 }
 
+/// Transfer reports are saved locally by default.
+#[test]
+fn repository_configurations_write_local() {
+    let path = "usbsas/assets/config.toml";
+    let conf = conf_read(&repo_file(path)).unwrap();
+    let config = conf_parse(&conf).unwrap();
+    let report = config.report.expect(path);
+    assert_eq!(
+        report.write_local.as_deref(),
+        Some("/var/lib/usbsas/reports"),
+        "{path}"
+    );
+}
+
 #[test]
 fn documentation_examples() {
     let doc = conf_read(&repo_file("doc/configuration.md")).unwrap();

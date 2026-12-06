@@ -132,10 +132,12 @@ analyze_cmd = true
 #ports_hid = [ [3, 3] ]
 
 # A transfer report can be written on the destination device. (Optional)
-# It can also be written on the local disk. (Optional)
+# It is also written on the local disk, in a directory writable by the
+# usbsas-client user (created by the package). Comment out write_local to
+# disable it.
 [report]
 write_dest = true
-#write_local = "/var/lib/usbsas/reports"
+write_local = "/var/lib/usbsas/reports"
 
 
 
