@@ -326,6 +326,44 @@ impl Drop for TmpFiles {
     }
 }
 
+/// Whether `name` is a working file of a session (`usbsas_<id>.tar`,
+/// `usbsas_<id>_clean.tar` or `usbsas_<id>.img`). Disk images made from the
+/// client (`usbsas_imgdisk_<id>.img`) are not working files.
+fn is_tmp_file_name(name: &str) -> bool {
+    match name.strip_prefix("usbsas_") {
+        Some(rest) => {
+            !rest.starts_with("imgdisk_")
+                && [".tar", ".img"]
+                    .iter()
+                    .any(|ext| rest.len() > ext.len() && rest.ends_with(ext))
+        }
+        None => false,
+    }
+}
+
+/// Remove the working files left in `out_dir` by previous sessions that
+/// couldn't remove them (killed before [`TmpFiles`] was dropped). Only regular
+/// files directly in `out_dir` are removed. Returns the removed paths.
+pub fn remove_stale_tmp_files(out_dir: &str) -> std::io::Result<Vec<std::path::PathBuf>> {
+    let mut removed = Vec::new();
+    for entry in fs::read_dir(out_dir)? {
+        let entry = entry?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        // file_type() doesn't follow symlinks
+        if !is_tmp_file_name(&name) || !entry.file_type()?.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        match fs::remove_file(&path) {
+            Ok(()) => removed.push(path),
+            Err(err) => log::warn!("couldn't remove {}: {err}", path.display()),
+        }
+    }
+    Ok(removed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{FileInfo, FileStatus, TransferFiles, path_depth, report};
@@ -452,5 +490,56 @@ mod tests {
         assert_eq!(path_depth("/a/b/c.txt"), 3);
         assert_eq!(path_depth("a/b/"), 2);
         assert_eq!(path_depth("//a//b"), 2);
+    }
+
+    #[test]
+    fn tmp_file_names() {
+        use super::is_tmp_file_name;
+        for name in [
+            "usbsas_0123abcd.tar",
+            "usbsas_0123abcd_clean.tar",
+            "usbsas_0123abcd.img",
+            "usbsas_integration-tests.img",
+        ] {
+            assert!(is_tmp_file_name(name), "{name}");
+        }
+        for name in [
+            "usbsas_imgdisk_0123abcd.img",
+            "usbsas_.tar",
+            "usbsas_.img",
+            "usbsas.tar",
+            "device_image_abcdef.bin",
+            "usbsas_0123abcd.tar.gz",
+            "report_usbsas_0123abcd.tar",
+            "usbsas_0123abcd.json",
+        ] {
+            assert!(!is_tmp_file_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn remove_stale_tmp_files() {
+        let dir = std::env::temp_dir().join(format!("usbsas-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("usbsas_sub.tar")).unwrap();
+        let stale = ["usbsas_a.tar", "usbsas_a_clean.tar", "usbsas_a.img"];
+        let kept = ["usbsas_imgdisk_a.img", "device_image_a.bin", "other.tar"];
+        for name in stale.iter().chain(kept.iter()) {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        // symlink to a file that would be kept: neither is removed
+        std::os::unix::fs::symlink(dir.join("other.tar"), dir.join("usbsas_link.tar")).unwrap();
+
+        let mut removed = super::remove_stale_tmp_files(dir.to_str().unwrap()).unwrap();
+        removed.sort();
+        let mut expected: Vec<_> = stale.iter().map(|name| dir.join(name)).collect();
+        expected.sort();
+        assert_eq!(removed, expected);
+        for name in kept.iter().chain(&["usbsas_sub.tar", "usbsas_link.tar"]) {
+            assert!(dir.join(name).symlink_metadata().is_ok(), "{name}");
+        }
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(super::remove_stale_tmp_files(dir.to_str().unwrap()).is_err());
     }
 }
