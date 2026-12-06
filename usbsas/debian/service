@@ -20,6 +20,13 @@ Restart=always
 # client in the usbsas group.
 UMask=0077
 
+# Logs. A source with many files or a hostile device can make processes log
+# a lot, which would rotate older entries out of the journal. All processes of
+# the service share this limit. journald raises it when the journal's file
+# system has a lot of free space; messages over it are dropped and counted.
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=50000
+
 # Resources.
 MemoryHigh=3G
 MemoryMax=4G

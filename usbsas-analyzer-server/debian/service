@@ -11,6 +11,8 @@ Environment="RUST_LOG=info"
 User=usbsas
 Restart=on-failure
 RestartSec=5
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=10000
 
 [Install]
 WantedBy=multi-user.target

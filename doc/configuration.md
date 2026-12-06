@@ -516,6 +516,23 @@ or messing with the terminal, line breaks, tabs and other control characters
 (including ESC), Unicode line separators and bidirectional text controls are
 escaped in every message: a newline is logged as `\n`, ESC as `\u{1b}`.
 
+To keep a source with many files or a hostile device from flooding the journal
+(and rotating older entries out of it), the services limit how much they log
+with `LogRateLimitIntervalSec=` and `LogRateLimitBurst=`: 50000 messages per
+30 seconds for `usbsas-server`, 10000 for the other services. journald raises
+these limits when the journal's file system has a lot of free space. Messages
+over the limit are dropped, and journald logs how many were suppressed. To
+change the limits, use a drop-in (`0` disables them):
+
+```ini
+# systemctl edit usbsas-server
+[Service]
+LogRateLimitBurst=100000
+```
+
+How long logs are kept depends on journald's size limits (`SystemMaxUse=` in
+`journald.conf`).
+
 Built with the `usbsas-utils/log-json` feature (see [build](./build.md#options)),
 processes log one JSON object per line, with the session id in a `transfer_id`
 field, which eases sending logs to a central log server.
