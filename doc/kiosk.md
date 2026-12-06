@@ -310,8 +310,9 @@ analyzer, it's connected to a network: limit what it can reach.
 - **Synchronize the clock** (NTP), so that logs and reports have meaningful
   timestamps and certificates are checked against the right time.
 - **Centralize the logs**: forward the journal (with `systemd-journal-upload`,
-  rsyslog...) to a log server. At the `info` level, usbsas logs every user
-  action and transferred file (see [logs](./configuration.md#services)); the
+  rsyslog...) to a log server. At the `info` level, usbsas logs the users' actions
+  in the interface and each transferred file (see
+  [logs](./configuration.md#services) for the list); the
   `log-json` build feature eases their processing.
 - Keep the **transfer reports** (`[report] write_local`, enabled by default in
   `/var/lib/usbsas/reports`) and collect them as well.

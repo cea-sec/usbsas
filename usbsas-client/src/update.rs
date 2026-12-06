@@ -173,11 +173,11 @@ impl GUI {
                     match self.state {
                         State::UserID => {
                             self.state = State::DevSelect;
-                            return Task::done(Message::Ok);
+                            return Task::done(Message::Resume);
                         }
                         // userid was requested by Message::Ok, resume it
                         State::DevSelect | State::DownloadPin => {
-                            return Task::done(Message::Ok);
+                            return Task::done(Message::Resume);
                         }
                         _ => (),
                     }
@@ -211,6 +211,9 @@ impl GUI {
                 return Task::done(Message::ReadDir("/".into()));
             }
             Response::ReadDir(path, res) => {
+                if res.is_err() {
+                    log::warn!("user couldn't open directory '{path}'");
+                }
                 let resp = ok_or_err!(self, res);
                 if resp.max_depth_reached && matches!(self.state, State::ReadDir(_)) {
                     // Stay in the current directory and warn the user
@@ -220,6 +223,10 @@ impl GUI {
                 }
                 self.max_depth_warning = resp.max_depth_reached.then(|| path.clone());
                 let filesinfo = resp.filesinfo;
+                log::info!(
+                    "user opens directory '{path}' ({} item(s))",
+                    filesinfo.len()
+                );
                 self.current_dir = path;
                 self.current_files = Vec::new();
                 filesinfo
@@ -270,6 +277,45 @@ impl GUI {
         Task::none()
     }
 
+    /// Log line of a user action
+    pub(crate) fn user_action(&self, message: &Message) -> Option<String> {
+        let device = |id: &u64| {
+            self.devices
+                .get(id)
+                .map_or_else(|| format!("unknown device {id}"), |dev| dev.to_string())
+        };
+        Some(match message {
+            Message::Faq => "user opens the FAQ".into(),
+            Message::Tools => "user opens the tools menu".into(),
+            Message::SysInfo => "user opens the system information".into(),
+            Message::LangSelect(lang) => format!("user selects the language {lang:?}"),
+            Message::FsTypeSelect(fstype) => {
+                format!("user selects the destination file system {fstype}")
+            }
+            Message::SrcSelect(id) => format!("user selects the source {}", device(id)),
+            Message::DstSelect(id) => format!("user selects the destination {}", device(id)),
+            Message::Wipe(quick) => format!(
+                "user chooses a {} wipe of the destination",
+                if *quick { "quick" } else { "full" }
+            ),
+            Message::DiskImg => "user chooses a disk image of the source".into(),
+            Message::SelectFile(path) => format!("user selects '{path}'"),
+            Message::UnSelectFile(path) => format!("user deselects '{path}'"),
+            Message::SelectAll(files) => format!(
+                "user selects all {} item(s) of '{}'",
+                files.len(),
+                self.current_dir
+            ),
+            Message::UnselectAll(_) => {
+                format!("user deselects all items of '{}'", self.current_dir)
+            }
+            Message::PreviousDir => format!("user goes back from '{}'", self.current_dir),
+            Message::Ok => format!("user confirms ({})", self.state.name()),
+            Message::Nok => format!("user cancels ({})", self.state.name()),
+            _ => return None,
+        })
+    }
+
     /// iced update function, see [`Message`] for the meaning of each message.
     ///
     /// When the client is in fullscreen mode, the window is also put back in
@@ -286,6 +332,7 @@ impl GUI {
             && matches!(
                 message,
                 Message::Ok
+                    | Message::Resume
                     | Message::Devices
                     | Message::UserID
                     | Message::InitTransfer
@@ -297,6 +344,9 @@ impl GUI {
         {
             log::debug!("request in flight, ignoring {message:?}");
             return Task::none();
+        }
+        if let Some(action) = self.user_action(&message) {
+            log::info!("{action}");
         }
         match message {
             Message::Faq => self.state = State::Faq,
@@ -331,10 +381,10 @@ impl GUI {
                     let _ = cur.pop();
                 };
             }
-            Message::Ok => match self.state {
+            Message::Ok | Message::Resume => match self.state {
                 State::DevSelect | State::DownloadPin => {
                     if self.userid.is_none() {
-                        // Message::Ok is sent again once the userid is received
+                        // Message::Resume is sent once the userid is received
                         return self.request(false, req_userid);
                     }
                     if let (Some(src_id), Some(_)) = (self.src_id, self.dst_id) {

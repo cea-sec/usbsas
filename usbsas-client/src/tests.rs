@@ -1230,3 +1230,81 @@ fn config_unsupported_lang() {
         false,
     );
 }
+
+#[test]
+fn user_actions_logged() {
+    let mut client = Client::new(server());
+    let action = |client: &Client, message: Message| client.gui.user_action(&message);
+    assert_eq!(
+        action(&client, Message::Faq).as_deref(),
+        Some("user opens the FAQ")
+    );
+    assert_eq!(
+        action(&client, Message::Tools).as_deref(),
+        Some("user opens the tools menu")
+    );
+    assert_eq!(
+        action(&client, Message::Nok).as_deref(),
+        Some("user cancels (home)")
+    );
+    assert_eq!(
+        action(&client, Message::FsTypeSelect(FsType::Exfat)).as_deref(),
+        Some("user selects the destination file system EXFAT")
+    );
+    assert_eq!(
+        action(&client, Message::Wipe(true)).as_deref(),
+        Some("user chooses a quick wipe of the destination")
+    );
+
+    client.tick();
+    assert_eq!(
+        action(&client, Message::SrcSelect(1)).as_deref(),
+        Some("user selects the source USB device 'Manufacturer - Key 1 -  (0-0)'")
+    );
+    assert_eq!(
+        action(&client, Message::DstSelect(42)).as_deref(),
+        Some("user selects the destination unknown device 42")
+    );
+    assert_eq!(
+        action(&client, Message::Ok).as_deref(),
+        Some("user confirms (device selection)")
+    );
+
+    client.open_source();
+    client.run(Message::ReadDir("/dir".into()));
+    for (message, line) in [
+        (
+            Message::SelectFile("/dir/a".into()),
+            "user selects '/dir/a'",
+        ),
+        (
+            Message::UnSelectFile("/dir/a".into()),
+            "user deselects '/dir/a'",
+        ),
+        (
+            Message::SelectAll(vec!["/dir/a".into(), "/dir/b".into()]),
+            "user selects all 2 item(s) of '/dir'",
+        ),
+        (
+            Message::UnselectAll(vec!["/dir/a".into()]),
+            "user deselects all items of '/dir'",
+        ),
+        (Message::PreviousDir, "user goes back from '/dir'"),
+        (Message::Ok, "user confirms (file selection)"),
+    ] {
+        assert_eq!(action(&client, message).as_deref(), Some(line));
+    }
+
+    // Not user actions, or not logged here (PIN digits, sent by the client
+    // itself, or logged by the server)
+    for message in [
+        Message::UserInput(4),
+        Message::Resume,
+        Message::ReadDir("/dir".into()),
+        Message::ListFiles,
+        Message::Tick(Instant::now()),
+    ] {
+        assert_eq!(action(&client, message), None);
+    }
+    client.reset();
+}
