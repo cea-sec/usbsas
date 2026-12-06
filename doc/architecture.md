@@ -172,7 +172,7 @@ servers are authenticated with TLS and optionally Kerberos.
 | Inconsistent device content | The source is read once into the session archive; analysis and writing use this copy |
 | Malicious files | Remote analysis (antivirus), configurable file name filters, maximum depth and file size checks, rejected files listed in the report |
 | Escaping the interface | Full screen client in a kiosk compositor (wayland cage), no keyboard, no other session on the machine, each component running as a dedicated unprivileged user |
-| Lack of traceability | Logs of every user action and transferred file (with SHA-256), transfer reports |
+| Lack of traceability | Logs of the users' actions (navigation, selection) and of each transferred file (with its type, size and SHA-256), transfer reports |
 
 ### Assumptions and limits
 

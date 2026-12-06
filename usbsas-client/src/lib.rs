@@ -147,6 +147,32 @@ enum State {
     Error(String),
 }
 
+impl State {
+    /// Name of the screen, for logs.
+    fn name(&self) -> &'static str {
+        match self {
+            State::Sandbox => "sandbox",
+            State::Connect => "connection",
+            State::Init => "home",
+            State::DevSelect => "device selection",
+            State::UserID => "user identification",
+            State::PartSelect(_) => "partition selection",
+            State::ReadDir(_) => "file selection",
+            State::Wait(_) => "waiting",
+            State::Status(_) => "progress",
+            State::Wipe(_) => "wipe confirmation",
+            State::DiskImg => "disk image confirmation",
+            State::Done => "report",
+            State::DownloadPin => "download PIN",
+            State::Tools => "tools",
+            State::Faq => "FAQ",
+            State::SysInfo => "system information",
+            State::Reload => "reset",
+            State::Error(_) => "error",
+        }
+    }
+}
+
 /// Messages handled by [`GUI::update`], emitted by user interactions, the
 /// subscription or completed tasks.
 #[derive(Debug, Clone)]
@@ -157,6 +183,9 @@ pub enum Message {
     Tools,
     /// "Ok" / "Next" button, its effect depends on the current state
     Ok,
+    /// Same as `Ok`, sent by the client itself to resume an `Ok` once the
+    /// user id is received (not logged as a user action)
+    Resume,
     /// "Cancel" / "Back" button, its effect depends on the current state
     Nok,
     /// Request the device list
