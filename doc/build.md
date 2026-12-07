@@ -5,6 +5,7 @@
 * [Build options](#options)
 * [Building with Docker](#docker)
 * [Debian packages](#packages)
+* [Reproducible Debian packages](#rpackages)
 * [Live ISO](#liveiso)
 * [Tests](#tests)
 
@@ -118,9 +119,7 @@ a production build.
 
 `debian/packages/Dockerfile` describes the build environment used by the
 continuous integration and for releases (Debian trixie with all the build
-dependencies, `cargo-deb`, and `clamd` for the integration tests). Building in
-this container gives the same result as the official packages, without
-installing anything on the host:
+dependencies, `cargo-deb`, and `clamd` for the integration tests).
 
 ```shell
 $ docker build -t usbsas-builder:debian -f debian/packages/Dockerfile .
@@ -129,21 +128,12 @@ $ docker run -t -u $(id -u):$(id -g) -v $(pwd):/SRC \
       cargo build --release --all
 ```
 
-By default the image installs its Debian packages from the live archive. Release
-builds pass `--build-arg REPRODUCIBLE=1`, which installs them from
-[snapshot.debian.org](https://snapshot.debian.org) at the date the base image was
-built from, so that the build environment can be rebuilt with the same packages:
-
-```shell
-$ docker build --build-arg REPRODUCIBLE=1 -t usbsas-builder:debian -f debian/packages/Dockerfile .
-```
-
 ## <a name="packages">Debian packages</a>
 
 Packages are built with [cargo-deb](https://github.com/kornelski/cargo-deb):
 
 ```shell
-$ cargo install cargo-deb --version 3.8.0 --locked
+$ cargo install cargo-deb
 ```
 
 Build all the packages with the Makefile (it builds with
@@ -181,6 +171,30 @@ $ cargo-deb --no-build -p usbsas
 
 What each package installs is described in the [kiosk
 documentation](./kiosk.md#packages).
+
+## <a name="rpackages">Reproducible Debian packages</a>
+
+A specific Docker image and the Makefile must be used to build reproducible
+Debian packages.
+
+By default the Docker image installs its Debian packages from the live archive. Release
+builds pass `--build-arg REPRODUCIBLE=1`, which installs them from
+[snapshot.debian.org](https://snapshot.debian.org) at the date the base image was
+built from, so that the build environment can be rebuilt with the same packages:
+
+```shell
+$ docker build --build-arg REPRODUCIBLE=1 -t usbsas-builder:debian -f debian/packages/Dockerfile .
+```
+
+```shell
+$ docker run -t -u $(id -u):$(id -g) -v $(pwd):/SRC \
+      usbsas-builder:debian \
+      make -C debian/packages
+```
+
+Building in this container gives the same result as the official packages,
+without installing anything on the host.
+
 
 ## <a name="liveiso">Live ISO</a>
 
