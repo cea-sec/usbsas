@@ -191,10 +191,9 @@ servers are authenticated with TLS and optionally Kerberos.
   a real deployment needs to replace it to identify users.
 - Out of scope: physical attacks on the station (opening the case, DMA through
   Thunderbolt / PCIe, electrical attacks like "USB killers"), attacks against
-  the firmware of the station, compromised remote servers, malicious
-  administrators. Some of them are mitigated by the hardening described in the
-  [kiosk documentation](./kiosk.md) (secure boot, disk encryption, firmware
-  settings).
+  the firmware of the station, malicious administrators. Some of them are
+  mitigated by the hardening described in the [kiosk documentation](./kiosk.md)
+  (secure boot, disk encryption, firmware settings).
 
 ## <a name="sandboxing">Sandboxing</a>
 
