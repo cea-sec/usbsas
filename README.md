@@ -19,9 +19,9 @@ untrusted USB mass storage devices.
 Following the concept of defense in depth and the principle of least privilege,
 usbsas's goal is to reduce the attack surface of the USB stack. To achieve this,
 most of the USB related tasks (parsing USB packets, SCSI commands, file systems
-etc.) usually executed in (privileged) kernel space has been moved to user space
-and separated in different processes (microkernel style), each being executed in
-its own restricted [secure computing
+etc.) usually executed in (privileged) kernel space have been moved to user
+space and separated in different processes (microkernel style), each being
+executed in its own restricted [secure computing
 mode](https://en.wikipedia.org/wiki/Seccomp). It works on GNU/Linux and is
 written in Rust.
 
