@@ -111,6 +111,9 @@
     "health_custom_keys": "Clés Secure Boot personnalisées",
     "health_custom_keys_ok": "Seules les clés de votre organisation sont autorisées à démarrer la station.",
     "health_custom_keys_nok": "Les clés Microsoft par défaut sont autorisées (ou les clés ne peuvent pas être lues) : tout système signé par Microsoft, comme une autre distribution Linux, pourrait démarrer.",
+    "health_uki": "Image noyau unifiée",
+    "health_uki_ok": "La station a démarré une image noyau unifiée (UKI) : avec Secure Boot, la ligne de commande du noyau qu'elle contient ne peut pas être modifiée au démarrage.",
+    "health_uki_nok": "La station n'a pas démarré une image noyau unifiée (UKI) : vérifiez que la ligne de commande du noyau ne peut pas être modifiée au démarrage (mot de passe du chargeur de démarrage).",
     "health_warning": "Certaines protections recommandées sont absentes : prévenez votre administrateur.",
     "health_contact": "La station n'est pas configurée comme recommandé : contactez votre administrateur."
 }

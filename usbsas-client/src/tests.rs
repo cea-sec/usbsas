@@ -1452,6 +1452,24 @@ fn health_custom_keys() {
     }
 }
 
+#[test]
+fn health_uki() {
+    let dir = tempfile::TempDir::new().unwrap();
+    assert!(!health_check("", dir.path(), HealthCheck::Uki));
+    write_efivar(
+        dir.path(),
+        "LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f",
+        b"s\0",
+    );
+    assert!(!health_check("", dir.path(), HealthCheck::Uki));
+    write_efivar(
+        dir.path(),
+        "StubInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f",
+        b"s\0",
+    );
+    assert!(health_check("", dir.path(), HealthCheck::Uki));
+}
+
 /// Checks done by the client with the configuration `config`.
 fn health_checks(config: &str) -> Option<Vec<HealthCheck>> {
     let gui = GUI::build(
@@ -1492,7 +1510,7 @@ fn health_levels() {
         let levels: Vec<_> = checks.iter().map(|check| check.level).collect();
         (levels, health::overall(&checks))
     };
-    let config = "[health]\ndanger = [\"secure_boot\"]\nwarning = [\"custom_keys\"]";
+    let config = "[health]\ndanger = [\"secure_boot\"]\nwarning = [\"uki\"]";
     // both fail
     assert_eq!(
         levels(config),
@@ -1510,9 +1528,11 @@ fn health_levels() {
             health::Level::Warning
         )
     );
-    // empty Secure Boot databases
-    write_efivar(root.path(), DB, &[]);
-    write_efivar(root.path(), KEK, &[]);
+    write_efivar(
+        root.path(),
+        "StubInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f",
+        b"s\0",
+    );
     assert_eq!(
         levels(config),
         (

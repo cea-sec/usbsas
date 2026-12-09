@@ -15,6 +15,8 @@ const EFIVARS: &str = "sys/firmware/efi/efivars";
 const GLOBAL_GUID: &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c";
 /// GUID of the `db` EFI variable (EFI_IMAGE_SECURITY_DATABASE_GUID).
 const DB_GUID: &str = "d719b2cb-3d3a-4596-a3bc-dad00e67656f";
+/// GUID of the variables set by systemd's boot loader and stub.
+const SYSTEMD_GUID: &str = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
 
 /// Signature type of X.509 certificates (EFI_CERT_X509_GUID), as stored.
 const CERT_X509: [u8; 16] = guid(
@@ -47,6 +49,7 @@ pub(crate) fn id(check: HealthCheck) -> &'static str {
         HealthCheck::SecureBoot => "secure_boot",
         HealthCheck::SetupMode => "setup_mode",
         HealthCheck::CustomKeys => "custom_keys",
+        HealthCheck::Uki => "uki",
     }
 }
 
@@ -103,6 +106,7 @@ pub(crate) fn checks(config: &Config, root: &Path) -> Option<Vec<Check>> {
                     }
                     HealthCheck::SetupMode => flag(efivar_flag(root, "SetupMode", GLOBAL_GUID, 0)),
                     HealthCheck::CustomKeys => flag(custom_keys(root)),
+                    HealthCheck::Uki => flag(efivar(root, "StubInfo", SYSTEMD_GUID).is_ok()),
                 };
                 let (level, details) = match outcome {
                     Ok(()) => (Level::Ok, vec![]),

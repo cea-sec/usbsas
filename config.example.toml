@@ -46,6 +46,7 @@ out_directory = "/tmp/usbsas"
 # - secure_boot: the station booted with Secure Boot enabled
 # - setup_mode: Secure Boot isn't in setup mode (its keys are enrolled)
 # - custom_keys (*): no Microsoft certificate in the Secure Boot databases
+# - uki (*): the station booted a unified kernel image (systemd-stub)
 #[health]
 #danger = ["secure_boot", "setup_mode"]
 #warning = ["custom_keys"]

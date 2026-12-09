@@ -407,6 +407,7 @@ section is present and both lists are unset, the defaults apply.
 | `secure_boot` | danger | The station booted with Secure Boot enabled (see [Secure boot](./kiosk.md#secureboot)) |
 | `setup_mode` | danger | Secure Boot isn't in setup mode: a platform key is enrolled, so keys can't be replaced from the operating system |
 | `custom_keys` | warning | The Secure Boot databases (`db` and `KEK`) don't contain any Microsoft certificate: the administrator enrolled their own keys and removed the default ones |
+| `uki` | warning | The station booted a unified kernel image with systemd-stub (`StubInfo` EFI variable). Stations locking the command line with a bootloader password instead can't be checked: leave this check out |
 
 The checks are done once, when the interface starts.
 

@@ -111,6 +111,9 @@
     "health_custom_keys": "Custom Secure Boot keys",
     "health_custom_keys_ok": "Only the keys of your organization are trusted to boot the station.",
     "health_custom_keys_nok": "The default Microsoft keys are trusted (or the keys can't be read): any system signed by Microsoft, such as another Linux distribution, could boot.",
+    "health_uki": "Unified kernel image",
+    "health_uki_ok": "The station booted a unified kernel image: with Secure Boot, the kernel command line it embeds can't be modified at boot.",
+    "health_uki_nok": "The station didn't boot a unified kernel image: check that the kernel command line can't be modified at boot (bootloader password).",
     "health_warning": "Some recommended protections are missing: tell your administrator.",
     "health_contact": "The station isn't configured as recommended: contact your administrator."
 }

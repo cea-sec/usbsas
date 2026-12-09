@@ -105,6 +105,8 @@ pub enum HealthCheck {
     SetupMode,
     /// No Microsoft certificate in the Secure Boot databases (`db` and `KEK`)
     CustomKeys,
+    /// The station booted a unified kernel image (systemd-stub)
+    Uki,
 }
 
 impl HealthCheck {
@@ -113,10 +115,11 @@ impl HealthCheck {
         HealthCheck::SecureBoot,
         HealthCheck::SetupMode,
         HealthCheck::CustomKeys,
+        HealthCheck::Uki,
     ];
 
     /// Checks in `warning` by default: the others are in `danger`.
-    pub const WARNING: &[HealthCheck] = &[HealthCheck::CustomKeys];
+    pub const WARNING: &[HealthCheck] = &[HealthCheck::CustomKeys, HealthCheck::Uki];
 }
 
 /// Health indicator of the client (`[health]`).
