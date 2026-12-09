@@ -214,7 +214,9 @@ support, is even better. Otherwise, once the system has booted, module loading
 can be disabled altogether (see [Kernel](#kernel)).
 
 `lsmod` shows the loaded modules: plug devices of every kind on the station and
-check that none of these drivers gets loaded.
+check that none of these drivers gets loaded. The `kernel_modules` check of the
+[Security indicator](./configuration.md#graphicalinterface) verifies that the
+mass storage and HID drivers aren't loaded nor built in the running kernel.
 
 ## <a name="configuration">usbsas configuration</a>
 

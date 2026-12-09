@@ -1916,6 +1916,65 @@ fn health_net() {
 }
 
 #[test]
+fn health_kernel_modules() {
+    let root = tempfile::TempDir::new().unwrap();
+    let check = |root: &Path| health_details(root, HealthCheck::KernelModules);
+    // /proc/modules can't be read
+    assert_eq!(
+        check(root.path()),
+        Some(vec![
+            "/proc/modules can't be read: No such file or directory (os error 2)".to_string()
+        ])
+    );
+    write_sys(
+        root.path(),
+        "proc/modules",
+        "uinput 24576 1 - Live 0x0000000000000000\n\
+         usb_storage 86016 1 uas, Live 0x0000000000000000\n\
+         uas 32768 0 - Live 0x0000000000000000\n\
+         hid_generic 12288 0 - Live 0x0000000000000000\n",
+    );
+    // its driver is registered too, reported once
+    fs::create_dir_all(root.path().join("sys/bus/usb/drivers/usb-storage")).unwrap();
+    assert_eq!(
+        check(root.path()),
+        Some(vec![
+            "usb_storage loaded".to_string(),
+            "uas loaded".to_string(),
+            "hid_generic loaded".to_string()
+        ])
+    );
+    // built in the kernel: the driver is registered without the module
+    write_sys(root.path(), "proc/modules", "");
+    fs::create_dir_all(root.path().join("sys/bus/hid/drivers/hid-generic")).unwrap();
+    assert_eq!(
+        check(root.path()),
+        Some(vec![
+            "usb_storage built in the kernel".to_string(),
+            "hid_generic built in the kernel".to_string()
+        ])
+    );
+    // only usbsas' own modules (uinput) and others
+    fs::remove_dir_all(root.path().join("sys")).unwrap();
+    write_sys(
+        root.path(),
+        "proc/modules",
+        "uinput 24576 1 - Live 0x0000000000000000\n\
+         usb_storage_x 1 0 - Live 0x0000000000000000\n",
+    );
+    assert_eq!(check(root.path()), None);
+    // a danger by default
+    let config = conf_parse("[health]").unwrap();
+    assert!(
+        config
+            .health
+            .unwrap()
+            .danger()
+            .contains(&HealthCheck::KernelModules)
+    );
+}
+
+#[test]
 fn health_free_space() {
     let root = Path::new("/root");
     let problems = |out_directory: &str, space: std::io::Result<health::Space>| {

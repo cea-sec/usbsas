@@ -110,6 +110,9 @@ pub enum HealthCheck {
     Uki,
     /// The kernel lockdown is enabled
     Lockdown,
+    /// The kernel doesn't handle USB mass storage and HID devices itself
+    /// (`usb_storage`, `uas`, HID drivers...)
+    KernelModules,
     /// `usb_port_accesses.ports_hid` is set
     HidPorts,
     /// `usb_port_accesses.ports_src` and `usb_port_accesses.ports_dst` are set
@@ -156,6 +159,7 @@ impl TryFrom<String> for HealthCheck {
             "custom_keys" => HealthCheck::CustomKeys,
             "uki" => HealthCheck::Uki,
             "lockdown" => HealthCheck::Lockdown,
+            "kernel_modules" => HealthCheck::KernelModules,
             "hid_ports" => HealthCheck::HidPorts,
             "usb_ports" => HealthCheck::UsbPorts,
             "disk_encryption" => HealthCheck::DiskEncryption,
@@ -178,6 +182,7 @@ impl HealthCheck {
         HealthCheck::CustomKeys,
         HealthCheck::Uki,
         HealthCheck::Lockdown,
+        HealthCheck::KernelModules,
         HealthCheck::HidPorts,
         HealthCheck::UsbPorts,
         HealthCheck::DiskEncryption,

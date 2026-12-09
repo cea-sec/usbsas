@@ -34,7 +34,7 @@ lang = "en"
 
 # Security indicator displayed at the bottom of the GUI.
 [health]
-danger = ["secure_boot", "setup_mode", "lockdown", "disk_encryption"]
+danger = ["secure_boot", "setup_mode", "lockdown", "kernel_modules", "disk_encryption"]
 warning = ["custom_keys", "uki", "hid_ports", "usb_ports", "tmp_mounts", "readonly_root", "kernel_sysctl", "dma", "wireless", "free_space"]
 
 # Network URLs (networks, source_network and analyzer) must be https, servers

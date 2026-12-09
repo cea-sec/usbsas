@@ -18,6 +18,8 @@ const EFIVARS: &str = "sys/firmware/efi/efivars";
 const LOCKDOWN: &str = "sys/kernel/security/lockdown";
 /// Mounts seen by the client, relative to the root directory.
 const MOUNTINFO: &str = "proc/self/mountinfo";
+/// Loaded kernel modules, relative to the root directory.
+const MODULES: &str = "proc/modules";
 /// Kernel sysctls, relative to the root directory.
 const SYSCTL_KERNEL: &str = "proc/sys/kernel";
 
@@ -78,6 +80,7 @@ pub(crate) fn id(check: &HealthCheck) -> &'static str {
         HealthCheck::CustomKeys => "custom_keys",
         HealthCheck::Uki => "uki",
         HealthCheck::Lockdown => "lockdown",
+        HealthCheck::KernelModules => "kernel_modules",
         HealthCheck::HidPorts => "hid_ports",
         HealthCheck::UsbPorts => "usb_ports",
         HealthCheck::DiskEncryption => "disk_encryption",
@@ -209,6 +212,7 @@ pub(crate) fn checks_with(config: &Config, root: &Path, probes: &Probes) -> Opti
                     HealthCheck::CustomKeys => flag(custom_keys(root)),
                     HealthCheck::Uki => flag(efivar(root, "StubInfo", SYSTEMD_GUID).is_ok()),
                     HealthCheck::Lockdown => flag(lockdown(root)),
+                    HealthCheck::KernelModules => problems(kernel_modules(root)),
                     HealthCheck::HidPorts => flag(hid_ports_restricted(config)),
                     HealthCheck::UsbPorts => usb_ports_restricted(config),
                     HealthCheck::DiskEncryption => disk_encryption(root),
@@ -570,6 +574,50 @@ fn wireless(root: &Path) -> Vec<String> {
                 .into_iter()
                 .map(|adapter| format!("Bluetooth adapter {adapter}")),
         )
+        .collect()
+}
+
+/// Kernel modules handling the devices usbsas handles itself: USB mass storage
+/// (blocked by `usbsas-server`), HID, mice and keyboards (blocked by
+/// `usbsas-hid`), with the driver they register in `/sys/bus` if any, which
+/// also exists when they're built in the kernel.
+const DEVICE_MODULES: &[(&str, Option<&str>)] = &[
+    ("usb_storage", Some("usb/drivers/usb-storage")),
+    ("uas", Some("usb/drivers/uas")),
+    ("hid", None),
+    ("usbhid", Some("usb/drivers/usbhid")),
+    ("hid_generic", Some("hid/drivers/hid-generic")),
+    ("hid_multitouch", Some("hid/drivers/hid-multitouch")),
+    ("usbmouse", Some("usb/drivers/usbmouse")),
+    ("mousedev", None),
+    ("psmouse", Some("serio/drivers/psmouse")),
+    ("atkbd", Some("serio/drivers/atkbd")),
+    ("i8042", Some("platform/drivers/i8042")),
+];
+
+/// Modules of `DEVICE_MODULES` loaded or built in the running kernel.
+fn kernel_modules(root: &Path) -> Vec<String> {
+    let loaded = match fs::read_to_string(root.join(MODULES)) {
+        Ok(modules) => modules,
+        Err(err) => return vec![format!("/{MODULES} can't be read: {err}")],
+    };
+    let loaded: Vec<&str> = loaded
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    DEVICE_MODULES
+        .iter()
+        .filter_map(|(module, driver)| {
+            if loaded.contains(module) {
+                Some(format!("{module} loaded"))
+            } else if let Some(driver) = driver
+                && root.join("sys/bus").join(driver).exists()
+            {
+                Some(format!("{module} built in the kernel"))
+            } else {
+                None
+            }
+        })
         .collect()
 }
 

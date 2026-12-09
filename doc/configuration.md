@@ -411,6 +411,7 @@ section is present and both lists are unset, the defaults apply.
 | `custom_keys` | warning | The Secure Boot databases (`db` and `KEK`) don't contain any Microsoft certificate: the administrator enrolled their own keys and removed the default ones |
 | `uki` | warning | The station booted a unified kernel image with systemd-stub (`StubInfo` EFI variable). Stations locking the command line with a bootloader password instead can't be checked: leave this check out |
 | `lockdown` | danger | The kernel lockdown is in `integrity` or `confidentiality` mode |
+| `kernel_modules` | danger | No kernel module handles the devices usbsas handles itself: `usb_storage` and `uas` (blocked by `usbsas-server`), `hid`, `usbhid`, `hid_generic`, `hid_multitouch`, `usbmouse`, `mousedev`, `psmouse`, `atkbd` and `i8042` (blocked by `usbsas-hid`) aren't loaded (`/proc/modules`) nor built in the kernel (their driver in `/sys/bus`). Without `usbsas-hid`, the HID drivers are needed: leave this check out (see [Kernel modules](./kiosk.md#modules)) |
 | `hid_ports` | danger | `ports_hid` is set in [`[usb_port_accesses]`](#usbport), an empty list included |
 | `usb_ports` | warning | `ports_src` and `ports_dst` are set in [`[usb_port_accesses]`](#usbport), empty lists included |
 | `disk_encryption` | danger | The root file system is on a dm-crypt device, possibly through other device mapper devices (LVM on LUKS...). A live system (root on `overlay`) fails it: leave this check out |
