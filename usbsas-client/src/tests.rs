@@ -19,11 +19,12 @@ use std::{
     collections::VecDeque,
     fs::File,
     os::{fd::OwnedFd, unix::net::UnixListener},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Mutex as StdMutex,
     thread::{self, JoinHandle},
 };
 use usbsas_comm::{ComRpUsbsas, Comm, ProtoRespCommon, ProtoRespUsbsas};
+use usbsas_config::HealthCheck;
 
 // Fake usbsas server
 
@@ -1100,6 +1101,11 @@ fn i18n_keys() -> BTreeSet<String> {
         keys.insert(format!("faq_{id}"));
         keys.insert(format!("faqr_{id}"));
     }
+    for id in HealthCheck::ALL.iter().map(|&check| health::id(check)) {
+        keys.insert(format!("health_{id}"));
+        keys.insert(format!("health_{id}_ok"));
+        keys.insert(format!("health_{id}_nok"));
+    }
     for status in 0.. {
         let Ok(status) = ProtoStatus::try_from(status) else {
             break;
@@ -1307,4 +1313,132 @@ fn user_actions_logged() {
         assert_eq!(action(&client, message), None);
     }
     client.reset();
+}
+
+/// Result of `check` with the configuration `config` (without its
+/// `[health]` section, which enables it) and the system files under `root`.
+fn health_result(config: &str, root: &Path, check: HealthCheck) -> health::Check {
+    let mut config = conf_parse(config).unwrap();
+    config.health = Some(usbsas_config::Health {
+        danger: Some(vec![check]),
+        warning: None,
+    });
+    let mut checks = health::checks(&config, root).unwrap();
+    assert_eq!(checks.len(), 1);
+    let result = checks.remove(0);
+    assert_eq!(result.check, check);
+    result
+}
+
+/// Whether `check` passes (see `health_result`).
+fn health_check(config: &str, root: &Path, check: HealthCheck) -> bool {
+    health_result(config, root, check).level == health::Level::Ok
+}
+
+/// Write the EFI variable `name` (with its GUID) under `root`, with the
+/// attributes before `value`.
+fn write_efivar(root: &Path, name: &str, value: &[u8]) {
+    let dir = root.join("sys/firmware/efi/efivars");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(name), [&[7, 0, 0, 0][..], value].concat()).unwrap();
+}
+
+const SECURE_BOOT: &str = "SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c";
+
+#[test]
+fn health_efi_flags() {
+    let check = HealthCheck::SecureBoot;
+    let dir = tempfile::TempDir::new().unwrap();
+    // no EFI (legacy boot)
+    assert!(!health_check("", dir.path(), check));
+    for (value, ok) in [
+        (&[1][..], true),
+        (&[0], false),
+        (&[], false),
+        (&[1, 0], false),
+    ] {
+        write_efivar(dir.path(), SECURE_BOOT, value);
+        assert_eq!(health_check("", dir.path(), check), ok, "{value:?}");
+    }
+    // shorter than the attributes
+    fs::write(
+        dir.path()
+            .join("sys/firmware/efi/efivars")
+            .join(SECURE_BOOT),
+        [7],
+    )
+    .unwrap();
+    assert!(!health_check("", dir.path(), check));
+}
+
+/// Checks done by the client with the configuration `config`.
+fn health_checks(config: &str) -> Option<Vec<HealthCheck>> {
+    let gui = GUI::build(
+        conf_parse(config).unwrap(),
+        "/nonexistent".into(),
+        false,
+        false,
+    );
+    gui.health
+        .as_ref()
+        .map(|checks| checks.iter().map(|check| check.check).collect())
+}
+
+#[test]
+fn health_config() {
+    // disabled without the [health] section
+    assert_eq!(health_checks(""), None);
+    // every check by default
+    let checks = health_checks("[health]").unwrap();
+    assert_eq!(checks.len(), HealthCheck::ALL.len());
+    assert!(HealthCheck::ALL.iter().all(|check| checks.contains(check)));
+    assert_eq!(
+        health_checks("[health]\nwarning = [\"secure_boot\"]"),
+        Some(vec![HealthCheck::SecureBoot])
+    );
+}
+
+#[test]
+fn health_levels() {
+    let root = tempfile::TempDir::new().unwrap();
+    let levels = |health: &str| {
+        let checks = health::checks(&conf_parse(health).unwrap(), root.path()).unwrap();
+        let levels: Vec<_> = checks.iter().map(|check| check.level).collect();
+        (levels, health::overall(&checks))
+    };
+    let danger = "[health]\ndanger = [\"secure_boot\"]";
+    let warning = "[health]\nwarning = [\"secure_boot\"]";
+    assert_eq!(
+        levels(danger),
+        (vec![health::Level::Danger], health::Level::Danger)
+    );
+    assert_eq!(
+        levels(warning),
+        (vec![health::Level::Warning], health::Level::Warning)
+    );
+    write_efivar(root.path(), SECURE_BOOT, &[1]);
+    for config in [danger, warning] {
+        assert_eq!(levels(config), (vec![health::Level::Ok], health::Level::Ok));
+    }
+    assert_eq!(health::overall(&[]), health::Level::Ok);
+}
+
+#[test]
+fn health_popup() {
+    // indicator disabled: the popup can't be shown
+    let mut client = Client::new(server());
+    assert!(client.gui.health.is_none());
+    client.run(Message::HealthPopup(true));
+    assert!(!client.gui.health_popup);
+
+    let mut client = Client::with_config(server(), "[health]");
+    client.start_server();
+    client.run(Message::Tick(Instant::now()));
+    assert!(!client.gui.health_popup);
+    client.run(Message::HealthPopup(true));
+    assert!(client.gui.health_popup);
+    // the popup doesn't change the state of the session
+    assert!(matches!(client.gui.state, State::Init));
+    client.run(Message::HealthPopup(false));
+    assert!(!client.gui.health_popup);
 }

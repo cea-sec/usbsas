@@ -160,6 +160,12 @@ transfer and its report. Your administrator may have added questions specific to
 your station at its end, such as whom to contact. The language of the interface
 can be changed from the menu bar.
 
+If your station displays a **Security** indicator, next to the version at the
+bottom of the screen, it is green when the station passes its security checks,
+orange when some recommended protections are missing, and red when it isn't
+protected as it should be. Click it to see the details. If it is orange or red,
+tell your administrator.
+
 **My device isn't detected.** Check that it's plugged in an allowed port. Only
 USB mass storage devices are supported: phones, cameras or MP3 players
 connected in "MTP" mode, for instance, aren't.

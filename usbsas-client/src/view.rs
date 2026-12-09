@@ -3,17 +3,18 @@
 use crate::{
     Device, FSTYPES, GUI, LANG, LANGS, Message, State, Status,
     components::{
-        FOOT_SIZE, HEADER_SIZE, MENU_SIZE, OPT_SIZE, TXT_SIZE, button_numpad, style_primary,
-        style_secondary,
+        FOOT_SIZE, HEADER_SIZE, MENU_SIZE, OPT_SIZE, TXT_SIZE, button_numpad, health_dot,
+        style_popup, style_primary, style_secondary,
     },
+    health,
 };
 use ::time::OffsetDateTime;
 use bytesize::ByteSize;
 use iced::{
     Alignment, Color, ContentFit, Length,
     widget::{
-        Checkbox, Column, Container, PickList, Row, Space, button, container, image, progress_bar,
-        scrollable,
+        Checkbox, Column, Container, PickList, Row, Space, button, center, container, image,
+        mouse_area, opaque, progress_bar, responsive, scrollable, stack,
         svg::{Handle, Svg},
         text,
     },
@@ -58,7 +59,8 @@ pub(crate) const FAQ: &[&str] = &[
 impl GUI {
     /// iced view function. The window is made of a top menu (tools, FAQ,
     /// language, hostname), a body depending on the current `State`, a
-    /// button bar (cancel / ok) and a footer.
+    /// button bar (cancel / ok) and a footer (version, health indicator). The
+    /// popup of the health checks is displayed over it.
     pub fn view(&self) -> iced::Element<'_, Message> {
         let logo = Container::new(
             Svg::new(Handle::from_memory(include_bytes!(
@@ -1260,11 +1262,26 @@ impl GUI {
             button_row
         });
 
+        let mut footer = Row::new()
+            .height(30)
+            .push(Space::new().width(Length::Fill).height(Length::Shrink))
+            .push(text(format!("Version: {}", self.version)).size(FOOT_SIZE));
+        if let Some(health) = &self.health {
+            footer = footer.push(Space::new().width(Length::Fixed(10.0))).push(
+                button(
+                    Row::new()
+                        .push(health_dot(health::overall(health), 8.0))
+                        .push(Space::new().width(Length::Fixed(4.0)))
+                        .push(text(self.i18n_txt("health")).size(FOOT_SIZE))
+                        .align_y(Alignment::Center),
+                )
+                .padding([2, 6])
+                .style(button::text)
+                .on_press(Message::HealthPopup(true)),
+            );
+        }
         let footer = Container::new(
-            Row::new()
-                .height(30)
-                .push(Space::new().width(Length::Fill).height(Length::Shrink))
-                .push(text(format!("Version: {}", self.version)).size(FOOT_SIZE))
+            footer
                 .push(Space::new().width(Length::Fill).height(Length::Shrink))
                 .align_y(Alignment::Center),
         );
@@ -1285,14 +1302,97 @@ impl GUI {
             )
             .push(Space::new().width(Length::Fill).height(Length::Fixed(5.0)))
             .push(footer);
-        Container::new(body)
+        let window = Container::new(body)
             .width(Length::Fill)
-            .height(Length::Fill)
+            .height(Length::Fill);
+        if self.health_popup
+            && let Some(health) = &self.health
+        {
+            // clicking outside of the popup closes it
+            stack![
+                window,
+                opaque(
+                    mouse_area(
+                        center(responsive(move |size| {
+                            center(opaque(self.health_popup(health, size.height))).into()
+                        }))
+                        .style(|_| container::Style {
+                            background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.6).into()),
+                            ..Default::default()
+                        })
+                    )
+                    .on_press(Message::HealthPopup(false))
+                )
+            ]
             .into()
+        } else {
+            window.into()
+        }
     }
 
-    /// Translation of the key `txt` (case insensitive) in the current
-    /// language.
+    /// Popup detailing the results of the health checks, in a window of
+    /// height `window_height`.
+    fn health_popup<'a>(
+        &'a self,
+        health: &'a [health::Check],
+        window_height: f32,
+    ) -> Container<'a, Message> {
+        // The checks scroll if they don't fit in the window, the title and
+        // the button stay visible: space left around the popup, and taken by
+        // its padding, title, button and spacing
+        const MARGIN: f32 = 20.0;
+        const CHROME: f32 = 40.0 + 30.0 + 40.0 + 2.0 * 15.0;
+        let mut checks = Column::new().spacing(15);
+        for check in health {
+            let id = health::id(check.check);
+            let result = if check.level == health::Level::Ok {
+                "ok"
+            } else {
+                "nok"
+            };
+            let mut texts = Column::new()
+                .spacing(4)
+                .push(text(self.i18n_txt(&format!("health_{id}"))).size(TXT_SIZE))
+                .push(text(self.i18n_txt(&format!("health_{id}_{result}"))).size(OPT_SIZE));
+            for detail in &check.details {
+                texts = texts.push(text(format!("• {detail}")).size(OPT_SIZE));
+            }
+            checks = checks.push(
+                Row::new()
+                    .spacing(10)
+                    .push(health_dot(check.level, 14.0))
+                    .push(texts),
+            );
+        }
+        match health::overall(health) {
+            health::Level::Ok => (),
+            health::Level::Warning => {
+                checks = checks.push(text(self.i18n_txt("health_warning")).size(OPT_SIZE));
+            }
+            health::Level::Danger => {
+                checks = checks.push(text(self.i18n_txt("health_contact")).size(OPT_SIZE));
+            }
+        }
+        let col = Column::new()
+            .spacing(15)
+            .push(text(self.i18n_txt("health_title")).size(HEADER_SIZE))
+            .push(
+                Container::new(scrollable(checks).spacing(10).height(Length::Shrink))
+                    .max_height((window_height - 2.0 * MARGIN - CHROME).max(100.0)),
+            )
+            .push(
+                Row::new().push(Space::new().width(Length::Fill)).push(
+                    button(text(self.i18n_txt("close")))
+                        .style(style_primary)
+                        .on_press(Message::HealthPopup(false)),
+                ),
+            );
+        Container::new(col)
+            .padding(20)
+            .max_width(500)
+            .style(style_popup)
+    }
+
     /// Questions and answers of the FAQ in the current language: the
     /// built-in ones that apply to this station's configuration, then the
     /// ones of the configuration file.
@@ -1336,6 +1436,8 @@ impl GUI {
             .collect()
     }
 
+    /// Translation of the key `txt` (case insensitive) in the current
+    /// language.
     pub fn i18n_txt(&self, txt: &str) -> &str {
         self.i18n
             .get(&self.lang)

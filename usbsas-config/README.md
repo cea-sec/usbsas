@@ -39,7 +39,7 @@ Every process reads the same file and only uses the sections it needs:
 | `report.write_dest`              | usbsas (report written on the destination)        |
 | `report.write_local`             | client (report saved locally)                     |
 | `usb_port_accesses`              | usbdev (`ports_src`, `ports_dst`), hid-dealer (`ports_hid`) |
-| `lang`, `menu_img`, `window_title`, `faq` | client                                   |
+| `lang`, `menu_img`, `window_title`, `faq`, `health` | client (`health` also reads `usb_port_accesses`) |
 
 `available_space` and `session_id` aren't read from the file: usbsas fills them
 at runtime.

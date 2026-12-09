@@ -94,6 +94,58 @@ pub struct FaqEntry {
     pub lang: Option<String>,
 }
 
+/// Security check of the station, displayed by the health indicator of the
+/// client.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HealthCheck {
+    /// The station booted with Secure Boot enabled
+    SecureBoot,
+}
+
+impl HealthCheck {
+    /// Every check, in their default order.
+    pub const ALL: &[HealthCheck] = &[HealthCheck::SecureBoot];
+
+    /// Checks in `warning` by default: the others are in `danger`.
+    pub const WARNING: &[HealthCheck] = &[];
+}
+
+/// Health indicator of the client (`[health]`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Health {
+    /// Checks whose failure makes the indicator red, in display order
+    pub danger: Option<Vec<HealthCheck>>,
+    /// Checks whose failure makes the indicator orange (unless a `danger`
+    /// check fails too), displayed after the `danger` ones
+    pub warning: Option<Vec<HealthCheck>>,
+}
+
+impl Health {
+    /// Checks whose failure makes the indicator red.
+    pub fn danger(&self) -> Vec<HealthCheck> {
+        match (&self.danger, &self.warning) {
+            (Some(danger), _) => danger.clone(),
+            (None, Some(_)) => vec![],
+            (None, None) => HealthCheck::ALL
+                .iter()
+                .filter(|check| !HealthCheck::WARNING.contains(check))
+                .copied()
+                .collect(),
+        }
+    }
+
+    /// Checks whose failure makes the indicator orange.
+    pub fn warning(&self) -> Vec<HealthCheck> {
+        match (&self.danger, &self.warning) {
+            (_, Some(warning)) => warning.clone(),
+            (Some(_), None) => vec![],
+            (None, None) => HealthCheck::WARNING.to_vec(),
+        }
+    }
+}
+
 /// Remote analyzer (`[analyzer]`). Only files from USB sources are analyzed.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -176,6 +228,8 @@ pub struct Config {
     pub menu_img: Option<String>,
     /// Questions added at the end of the FAQ of the client
     pub faq: Option<Vec<FaqEntry>>,
+    /// Health indicator of the client
+    pub health: Option<Health>,
     /// Keep the session's working files after the session (false by default)
     pub keep_tmp_files: Option<bool>,
     // filled by usbsas process
@@ -238,6 +292,24 @@ pub fn conf_parse(conf_str: &str) -> io::Result<Config> {
         .find(|lang| !matches!(*lang, "en" | "fr"))
     {
         return Err(invalid(format!("unsupported FAQ lang: {lang}")));
+    }
+    if let Some(health) = &config.health {
+        let (danger, warning) = (health.danger(), health.warning());
+        if danger.is_empty() && warning.is_empty() {
+            return Err(invalid("health without check".into()));
+        }
+        for list in [&danger, &warning] {
+            for (i, check) in list.iter().enumerate() {
+                if list[..i].contains(check) {
+                    return Err(invalid(format!("duplicate health check: {check:?}")));
+                }
+            }
+        }
+        if let Some(check) = warning.iter().find(|check| danger.contains(check)) {
+            return Err(invalid(format!(
+                "health check both danger and warning: {check:?}"
+            )));
+        }
     }
     Ok(config)
 }

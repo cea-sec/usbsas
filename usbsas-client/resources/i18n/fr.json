@@ -98,5 +98,13 @@
     "sys": "Système",
     "tools": "Outils",
     "usbsas": "sasusb",
-    "loading": "Chargement"
+    "loading": "Chargement",
+    "close": "Fermer",
+    "health": "Sécurité",
+    "health_title": "Vérifications de sécurité de la station",
+    "health_secure_boot": "Secure Boot",
+    "health_secure_boot_ok": "La station a démarré avec Secure Boot : seuls des chargeurs de démarrage et noyaux signés peuvent s'exécuter.",
+    "health_secure_boot_nok": "La station n'a pas démarré avec Secure Boot (désactivé, ou démarrage BIOS) : un système modifié pourrait s'exécuter sans que cela soit remarqué.",
+    "health_warning": "Certaines protections recommandées sont absentes : prévenez votre administrateur.",
+    "health_contact": "La station n'est pas configurée comme recommandé : contactez votre administrateur."
 }

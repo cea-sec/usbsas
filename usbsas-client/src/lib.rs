@@ -34,6 +34,7 @@ use usbsas_proto::{
 use usbsas_utils::clap::UsbsasClap;
 
 mod components;
+mod health;
 mod spinner;
 mod subscription;
 mod update;
@@ -179,6 +180,9 @@ impl State {
 pub enum Message {
     /// Show the FAQ
     Faq,
+    /// Show (`true`) or hide the popup detailing the health checks, ignored
+    /// if the health indicator isn't enabled
+    HealthPopup(bool),
     /// Show the tools menu
     Tools,
     /// "Ok" / "Next" button, its effect depends on the current state
@@ -380,6 +384,11 @@ pub struct GUI {
     lang: LANG,
     /// File system of the destination
     fstype: FsType,
+    /// Security checks of the station, summed up in the footer, `None` if the
+    /// health indicator isn't enabled
+    health: Option<Vec<health::Check>>,
+    /// The popup detailing `health` is displayed
+    health_popup: bool,
     fullscreen: bool,
     socket_path: String,
     spinner: spinner::Spinner,
@@ -454,6 +463,8 @@ impl GUI {
             serde_json::from_str(LANG_FR_DATA).expect("can't parse lang json");
         i18n.insert(LANG::FR, fr);
 
+        let health = health::checks(&config, std::path::Path::new("/"));
+
         Self {
             comm: None,
             generation: 0,
@@ -481,6 +492,8 @@ impl GUI {
             i18n,
             lang,
             fstype: FsType::Ntfs,
+            health,
+            health_popup: false,
             fullscreen,
             socket_path,
             spinner: spinner::Spinner::new(200.0),

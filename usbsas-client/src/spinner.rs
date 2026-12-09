@@ -30,12 +30,17 @@ const SAMPLES: usize = 256;
 const TRACK_SEGMENTS: usize = 128;
 const SAMPLES_PER_SEGMENT: usize = SAMPLES / TRACK_SEGMENTS;
 
+/// Colours of the balls, also used by the health indicator.
+pub(crate) const RED: [u8; 3] = [0xb7, 0x0e, 0x0b];
+pub(crate) const ORANGE: [u8; 3] = [0xfc, 0xb4, 0x3a];
+pub(crate) const GREEN: [u8; 3] = [0x77, 0xb7, 0x2b];
+
 /// One entry per ball: rotation of its ellipse in degrees, colour, phase
 /// offset.
 const BALLS: [(f32, [u8; 3], f32); 3] = [
-    (0.0, [0xb7, 0x0e, 0x0b], 0.0),
-    (60.0, [0xfc, 0xb4, 0x3a], 1.0 / 6.0),
-    (120.0, [0x77, 0xb7, 0x2b], 2.0 / 6.0),
+    (0.0, RED, 0.0),
+    (60.0, ORANGE, 1.0 / 6.0),
+    (120.0, GREEN, 2.0 / 6.0),
 ];
 const TRACK_COLOR: [u8; 3] = [0x67, 0x72, 0x7c];
 
@@ -239,6 +244,6 @@ fn paced_angle(fraction: f32) -> f32 {
     TAU * (i as f32 - 1.0 + t) / SAMPLES as f32
 }
 
-fn rgb([r, g, b]: [u8; 3]) -> Color {
+pub(crate) fn rgb([r, g, b]: [u8; 3]) -> Color {
     Color::from_rgb8(r, g, b)
 }

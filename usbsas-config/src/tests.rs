@@ -93,6 +93,9 @@ end = ".lnk"
 [[filters]]
 exact = "autorun.inf"
 
+[health]
+warning = ["secure_boot"]
+
 [[faq]]
 question = "Who to contact?"
 answer = "IT support, extension 1234"
@@ -125,6 +128,7 @@ fn defaults() {
     assert!(config.lang.is_none());
     assert!(config.menu_img.is_none());
     assert!(config.faq.is_none());
+    assert!(config.health.is_none());
     assert!(config.keep_tmp_files.is_none());
     assert!(config.available_space.is_none());
     assert!(config.disk_images.is_none());
@@ -208,6 +212,13 @@ fn full() {
     assert_eq!(filters[1].start.as_deref(), Some("lorem ipsum"));
     assert_eq!(filters[1].end.as_deref(), Some(".lnk"));
     assert_eq!(filters[2].exact.as_deref(), Some("autorun.inf"));
+
+    let health = config.health.unwrap();
+    assert_eq!(health.warning, Some(vec![HealthCheck::SecureBoot]));
+    assert!(health.danger.is_none());
+    // the other list is empty
+    assert_eq!(health.danger(), []);
+    assert_eq!(health.warning(), [HealthCheck::SecureBoot]);
 
     let faq = config.faq.unwrap();
     assert_eq!(faq.len(), 2);
@@ -441,4 +452,48 @@ fn faq_entry() {
     // both are needed
     assert!(conf_parse("[[faq]]\nquestion = \"q\"").is_err());
     assert!(conf_parse("[[faq]]\nanswer = \"a\"").is_err());
+}
+
+#[test]
+fn health() {
+    // every check by default, those of HealthCheck::WARNING as warnings
+    let health = parse("[health]").health.unwrap();
+    let mut checks = health.danger();
+    checks.extend(health.warning());
+    for check in HealthCheck::ALL {
+        assert!(checks.contains(check));
+        assert_eq!(
+            health.warning().contains(check),
+            HealthCheck::WARNING.contains(check)
+        );
+    }
+    assert_eq!(checks.len(), HealthCheck::ALL.len());
+    assert_eq!(health.danger(), [HealthCheck::SecureBoot]);
+
+    // with only one list, the other is empty
+    let health = parse("[health]\ndanger = [\"secure_boot\"]")
+        .health
+        .unwrap();
+    assert_eq!(health.danger(), [HealthCheck::SecureBoot]);
+    assert_eq!(health.warning(), []);
+
+    assert_err("[health]\ndanger = []", "health without check");
+    assert_err(
+        "[health]\ndanger = []\nwarning = []",
+        "health without check",
+    );
+    assert_err(
+        "[health]\ndanger = [\"secure_boot\", \"secure_boot\"]",
+        "duplicate health check: SecureBoot",
+    );
+    assert_err(
+        "[health]\nwarning = [\"secure_boot\", \"secure_boot\"]",
+        "duplicate health check: SecureBoot",
+    );
+    assert_err(
+        "[health]\ndanger = [\"secure_boot\"]\nwarning = [\"secure_boot\"]",
+        "health check both danger and warning: SecureBoot",
+    );
+    assert_err("[health]\ndanger = [\"tpm\"]", "unknown variant `tpm`");
+    assert_err("[health]\nchecks = []", "unknown field `checks`");
 }

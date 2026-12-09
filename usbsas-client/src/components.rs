@@ -1,10 +1,14 @@
 //! Shared widget styles and text sizes.
 
-use crate::Message;
+use crate::{
+    Message,
+    health::Level,
+    spinner::{GREEN, ORANGE, RED, rgb},
+};
 use iced::{
     Border, Color, Length, Renderer, Shadow, Theme,
     border::Radius,
-    widget::{Button, button, text},
+    widget::{Button, Container, Space, button, container, text},
 };
 
 /// Text size of the top menu
@@ -78,4 +82,31 @@ pub fn button_numpad<'a>(
     .height(Length::Fill)
     .width(Length::Fill)
     .on_press(message)
+}
+
+/// Round dot of the health indicator: green, orange or red (the colours of
+/// the loading spinner) depending on the `level`.
+pub fn health_dot<'a>(level: Level, size: f32) -> Container<'a, Message, Theme, Renderer> {
+    let color = match level {
+        Level::Ok => rgb(GREEN),
+        Level::Warning => rgb(ORANGE),
+        Level::Danger => rgb(RED),
+    };
+    container(Space::new().width(size).height(size)).style(move |_| container::Style {
+        background: Some(color.into()),
+        border: Border::default().rounded(size / 2.0),
+        ..Default::default()
+    })
+}
+
+/// Box of a popup, with the background of the theme.
+pub fn style_popup(theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(theme.extended_palette().background.base.color.into()),
+        border: Border::default()
+            .rounded(Radius::new(10))
+            .width(1)
+            .color(Color::from_rgba(0.5, 0.5, 0.5, 0.7)),
+        ..Default::default()
+    }
 }

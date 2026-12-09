@@ -98,5 +98,13 @@
     "sys": "System",
     "tools": "Tools",
     "usbsas": "usbsas",
-    "loading": "Loading"
+    "loading": "Loading",
+    "close": "Close",
+    "health": "Security",
+    "health_title": "Security checks of the station",
+    "health_secure_boot": "Secure Boot",
+    "health_secure_boot_ok": "The station booted with Secure Boot: only signed bootloaders and kernels can run.",
+    "health_secure_boot_nok": "The station didn't boot with Secure Boot (disabled, or legacy BIOS boot): a modified system could run without being noticed.",
+    "health_warning": "Some recommended protections are missing: tell your administrator.",
+    "health_contact": "The station isn't configured as recommended: contact your administrator."
 }

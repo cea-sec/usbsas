@@ -377,6 +377,37 @@ lang = "fr"
 `lang` (`en` or `fr`) is optional: without it, the question is displayed in
 every language.
 
+The **Security** indicator, next to the version at the bottom of the interface,
+sums up security checks of the station. It is:
+
+- green when every check passes,
+- orange when only checks of `warning` fail: recommended hardening is missing,
+- red when a check of `danger` fails: the station isn't protected as it should
+  be.
+
+Clicking it shows the result of each check and, for the checks covering several
+points (mount points, sysctls...), which ones failed. It is only displayed if
+the `[health]` section is set:
+
+```toml
+[health]
+danger = ["secure_boot"]
+```
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `danger` | the checks marked *danger* below | Checks whose failure makes the indicator red, displayed first |
+| `warning` | the checks marked *warning* below | Checks whose failure makes the indicator orange |
+
+A check can't be in both lists, and checks in neither aren't done. If the
+section is present and both lists are unset, the defaults apply.
+
+| Check | Default list | Passes if |
+|-------|--------------|-----------|
+| `secure_boot` | danger | The station booted with Secure Boot enabled (see [Secure boot](./kiosk.md#secureboot)) |
+
+The checks are done once, when the interface starts.
+
 ### <a name="postcopy">Post copy command</a>
 
 Execute a command after each transfer, for instance to archive transferred

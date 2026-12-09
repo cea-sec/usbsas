@@ -32,6 +32,10 @@ lang = "en"
 #answer = "IT support, extension 1234"
 #lang = "en"
 
+# Security indicator displayed at the bottom of the GUI.
+[health]
+danger = ["secure_boot"]
+
 # Network URLs (networks, source_network and analyzer) must be https, servers
 # must support TLS 1.3 and have a certificate trusted by the system (see
 # doc/pki.md). The 127.0.0.1 URLs below are the demo usbsas-analyzer-server,
