@@ -107,6 +107,8 @@ pub enum HealthCheck {
     CustomKeys,
     /// The station booted a unified kernel image (systemd-stub)
     Uki,
+    /// The kernel lockdown is enabled
+    Lockdown,
 }
 
 impl HealthCheck {
@@ -116,6 +118,7 @@ impl HealthCheck {
         HealthCheck::SetupMode,
         HealthCheck::CustomKeys,
         HealthCheck::Uki,
+        HealthCheck::Lockdown,
     ];
 
     /// Checks in `warning` by default: the others are in `danger`.

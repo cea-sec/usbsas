@@ -114,6 +114,9 @@
     "health_uki": "Unified kernel image",
     "health_uki_ok": "The station booted a unified kernel image: with Secure Boot, the kernel command line it embeds can't be modified at boot.",
     "health_uki_nok": "The station didn't boot a unified kernel image: check that the kernel command line can't be modified at boot (bootloader password).",
+    "health_lockdown": "Kernel lockdown",
+    "health_lockdown_ok": "The kernel lockdown is enabled: even an administrator can't modify the running kernel.",
+    "health_lockdown_nok": "The kernel lockdown is disabled: an administrator, or an attacker who became one, can modify the running kernel.",
     "health_warning": "Some recommended protections are missing: tell your administrator.",
     "health_contact": "The station isn't configured as recommended: contact your administrator."
 }

@@ -10,6 +10,8 @@ use usbsas_config::{Config, HealthCheck};
 
 /// Directory of the EFI variables, relative to the root directory.
 const EFIVARS: &str = "sys/firmware/efi/efivars";
+/// Kernel lockdown state, relative to the root directory.
+const LOCKDOWN: &str = "sys/kernel/security/lockdown";
 
 /// GUID of the global EFI variables (`SecureBoot`, `SetupMode`, `KEK`...).
 const GLOBAL_GUID: &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c";
@@ -50,6 +52,7 @@ pub(crate) fn id(check: HealthCheck) -> &'static str {
         HealthCheck::SetupMode => "setup_mode",
         HealthCheck::CustomKeys => "custom_keys",
         HealthCheck::Uki => "uki",
+        HealthCheck::Lockdown => "lockdown",
     }
 }
 
@@ -107,6 +110,7 @@ pub(crate) fn checks(config: &Config, root: &Path) -> Option<Vec<Check>> {
                     HealthCheck::SetupMode => flag(efivar_flag(root, "SetupMode", GLOBAL_GUID, 0)),
                     HealthCheck::CustomKeys => flag(custom_keys(root)),
                     HealthCheck::Uki => flag(efivar(root, "StubInfo", SYSTEMD_GUID).is_ok()),
+                    HealthCheck::Lockdown => flag(lockdown(root)),
                 };
                 let (level, details) = match outcome {
                     Ok(()) => (Level::Ok, vec![]),
@@ -204,4 +208,18 @@ fn x509_certs(mut data: &[u8]) -> Option<Vec<([u8; 16], &[u8])>> {
         data = &data[list_size..];
     }
     Some(certs)
+}
+
+/// Whether the kernel lockdown is enabled. The file lists the modes, the
+/// current one between brackets: `none [integrity] confidentiality`.
+fn lockdown(root: &Path) -> bool {
+    match fs::read_to_string(root.join(LOCKDOWN)) {
+        Ok(modes) => modes
+            .split_whitespace()
+            .any(|mode| matches!(mode, "[integrity]" | "[confidentiality]")),
+        Err(err) => {
+            log::warn!("can't read kernel lockdown state: {err}");
+            false
+        }
+    }
 }

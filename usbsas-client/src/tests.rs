@@ -1470,6 +1470,27 @@ fn health_uki() {
     assert!(health_check("", dir.path(), HealthCheck::Uki));
 }
 
+#[test]
+fn health_lockdown() {
+    let dir = tempfile::TempDir::new().unwrap();
+    assert!(!health_check("", dir.path(), HealthCheck::Lockdown));
+    let path = dir.path().join("sys/kernel/security");
+    fs::create_dir_all(&path).unwrap();
+    for (modes, enabled) in [
+        ("[none] integrity confidentiality\n", false),
+        ("none [integrity] confidentiality\n", true),
+        ("none integrity [confidentiality]\n", true),
+        ("", false),
+    ] {
+        fs::write(path.join("lockdown"), modes).unwrap();
+        assert_eq!(
+            health_check("", dir.path(), HealthCheck::Lockdown),
+            enabled,
+            "{modes}"
+        );
+    }
+}
+
 /// Checks done by the client with the configuration `config`.
 fn health_checks(config: &str) -> Option<Vec<HealthCheck>> {
     let gui = GUI::build(

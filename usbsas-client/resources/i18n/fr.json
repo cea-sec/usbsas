@@ -114,6 +114,9 @@
     "health_uki": "Image noyau unifiée",
     "health_uki_ok": "La station a démarré une image noyau unifiée (UKI) : avec Secure Boot, la ligne de commande du noyau qu'elle contient ne peut pas être modifiée au démarrage.",
     "health_uki_nok": "La station n'a pas démarré une image noyau unifiée (UKI) : vérifiez que la ligne de commande du noyau ne peut pas être modifiée au démarrage (mot de passe du chargeur de démarrage).",
+    "health_lockdown": "Verrouillage du noyau",
+    "health_lockdown_ok": "Le verrouillage du noyau (lockdown) est activé : même un administrateur ne peut pas modifier le noyau en cours d'exécution.",
+    "health_lockdown_nok": "Le verrouillage du noyau (lockdown) est désactivé : un administrateur, ou un attaquant qui le serait devenu, peut modifier le noyau en cours d'exécution.",
     "health_warning": "Certaines protections recommandées sont absentes : prévenez votre administrateur.",
     "health_contact": "La station n'est pas configurée comme recommandé : contactez votre administrateur."
 }
