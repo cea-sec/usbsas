@@ -50,8 +50,9 @@ out_directory = "/tmp/usbsas"
 # - lockdown: the kernel lockdown is enabled
 # - hid_ports (*): usb_port_accesses.ports_hid is set
 # - usb_ports (*): usb_port_accesses.ports_src and ports_dst are set
+# - disk_encryption: the root file system is on an encrypted (dm-crypt) device
 #[health]
-#danger = ["secure_boot", "setup_mode", "lockdown"]
+#danger = ["secure_boot", "setup_mode", "lockdown", "disk_encryption"]
 #warning = ["custom_keys", "uki", "hid_ports", "usb_ports"]
 
 # Network URLs (networks, source_network and analyzer):

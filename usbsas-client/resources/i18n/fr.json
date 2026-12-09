@@ -123,6 +123,9 @@
     "health_usb_ports": "Ports USB des sources et destinations",
     "health_usb_ports_ok": "Les périphériques source et destination ne sont acceptés que sur des ports USB dédiés.",
     "health_usb_ports_nok": "Des périphériques source ou destination sont acceptés sur tous les ports USB, ces listes ne sont pas définies dans la configuration :",
+    "health_disk_encryption": "Chiffrement du disque",
+    "health_disk_encryption_ok": "Le disque système est chiffré : il ne peut pas être lu ni modifié sans démarrer la station.",
+    "health_disk_encryption_nok": "Le disque système n'est pas chiffré : quiconque accède au disque peut lire ou modifier le système.",
     "health_warning": "Certaines protections recommandées sont absentes : prévenez votre administrateur.",
     "health_contact": "La station n'est pas configurée comme recommandé : contactez votre administrateur."
 }

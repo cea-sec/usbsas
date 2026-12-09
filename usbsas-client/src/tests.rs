@@ -1335,6 +1335,35 @@ fn health_check(config: &str, root: &Path, check: HealthCheck) -> bool {
     health_result(config, root, check).level == health::Level::Ok
 }
 
+/// Details of the failure of `check` on the system files under `root`, `None`
+/// if it passes.
+fn health_details(root: &Path, check: HealthCheck) -> Option<Vec<String>> {
+    let result = health_result("", root, check);
+    (result.level != health::Level::Ok).then_some(result.details)
+}
+
+/// Write the file `path` (relative) under `root`, creating its directories.
+fn write_sys(root: &Path, path: &str, content: &str) {
+    let path = root.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+/// Write the mounts (point, options, type, source) under `root`.
+fn write_mounts(root: &Path, mounts: &[(&str, &str, &str, &str)]) {
+    let mountinfo: String = mounts
+        .iter()
+        .enumerate()
+        .map(|(i, (point, options, fstype, source))| {
+            format!(
+                "{} 1 0:{i} / {point} {options} shared:{i} - {fstype} {source} rw\n",
+                i + 20
+            )
+        })
+        .collect();
+    write_sys(root, "proc/self/mountinfo", &mountinfo);
+}
+
 /// Write the EFI variable `name` (with its GUID) under `root`, with the
 /// attributes before `value`.
 fn write_efivar(root: &Path, name: &str, value: &[u8]) {
@@ -1614,6 +1643,46 @@ fn health_levels() {
         )
     );
     assert_eq!(health::overall(&[]), health::Level::Ok);
+}
+
+#[test]
+fn health_disk_encryption() {
+    let check = |root: &Path| health_details(root, HealthCheck::DiskEncryption);
+    let root = tempfile::TempDir::new().unwrap();
+    let root = root.path();
+    // mounts can't be read
+    assert_eq!(check(root), Some(vec!["/ not found in the mounts".into()]));
+
+    // LVM on LUKS: /dev/mapper/vg-root -> dm-1, on dm-0
+    fs::create_dir_all(root.join("dev/mapper")).unwrap();
+    fs::write(root.join("dev/dm-1"), "").unwrap();
+    std::os::unix::fs::symlink("../dm-1", root.join("dev/mapper/vg-root")).unwrap();
+    write_sys(root, "sys/class/block/dm-1/dm/uuid", "LVM-abcdef\n");
+    write_sys(root, "sys/class/block/dm-1/slaves/dm-0", "");
+    write_sys(
+        root,
+        "sys/class/block/dm-0/dm/uuid",
+        "CRYPT-LUKS2-1234-root\n",
+    );
+    write_sys(root, "sys/class/block/dm-0/slaves/sda2", "");
+    fs::create_dir_all(root.join("sys/class/block/sda2")).unwrap();
+    write_mounts(
+        root,
+        &[
+            ("/", "rw,relatime", "ext4", "/dev/mapper/vg-root"),
+            ("/boot", "rw", "ext4", "/dev/sda1"),
+        ],
+    );
+    assert_eq!(check(root), None);
+
+    // LVM without encryption
+    write_sys(root, "sys/class/block/dm-0/dm/uuid", "LVM-other\n");
+    assert_eq!(check(root), Some(vec!["/ on /dev/mapper/vg-root".into()]));
+
+    for source in ["/dev/sda2", "overlay", "/dev/nonexistent"] {
+        write_mounts(root, &[("/", "rw", "ext4", source)]);
+        assert_eq!(check(root), Some(vec![format!("/ on {source}")]));
+    }
 }
 
 #[test]

@@ -5,13 +5,18 @@
 //! (orange). They're done once, when the client starts (before it is
 //! sandboxed): their result can't change while it runs.
 
-use std::{fs, io, path::Path};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 use usbsas_config::{Config, HealthCheck};
 
 /// Directory of the EFI variables, relative to the root directory.
 const EFIVARS: &str = "sys/firmware/efi/efivars";
 /// Kernel lockdown state, relative to the root directory.
 const LOCKDOWN: &str = "sys/kernel/security/lockdown";
+/// Mounts seen by the client, relative to the root directory.
+const MOUNTINFO: &str = "proc/self/mountinfo";
 
 /// GUID of the global EFI variables (`SecureBoot`, `SetupMode`, `KEK`...).
 const GLOBAL_GUID: &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c";
@@ -55,6 +60,7 @@ pub(crate) fn id(check: HealthCheck) -> &'static str {
         HealthCheck::Lockdown => "lockdown",
         HealthCheck::HidPorts => "hid_ports",
         HealthCheck::UsbPorts => "usb_ports",
+        HealthCheck::DiskEncryption => "disk_encryption",
     }
 }
 
@@ -115,6 +121,7 @@ pub(crate) fn checks(config: &Config, root: &Path) -> Option<Vec<Check>> {
                     HealthCheck::Lockdown => flag(lockdown(root)),
                     HealthCheck::HidPorts => flag(hid_ports_restricted(config)),
                     HealthCheck::UsbPorts => usb_ports_restricted(config),
+                    HealthCheck::DiskEncryption => disk_encryption(root),
                 };
                 let (level, details) = match outcome {
                     Ok(()) => (Level::Ok, vec![]),
@@ -260,4 +267,110 @@ fn usb_ports_restricted(config: &Config) -> Result<(), Vec<String>> {
     } else {
         Err(missing)
     }
+}
+
+/// A mount of `/proc/self/mountinfo`.
+#[derive(Debug)]
+struct Mount {
+    point: String,
+    source: String,
+}
+
+/// Mounts seen by the client, in mount order. Empty if they can't be read.
+fn mounts(root: &Path) -> Vec<Mount> {
+    // spaces... are escaped as octal (\040)
+    let unescape = |field: &str| {
+        let mut out = Vec::new();
+        let bytes = field.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes.get(i..i + 4) {
+                Some([b'\\', a, b, c]) if [a, b, c].iter().all(|d| (b'0'..=b'7').contains(d)) => {
+                    out.push((a - b'0') * 64 + (b - b'0') * 8 + (c - b'0'));
+                    i += 4;
+                }
+                _ => {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    let mountinfo = match fs::read_to_string(root.join(MOUNTINFO)) {
+        Ok(mountinfo) => mountinfo,
+        Err(err) => {
+            log::warn!("can't read mounts: {err}");
+            return Vec::new();
+        }
+    };
+    // id parent major:minor root point options [optional fields...] - type source super_options
+    mountinfo
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split(' ').collect();
+            let sep = fields.iter().position(|field| *field == "-")?;
+            Some(Mount {
+                point: unescape(fields.get(4)?),
+                source: unescape(fields.get(sep + 2)?),
+            })
+        })
+        .collect()
+}
+
+/// Mount containing `path`: the deepest mount point, the last mounted if
+/// several are mounted on it.
+fn mount_of<'a>(mounts: &'a [Mount], path: &str) -> Option<&'a Mount> {
+    mounts
+        .iter()
+        .filter(|mount| {
+            mount.point == "/"
+                || path == mount.point
+                || path.starts_with(&format!("{}/", mount.point))
+        })
+        .max_by_key(|mount| mount.point.len())
+        .and_then(|deepest| mounts.iter().rfind(|mount| mount.point == deepest.point))
+}
+
+/// Whether the root file system is on a dm-crypt device, possibly under other
+/// device mapper devices (LVM on LUKS...).
+fn disk_encryption(root: &Path) -> Result<(), Vec<String>> {
+    let mounts = mounts(root);
+    let Some(mount) = mount_of(&mounts, "/") else {
+        return Err(vec!["/ not found in the mounts".into()]);
+    };
+    let device = mount
+        .source
+        .strip_prefix('/')
+        .filter(|_| mount.source.starts_with("/dev/"))
+        .and_then(|source| fs::canonicalize(root.join(source)).ok())
+        .and_then(|path| Some(path.file_name()?.to_string_lossy().into_owned()));
+    match device {
+        Some(device) if dm_crypt(root, &device, 0) => Ok(()),
+        _ => Err(vec![format!("/ on {}", mount.source)]),
+    }
+}
+
+/// Whether the block device `name` is a dm-crypt device or is built on one.
+fn dm_crypt(root: &Path, name: &str, depth: usize) -> bool {
+    let dir: PathBuf = root.join("sys/class/block").join(name);
+    if fs::read_to_string(dir.join("dm/uuid")).is_ok_and(|uuid| uuid.starts_with("CRYPT-")) {
+        return true;
+    }
+    depth < 8
+        && dir_entries(&dir.join("slaves"))
+            .iter()
+            .any(|slave| dm_crypt(root, slave, depth + 1))
+}
+
+/// Names of the entries of a directory, sorted, none if it can't be read.
+fn dir_entries(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
 }

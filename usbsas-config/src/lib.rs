@@ -113,6 +113,8 @@ pub enum HealthCheck {
     HidPorts,
     /// `usb_port_accesses.ports_src` and `usb_port_accesses.ports_dst` are set
     UsbPorts,
+    /// The root file system is on an encrypted (dm-crypt) device
+    DiskEncryption,
 }
 
 impl HealthCheck {
@@ -125,6 +127,7 @@ impl HealthCheck {
         HealthCheck::Lockdown,
         HealthCheck::HidPorts,
         HealthCheck::UsbPorts,
+        HealthCheck::DiskEncryption,
     ];
 
     /// Checks in `warning` by default: the others are in `danger`.

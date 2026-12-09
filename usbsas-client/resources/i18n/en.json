@@ -123,6 +123,9 @@
     "health_usb_ports": "USB ports of sources and destinations",
     "health_usb_ports_ok": "Source and destination devices are only accepted on dedicated USB ports.",
     "health_usb_ports_nok": "Source or destination devices are accepted on every USB port, these lists aren't set in the configuration:",
+    "health_disk_encryption": "Disk encryption",
+    "health_disk_encryption_ok": "The system disk is encrypted: it can't be read or modified without starting the station.",
+    "health_disk_encryption_nok": "The system disk isn't encrypted: anyone with access to the disk can read or modify the system.",
     "health_warning": "Some recommended protections are missing: tell your administrator.",
     "health_contact": "The station isn't configured as recommended: contact your administrator."
 }
