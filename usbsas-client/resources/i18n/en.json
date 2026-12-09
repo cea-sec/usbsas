@@ -117,6 +117,9 @@
     "health_lockdown": "Kernel lockdown",
     "health_lockdown_ok": "The kernel lockdown is enabled: even an administrator can't modify the running kernel.",
     "health_lockdown_nok": "The kernel lockdown is disabled: an administrator, or an attacker who became one, can modify the running kernel.",
+    "health_hid_ports": "USB ports of mice and touch screens",
+    "health_hid_ports_ok": "Mice and touch screens are only accepted on dedicated USB ports.",
+    "health_hid_ports_nok": "Mice and touch screens are accepted on every USB port (ports_hid isn't set in the configuration).",
     "health_warning": "Some recommended protections are missing: tell your administrator.",
     "health_contact": "The station isn't configured as recommended: contact your administrator."
 }

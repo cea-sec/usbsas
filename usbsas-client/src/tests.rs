@@ -1491,6 +1491,23 @@ fn health_lockdown() {
     }
 }
 
+#[test]
+fn health_hid_ports() {
+    for (config, restricted) in [
+        ("", false),
+        ("[usb_port_accesses]\nports_src = [[1, 2]]", false),
+        ("[usb_port_accesses]\nports_hid = [[3, 3]]", true),
+        // every HID device rejected
+        ("[usb_port_accesses]\nports_hid = []", true),
+    ] {
+        assert_eq!(
+            health_check(config, Path::new("/nonexistent"), HealthCheck::HidPorts),
+            restricted,
+            "{config}"
+        );
+    }
+}
+
 /// Checks done by the client with the configuration `config`.
 fn health_checks(config: &str) -> Option<Vec<HealthCheck>> {
     let gui = GUI::build(

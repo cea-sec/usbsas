@@ -117,6 +117,9 @@
     "health_lockdown": "Verrouillage du noyau",
     "health_lockdown_ok": "Le verrouillage du noyau (lockdown) est activé : même un administrateur ne peut pas modifier le noyau en cours d'exécution.",
     "health_lockdown_nok": "Le verrouillage du noyau (lockdown) est désactivé : un administrateur, ou un attaquant qui le serait devenu, peut modifier le noyau en cours d'exécution.",
+    "health_hid_ports": "Ports USB des souris et écrans tactiles",
+    "health_hid_ports_ok": "Les souris et écrans tactiles ne sont acceptés que sur des ports USB dédiés.",
+    "health_hid_ports_nok": "Les souris et écrans tactiles sont acceptés sur tous les ports USB (ports_hid n'est pas défini dans la configuration).",
     "health_warning": "Certaines protections recommandées sont absentes : prévenez votre administrateur.",
     "health_contact": "La station n'est pas configurée comme recommandé : contactez votre administrateur."
 }

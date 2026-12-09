@@ -53,6 +53,7 @@ pub(crate) fn id(check: HealthCheck) -> &'static str {
         HealthCheck::CustomKeys => "custom_keys",
         HealthCheck::Uki => "uki",
         HealthCheck::Lockdown => "lockdown",
+        HealthCheck::HidPorts => "hid_ports",
     }
 }
 
@@ -111,6 +112,7 @@ pub(crate) fn checks(config: &Config, root: &Path) -> Option<Vec<Check>> {
                     HealthCheck::CustomKeys => flag(custom_keys(root)),
                     HealthCheck::Uki => flag(efivar(root, "StubInfo", SYSTEMD_GUID).is_ok()),
                     HealthCheck::Lockdown => flag(lockdown(root)),
+                    HealthCheck::HidPorts => flag(hid_ports_restricted(config)),
                 };
                 let (level, details) = match outcome {
                     Ok(()) => (Level::Ok, vec![]),
@@ -222,4 +224,13 @@ fn lockdown(root: &Path) -> bool {
             false
         }
     }
+}
+
+/// Whether HID devices (mice, touch screens) are only accepted on some USB
+/// ports. An empty `ports_hid` rejects every HID device: it is restricted too.
+fn hid_ports_restricted(config: &Config) -> bool {
+    config
+        .usb_port_accesses
+        .as_ref()
+        .is_some_and(|ports| ports.ports_hid.is_some())
 }

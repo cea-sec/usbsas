@@ -109,6 +109,8 @@ pub enum HealthCheck {
     Uki,
     /// The kernel lockdown is enabled
     Lockdown,
+    /// `usb_port_accesses.ports_hid` is set
+    HidPorts,
 }
 
 impl HealthCheck {
@@ -119,6 +121,7 @@ impl HealthCheck {
         HealthCheck::CustomKeys,
         HealthCheck::Uki,
         HealthCheck::Lockdown,
+        HealthCheck::HidPorts,
     ];
 
     /// Checks in `warning` by default: the others are in `danger`.
