@@ -417,6 +417,7 @@ section is present and both lists are unset, the defaults apply.
 | `readonly_root` | warning | The root file system is mounted read only |
 | `kernel_sysctl` | warning | `kernel.kptr_restrict = 2`, `kernel.dmesg_restrict = 1`, `kernel.unprivileged_bpf_disabled = 1` or `2`, `kernel.yama.ptrace_scope = 2` or `3`, `kernel.kexec_load_disabled = 1`, `kernel.sysrq = 0` (see [Kernel](./kiosk.md#kernel)). The BPF, kexec and SysRq ones may be missing if the kernel is built without these features |
 | `dma` | warning | An IOMMU is enabled (`/sys/class/iommu` isn't empty) and no Thunderbolt domain has the `none` security level. An IOMMU in passthrough mode (`iommu=pt`) isn't detected |
+| `wireless` | warning | The station has no Wi-Fi interface and no Bluetooth adapter |
 
 The checks are done once, when the interface starts.
 

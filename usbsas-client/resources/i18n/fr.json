@@ -138,6 +138,9 @@
     "health_dma": "Protection contre les attaques DMA",
     "health_dma_ok": "Les périphériques ne peuvent pas lire ou écrire directement dans la mémoire de la station.",
     "health_dma_nok": "Certains périphériques pourraient lire ou écrire directement dans la mémoire de la station :",
+    "health_wireless": "Sans fil",
+    "health_wireless_ok": "La station n'a ni Wi-Fi ni Bluetooth.",
+    "health_wireless_nok": "La station a du Wi-Fi ou du Bluetooth, qui peuvent être attaqués à distance :",
     "health_warning": "Certaines protections recommandées sont absentes : prévenez votre administrateur.",
     "health_contact": "La station n'est pas configurée comme recommandé : contactez votre administrateur."
 }

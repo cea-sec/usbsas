@@ -84,6 +84,7 @@ pub(crate) fn id(check: HealthCheck) -> &'static str {
         HealthCheck::ReadonlyRoot => "readonly_root",
         HealthCheck::KernelSysctl => "kernel_sysctl",
         HealthCheck::Dma => "dma",
+        HealthCheck::Wireless => "wireless",
     }
 }
 
@@ -156,6 +157,7 @@ pub(crate) fn checks(config: &Config, root: &Path) -> Option<Vec<Check>> {
                     HealthCheck::ReadonlyRoot => readonly_root(root),
                     HealthCheck::KernelSysctl => problems(kernel_sysctl(root)),
                     HealthCheck::Dma => problems(dma(root)),
+                    HealthCheck::Wireless => problems(wireless(root)),
                 };
                 let (level, details) = match outcome {
                     Ok(()) => (Level::Ok, vec![]),
@@ -486,4 +488,21 @@ fn dma(root: &Path) -> Vec<String> {
         }
     }
     problems
+}
+
+/// Wi-Fi interfaces and Bluetooth adapters of the station.
+fn wireless(root: &Path) -> Vec<String> {
+    let net = root.join("sys/class/net");
+    dir_entries(&net)
+        .into_iter()
+        .filter(|iface| {
+            net.join(iface).join("wireless").exists() || net.join(iface).join("phy80211").exists()
+        })
+        .map(|iface| format!("Wi-Fi interface {iface}"))
+        .chain(
+            dir_entries(&root.join("sys/class/bluetooth"))
+                .into_iter()
+                .map(|adapter| format!("Bluetooth adapter {adapter}")),
+        )
+        .collect()
 }

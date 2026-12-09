@@ -123,6 +123,8 @@ pub enum HealthCheck {
     KernelSysctl,
     /// An IOMMU is enabled and Thunderbolt doesn't accept every device
     Dma,
+    /// No Wi-Fi interface nor Bluetooth adapter
+    Wireless,
 }
 
 impl HealthCheck {
@@ -140,6 +142,7 @@ impl HealthCheck {
         HealthCheck::ReadonlyRoot,
         HealthCheck::KernelSysctl,
         HealthCheck::Dma,
+        HealthCheck::Wireless,
     ];
 
     /// Checks in `warning` by default: the others are in `danger`.
@@ -152,6 +155,7 @@ impl HealthCheck {
         HealthCheck::ReadonlyRoot,
         HealthCheck::KernelSysctl,
         HealthCheck::Dma,
+        HealthCheck::Wireless,
     ];
 }
 

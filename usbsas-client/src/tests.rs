@@ -1829,6 +1829,28 @@ fn health_dma() {
 }
 
 #[test]
+fn health_wireless() {
+    let check = |root: &Path| health_details(root, HealthCheck::Wireless);
+    let root = tempfile::TempDir::new().unwrap();
+    let root = root.path();
+    assert_eq!(check(root), None);
+    fs::create_dir_all(root.join("sys/class/net/lo")).unwrap();
+    fs::create_dir_all(root.join("sys/class/net/eth0")).unwrap();
+    assert_eq!(check(root), None);
+    fs::create_dir_all(root.join("sys/class/net/wlan0/wireless")).unwrap();
+    fs::create_dir_all(root.join("sys/class/net/wlp2s0/phy80211")).unwrap();
+    fs::create_dir_all(root.join("sys/class/bluetooth/hci0")).unwrap();
+    assert_eq!(
+        check(root),
+        Some(vec![
+            "Wi-Fi interface wlan0".into(),
+            "Wi-Fi interface wlp2s0".into(),
+            "Bluetooth adapter hci0".into(),
+        ])
+    );
+}
+
+#[test]
 fn health_popup() {
     // indicator disabled: the popup can't be shown
     let mut client = Client::new(server());
