@@ -92,9 +92,9 @@ The usbsas server and its processes (in `/usr/libexec`), the configuration
 file (`/etc/usbsas/config.toml`) and the `usbsas-server` systemd service.
 
 When installed, it creates the `usbsas` user, which runs the server, installs a
-udev rule giving this user the ownership of USB mass storage devices, and a
+udev rule giving this user the ownership of USB mass storage devices, a
 modprobe configuration preventing the `usb_storage` and `uas` modules from
-loading.
+loading, and the [kernel hardening sysctls](#kernel), applied at the next boot.
 
 #### <a name="debkiosk">usbsas-kiosk</a>
 
@@ -270,9 +270,30 @@ installing `usbsas-hid`, and keep an SSH access.
 - **Disable module loading** after boot (`kernel.modules_disabled = 1` with
   sysctl, once every needed module is loaded, including `uinput`), or use a
   kernel without module support.
-- Apply the usual hardening settings, for instance: sysctl: `kernel.kptr_restrict = 2`, `kernel.dmesg_restrict = 1`,
-    `kernel.unprivileged_bpf_disabled = 1`, `kernel.yama.ptrace_scope = 2`,
-    `kernel.kexec_load_disabled = 1`, `kernel.sysrq = 0`,
+- Apply the usual **hardening sysctls**. The `usbsas-server` package installs
+  them in `/etc/sysctl.d/90-usbsas.conf`, read at boot:
+
+  ```
+  # hide kernel addresses and the kernel log from unprivileged users
+  kernel.kptr_restrict = 2
+  kernel.dmesg_restrict = 1
+  # no BPF for unprivileged users
+  kernel.unprivileged_bpf_disabled = 1
+  # only root can trace processes (3: nobody, until the next reboot)
+  kernel.yama.ptrace_scope = 2
+  # no kexec: the running kernel can't be replaced without rebooting
+  kernel.kexec_load_disabled = 1
+  # no magic SysRq keys
+  kernel.sysrq = 0
+  ```
+
+  The package doesn't apply them when it's installed: reboot, or run `sysctl
+  --system`, and check them with `sysctl kernel.kptr_restrict
+  kernel.dmesg_restrict ...`. `kexec_load_disabled` can't be set back to 0 until
+  the next reboot. To change one of them, edit this file (the package keeps
+  your changes) or override it in a file read after it, such as
+  `/etc/sysctl.d/99-local.conf`. The BPF, kexec and SysRq sysctls don't exist
+  if the kernel is built without these features, which is fine.
 
 ### <a name="accounts">Accounts and access</a>
 

@@ -147,5 +147,6 @@ $ cargo test -p usbsas --features integration-tests
 `cargo deb -p usbsas` builds the `usbsas-server` Debian package. It
 installs the server and its children in `/usr/libexec`, the example
 configuration, a systemd unit running `usbsas -s` as the `usbsas` user,
-a udev rule giving this user access to USB mass storage devices, and a modprobe
-configuration disabling the `usb_storage` and `uas` kernel modules.
+a udev rule giving this user access to USB mass storage devices, a modprobe
+configuration disabling the `usb_storage` and `uas` kernel modules, and kernel
+hardening sysctls (`/etc/sysctl.d/90-usbsas.conf`, applied at boot).

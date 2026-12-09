@@ -155,7 +155,7 @@ Packages are written in `target/debian`:
 
 | Package | Crate | Content |
 |---------|-------|---------|
-| `usbsas-server` | `usbsas` | server and its processes, configuration file, systemd service, udev rule, modprobe configuration disabling `usb_storage` and `uas` |
+| `usbsas-server` | `usbsas` | server and its processes, configuration file, systemd service, udev rule, modprobe configuration disabling `usb_storage` and `uas`, kernel hardening sysctls |
 | `usbsas-kiosk` | `usbsas-client` | graphical client and its systemd service (in the `cage` kiosk compositor) |
 | `usbsas-hid` | `usbsas-hid` | user space HID driver, its service, udev rule, modprobe configuration disabling the kernel HID drivers |
 | `usbsas-analyzer-server` | `usbsas-analyzer-server` | demo analyzer server and its service |

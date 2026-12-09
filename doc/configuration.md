@@ -67,6 +67,15 @@ command set.
 
 Running usbsas as root isn't needed and isn't recommended.
 
+### Kernel hardening sysctls
+
+`/etc/sysctl.d/90-usbsas.conf` sets kernel hardening sysctls:
+`kernel.kptr_restrict = 2`, `kernel.dmesg_restrict = 1`,
+`kernel.unprivileged_bpf_disabled = 1`, `kernel.yama.ptrace_scope = 2`,
+`kernel.kexec_load_disabled = 1` and `kernel.sysrq = 0` (see
+[Kernel](./kiosk.md#kernel)). They're read at boot, the package doesn't apply
+them when it's installed.
+
 ### Working directory
 
 usbsas writes its working files (archives and file system image of the current
