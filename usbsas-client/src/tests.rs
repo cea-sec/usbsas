@@ -1764,6 +1764,45 @@ fn health_readonly_root() {
 }
 
 #[test]
+fn health_kernel_sysctl() {
+    let check = |root: &Path| health_details(root, HealthCheck::KernelSysctl);
+    let root = tempfile::TempDir::new().unwrap();
+    let root = root.path();
+    for (name, value) in [
+        ("kptr_restrict", "2"),
+        ("dmesg_restrict", "1"),
+        ("unprivileged_bpf_disabled", "2"),
+        ("yama/ptrace_scope", "3"),
+        ("kexec_load_disabled", "1"),
+        ("sysrq", "0"),
+    ] {
+        write_sys(
+            root,
+            &format!("proc/sys/kernel/{name}"),
+            &format!("{value}\n"),
+        );
+    }
+    assert_eq!(check(root), None);
+    // features not built in the kernel: nothing to restrict
+    for name in ["unprivileged_bpf_disabled", "kexec_load_disabled", "sysrq"] {
+        fs::remove_file(root.join("proc/sys/kernel").join(name)).unwrap();
+    }
+    assert_eq!(check(root), None);
+    write_sys(root, "proc/sys/kernel/kptr_restrict", "0\n");
+    write_sys(root, "proc/sys/kernel/sysrq", "16\n");
+    // Yama not built in: ptrace isn't restricted
+    fs::remove_file(root.join("proc/sys/kernel/yama/ptrace_scope")).unwrap();
+    assert_eq!(
+        check(root),
+        Some(vec![
+            "kernel.kptr_restrict = 0 (2 expected)".into(),
+            "kernel.yama.ptrace_scope can't be read".into(),
+            "kernel.sysrq = 16 (0 expected)".into(),
+        ])
+    );
+}
+
+#[test]
 fn health_popup() {
     // indicator disabled: the popup can't be shown
     let mut client = Client::new(server());

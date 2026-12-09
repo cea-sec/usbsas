@@ -119,6 +119,8 @@ pub enum HealthCheck {
     TmpMounts,
     /// The root file system is mounted read only
     ReadonlyRoot,
+    /// The recommended kernel hardening sysctls are set
+    KernelSysctl,
 }
 
 impl HealthCheck {
@@ -134,6 +136,7 @@ impl HealthCheck {
         HealthCheck::DiskEncryption,
         HealthCheck::TmpMounts,
         HealthCheck::ReadonlyRoot,
+        HealthCheck::KernelSysctl,
     ];
 
     /// Checks in `warning` by default: the others are in `danger`.
@@ -144,6 +147,7 @@ impl HealthCheck {
         HealthCheck::UsbPorts,
         HealthCheck::TmpMounts,
         HealthCheck::ReadonlyRoot,
+        HealthCheck::KernelSysctl,
     ];
 }
 

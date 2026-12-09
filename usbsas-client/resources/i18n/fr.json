@@ -132,6 +132,9 @@
     "health_readonly_root": "Système en lecture seule",
     "health_readonly_root_ok": "Le système est monté en lecture seule : il ne peut pas être modifié pendant le fonctionnement de la station.",
     "health_readonly_root_nok": "Le système est modifiable pendant le fonctionnement de la station : un attaquant pourrait y rendre ses modifications persistantes.",
+    "health_kernel_sysctl": "Durcissement du noyau",
+    "health_kernel_sysctl_ok": "Les paramètres de durcissement du noyau recommandés sont appliqués.",
+    "health_kernel_sysctl_nok": "Certains paramètres de durcissement du noyau recommandés ne sont pas appliqués :",
     "health_warning": "Certaines protections recommandées sont absentes : prévenez votre administrateur.",
     "health_contact": "La station n'est pas configurée comme recommandé : contactez votre administrateur."
 }

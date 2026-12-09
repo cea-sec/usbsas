@@ -132,6 +132,9 @@
     "health_readonly_root": "Read only system",
     "health_readonly_root_ok": "The system is mounted read only: it can't be modified while the station runs.",
     "health_readonly_root_nok": "The system is writable while the station runs: an attacker could make changes persist.",
+    "health_kernel_sysctl": "Kernel hardening",
+    "health_kernel_sysctl_ok": "The recommended kernel hardening settings are applied.",
+    "health_kernel_sysctl_nok": "Some recommended kernel hardening settings aren't applied:",
     "health_warning": "Some recommended protections are missing: tell your administrator.",
     "health_contact": "The station isn't configured as recommended: contact your administrator."
 }

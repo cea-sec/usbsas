@@ -17,11 +17,25 @@ const EFIVARS: &str = "sys/firmware/efi/efivars";
 const LOCKDOWN: &str = "sys/kernel/security/lockdown";
 /// Mounts seen by the client, relative to the root directory.
 const MOUNTINFO: &str = "proc/self/mountinfo";
+/// Kernel sysctls, relative to the root directory.
+const SYSCTL_KERNEL: &str = "proc/sys/kernel";
 
 /// Mount points that shouldn't allow devices, setuid and executables.
 const TMP_DIRS: &[&str] = &["/tmp", "/var/tmp", "/dev/shm"];
 /// Options expected on `TMP_DIRS`.
 const TMP_OPTIONS: &[&str] = &["nodev", "nosuid", "noexec"];
+/// Kernel hardening sysctls (`kernel.<name>`), their accepted values and
+/// whether their absence is accepted: it is when the feature they restrict
+/// isn't built in the kernel (BPF syscall, kexec, magic SysRq), not when the
+/// restriction itself isn't (Yama).
+const SYSCTLS: &[(&str, &[&str], bool)] = &[
+    ("kptr_restrict", &["2"], false),
+    ("dmesg_restrict", &["1"], false),
+    ("unprivileged_bpf_disabled", &["1", "2"], true),
+    ("yama/ptrace_scope", &["2", "3"], false),
+    ("kexec_load_disabled", &["1"], true),
+    ("sysrq", &["0"], true),
+];
 
 /// GUID of the global EFI variables (`SecureBoot`, `SetupMode`, `KEK`...).
 const GLOBAL_GUID: &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c";
@@ -68,6 +82,7 @@ pub(crate) fn id(check: HealthCheck) -> &'static str {
         HealthCheck::DiskEncryption => "disk_encryption",
         HealthCheck::TmpMounts => "tmp_mounts",
         HealthCheck::ReadonlyRoot => "readonly_root",
+        HealthCheck::KernelSysctl => "kernel_sysctl",
     }
 }
 
@@ -138,6 +153,7 @@ pub(crate) fn checks(config: &Config, root: &Path) -> Option<Vec<Check>> {
                     HealthCheck::DiskEncryption => disk_encryption(root),
                     HealthCheck::TmpMounts => problems(tmp_mounts(root)),
                     HealthCheck::ReadonlyRoot => readonly_root(root),
+                    HealthCheck::KernelSysctl => problems(kernel_sysctl(root)),
                 };
                 let (level, details) = match outcome {
                     Ok(()) => (Level::Ok, vec![]),
@@ -429,4 +445,24 @@ fn readonly_root(root: &Path) -> Result<(), Vec<String>> {
         Some(_) => Err(vec![]),
         None => Err(vec!["/ not found in the mounts".into()]),
     }
+}
+
+/// Kernel hardening sysctls not set to an accepted value.
+fn kernel_sysctl(root: &Path) -> Vec<String> {
+    SYSCTLS
+        .iter()
+        .filter_map(|(name, accepted, absence_accepted)| {
+            let sysctl = format!("kernel.{}", name.replace('/', "."));
+            match fs::read_to_string(root.join(SYSCTL_KERNEL).join(name)) {
+                Ok(value) if accepted.contains(&value.trim()) => None,
+                Err(err) if *absence_accepted && err.kind() == io::ErrorKind::NotFound => None,
+                Ok(value) => Some(format!(
+                    "{sysctl} = {} ({} expected)",
+                    value.trim(),
+                    accepted.join(" or ")
+                )),
+                Err(_) => Some(format!("{sysctl} can't be read")),
+            }
+        })
+        .collect()
 }
