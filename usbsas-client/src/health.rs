@@ -2,8 +2,9 @@
 //! footer and detailed in its popup. The indicator is only displayed if the
 //! configuration has a `[health]` section, which lists the checks whose
 //! failure is a danger (red) and those whose failure is only a warning
-//! (orange). They're done once, when the client starts (before it is
-//! sandboxed): their result can't change while it runs.
+//! (orange). They're done when the client starts (before it is sandboxed).
+//! The ones whose result can change while it runs (`free_space`,
+//! `net/<interface>`) are done again when a session is reset, see `refresh`.
 
 use std::{
     fs, io,
@@ -110,6 +111,8 @@ pub(crate) enum Level {
 pub(crate) struct Check {
     pub check: HealthCheck,
     pub level: Level,
+    /// Level if it fails, `Danger` or `Warning` depending on its list
+    pub failure: Level,
     /// What failed, when the check covers several things (mount points,
     /// sysctls...). Technical, not translated.
     pub details: Vec<String>,
@@ -195,55 +198,103 @@ pub(crate) fn checks_with(config: &Config, root: &Path, probes: &Probes) -> Opti
     Some(
         danger
             .chain(warning)
-            .map(|(check, failure)| {
-                let flag = |ok: bool| if ok { Ok(()) } else { Err(vec![]) };
-                let problems = |problems: Vec<String>| {
-                    if problems.is_empty() {
-                        Ok(())
-                    } else {
-                        Err(problems)
-                    }
-                };
-                let outcome: Result<(), Vec<String>> = match &check {
-                    HealthCheck::SecureBoot => {
-                        flag(efivar_flag(root, "SecureBoot", GLOBAL_GUID, 1))
-                    }
-                    HealthCheck::SetupMode => flag(efivar_flag(root, "SetupMode", GLOBAL_GUID, 0)),
-                    HealthCheck::CustomKeys => flag(custom_keys(root)),
-                    HealthCheck::Uki => flag(efivar(root, "StubInfo", SYSTEMD_GUID).is_ok()),
-                    HealthCheck::Lockdown => flag(lockdown(root)),
-                    HealthCheck::KernelModules => problems(kernel_modules(root)),
-                    HealthCheck::HidPorts => flag(hid_ports_restricted(config)),
-                    HealthCheck::UsbPorts => usb_ports_restricted(config),
-                    HealthCheck::DiskEncryption => disk_encryption(root),
-                    HealthCheck::TmpMounts => problems(tmp_mounts(root)),
-                    HealthCheck::ReadonlyRoot => readonly_root(root),
-                    HealthCheck::KernelSysctl => problems(kernel_sysctl(root)),
-                    HealthCheck::Dma => problems(dma(root)),
-                    HealthCheck::Wireless => problems(wireless(root)),
-                    HealthCheck::FreeSpace => free_space(
-                        &root.join(config.out_directory.trim_start_matches('/')),
-                        probes.space,
-                    ),
-                    HealthCheck::Net(interface) => {
-                        problems(net(root, interface, &(probes.addresses)(interface)))
-                    }
-                };
-                let (level, details) = match outcome {
-                    Ok(()) => (Level::Ok, vec![]),
-                    Err(details) => {
-                        log::warn!("health check failed: {check:?} {details:?}");
-                        (failure, details)
-                    }
-                };
-                Check {
-                    check,
-                    level,
-                    details,
-                }
-            })
+            .map(|(check, failure)| run(check, failure, config, root, probes))
             .collect(),
     )
+}
+
+/// Whether the result of `check` can change while the client runs: it's done
+/// again by `refresh`.
+pub(crate) fn changes(check: &HealthCheck) -> bool {
+    matches!(check, HealthCheck::FreeSpace | HealthCheck::Net(_))
+}
+
+/// Do again the checks of `checks` whose result can change (see `changes`).
+pub(crate) fn refresh(checks: &mut [Check], config: &Config, root: &Path) {
+    refresh_with(
+        checks,
+        config,
+        root,
+        &Probes {
+            addresses: &interface_addresses,
+            space: &file_system_space,
+        },
+    );
+}
+
+/// `refresh`, with the system calls done by `probes`.
+pub(crate) fn refresh_with(checks: &mut [Check], config: &Config, root: &Path, probes: &Probes) {
+    for check in checks.iter_mut().filter(|check| changes(&check.check)) {
+        *check = run(check.check.clone(), check.failure, config, root, probes);
+    }
+}
+
+/// Paths the checks read after the client is sandboxed (see `refresh`),
+/// besides the ones it already reads: the directories of the network
+/// interfaces checked, `/sys/class/net/<interface>` being a link to them.
+pub(crate) fn sandbox_paths(config: &Config) -> Vec<PathBuf> {
+    let Some(health) = &config.health else {
+        return vec![];
+    };
+    health
+        .danger()
+        .iter()
+        .chain(&health.warning())
+        .filter_map(|check| match check {
+            HealthCheck::Net(interface) => {
+                fs::canonicalize(Path::new("/sys/class/net").join(interface)).ok()
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Do `check`, whose level is `failure` if it fails.
+fn run(check: HealthCheck, failure: Level, config: &Config, root: &Path, probes: &Probes) -> Check {
+    let flag = |ok: bool| if ok { Ok(()) } else { Err(vec![]) };
+    let problems = |problems: Vec<String>| {
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems)
+        }
+    };
+    let outcome: Result<(), Vec<String>> = match &check {
+        HealthCheck::SecureBoot => flag(efivar_flag(root, "SecureBoot", GLOBAL_GUID, 1)),
+        HealthCheck::SetupMode => flag(efivar_flag(root, "SetupMode", GLOBAL_GUID, 0)),
+        HealthCheck::CustomKeys => flag(custom_keys(root)),
+        HealthCheck::Uki => flag(efivar(root, "StubInfo", SYSTEMD_GUID).is_ok()),
+        HealthCheck::Lockdown => flag(lockdown(root)),
+        HealthCheck::KernelModules => problems(kernel_modules(root)),
+        HealthCheck::HidPorts => flag(hid_ports_restricted(config)),
+        HealthCheck::UsbPorts => usb_ports_restricted(config),
+        HealthCheck::DiskEncryption => disk_encryption(root),
+        HealthCheck::TmpMounts => problems(tmp_mounts(root)),
+        HealthCheck::ReadonlyRoot => readonly_root(root),
+        HealthCheck::KernelSysctl => problems(kernel_sysctl(root)),
+        HealthCheck::Dma => problems(dma(root)),
+        HealthCheck::Wireless => problems(wireless(root)),
+        HealthCheck::FreeSpace => free_space(
+            &root.join(config.out_directory.trim_start_matches('/')),
+            probes.space,
+        ),
+        HealthCheck::Net(interface) => {
+            problems(net(root, interface, &(probes.addresses)(interface)))
+        }
+    };
+    let (level, details) = match outcome {
+        Ok(()) => (Level::Ok, vec![]),
+        Err(details) => {
+            log::warn!("health check failed: {check:?} {details:?}");
+            (failure, details)
+        }
+    };
+    Check {
+        check,
+        level,
+        failure,
+        details,
+    }
 }
 
 /// Value of an EFI variable, without its attributes. Fails without EFI

@@ -507,26 +507,30 @@ impl GUI {
     /// initialized before.
     fn sandbox(&mut self) {
         let mut paths_rw = vec!["/dev/dri", &self.socket_path];
+        // read again by the health checks refreshed on reset
+        let health_paths: Vec<String> = health::sandbox_paths(&self.config)
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect();
         if let Some(report_conf) = &self.config.report
             && let Some(path) = &report_conf.write_local
         {
             paths_rw.push(path);
         };
-        usbsas_sandbox::client::sandbox(
-            Some(&[
-                "/proc/cpuinfo",
-                "/proc/uptime",
-                "/proc/stat",
-                "/proc/meminfo",
-                "/proc/loadavg",
-                "/proc/mounts",
-                "/proc/diskstats",
-                "/sys/class/net",
-                "/etc/localtime",
-            ]),
-            Some(&paths_rw),
-        )
-        .expect("Unable to sandbox client");
+        let mut paths_ro = vec![
+            "/proc/cpuinfo",
+            "/proc/uptime",
+            "/proc/stat",
+            "/proc/meminfo",
+            "/proc/loadavg",
+            "/proc/mounts",
+            "/proc/diskstats",
+            "/sys/class/net",
+            "/etc/localtime",
+        ];
+        paths_ro.extend(health_paths.iter().map(String::as_str));
+        usbsas_sandbox::client::sandbox(Some(&paths_ro), Some(&paths_rw))
+            .expect("Unable to sandbox client");
         self.state = State::Connect;
     }
 
@@ -643,6 +647,10 @@ impl GUI {
         self.report = None;
         self.status_title = None;
         self.fstype = FsType::Ntfs;
+        // free space and network interfaces may have changed
+        if let Some(checks) = &mut self.health {
+            health::refresh(checks, &self.config, std::path::Path::new("/"));
+        }
 
         Task::none()
     }

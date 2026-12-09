@@ -2065,6 +2065,85 @@ fn health_names() {
 }
 
 #[test]
+fn health_refresh() {
+    let root = tempfile::TempDir::new().unwrap();
+    let config = conf_parse(
+        "out_directory = \"/data\"\n[health]\n\
+         danger = [\"secure_boot\", \"free_space\"]\nwarning = [\"net/eth0\"]",
+    )
+    .unwrap();
+    let available = std::cell::Cell::new(0);
+    let space = |_: &Path| {
+        Ok(health::Space {
+            available: available.get(),
+            total: 100,
+        })
+    };
+    let probes = health::Probes {
+        addresses: &|_| vec!["192.168.1.10".parse().unwrap()],
+        space: &space,
+    };
+    let levels =
+        |checks: &[health::Check]| -> Vec<_> { checks.iter().map(|check| check.level).collect() };
+    let mut checks = health::checks_with(&config, root.path(), &probes).unwrap();
+    assert_eq!(
+        levels(&checks),
+        [
+            health::Level::Danger,
+            health::Level::Danger,
+            health::Level::Warning
+        ]
+    );
+    // everything is fixed, only free_space and net/eth0 are done again
+    write_efivar(root.path(), SECURE_BOOT, &[1]);
+    available.set(50);
+    write_sys(root.path(), "sys/class/net/eth0/operstate", "up\n");
+    health::refresh_with(&mut checks, &config, root.path(), &probes);
+    assert_eq!(
+        levels(&checks),
+        [health::Level::Danger, health::Level::Ok, health::Level::Ok]
+    );
+    assert!(checks[1].details.is_empty());
+    // they fail again with the level of their list
+    available.set(10);
+    fs::remove_dir_all(root.path().join("sys/class/net/eth0")).unwrap();
+    health::refresh_with(&mut checks, &config, root.path(), &probes);
+    assert_eq!(
+        levels(&checks),
+        [
+            health::Level::Danger,
+            health::Level::Danger,
+            health::Level::Warning
+        ]
+    );
+    assert_eq!(checks[2].details, ["eth0 not found"]);
+}
+
+#[test]
+fn health_refresh_on_reset() {
+    // the working directory doesn't exist yet: free_space fails
+    let dir = tempfile::TempDir::new().unwrap();
+    let out = dir.path().join("out");
+    let mut client = Client::with_config(
+        server(),
+        &format!(
+            "out_directory = \"{}\"\n[health]\nwarning = [\"free_space\"]",
+            out.display()
+        ),
+    );
+    let level = |client: &Client| client.gui.health.as_ref().unwrap()[0].level;
+    assert_eq!(level(&client), health::Level::Warning);
+    client.start_server();
+    client.run(Message::Tick(Instant::now()));
+    fs::create_dir(&out).unwrap();
+    // not done again during the session
+    client.run(Message::HealthPopup(true));
+    assert_eq!(level(&client), health::Level::Warning);
+    client.reset();
+    assert_eq!(level(&client), health::Level::Ok);
+}
+
+#[test]
 fn health_popup() {
     // indicator disabled: the popup can't be shown
     let mut client = Client::new(server());

@@ -423,7 +423,9 @@ section is present and both lists are unset, the defaults apply.
 | `free_space` | warning | At least 20 % of the file system of `out_directory` (see [General](#general)) is available to unprivileged users, the space reserved for root aside. Transfers need about twice the size of the transferred files there (see [Working directory](#system)) |
 | `net/<interface>` | none | The network interface (`net/eth0` for `eth0`) is up and has an IP address, link-local ones aside: network destinations, the network source and the analyzer can be reached through it. An interface without link state (`operstate` `unknown`) is up if it is administratively up |
 
-The checks are done once, when the interface starts.
+The checks are done when the interface starts. `free_space` and
+`net/<interface>`, whose result can change while the station runs, are done
+again each time a session ends.
 
 ### <a name="postcopy">Post copy command</a>
 
