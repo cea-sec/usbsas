@@ -72,8 +72,9 @@ Running usbsas as root isn't needed and isn't recommended.
 
 ### Kernel hardening sysctls
 
-`/etc/sysctl.d/90-usbsas.conf` sets kernel hardening sysctls:
-`kernel.kptr_restrict = 2`, `kernel.dmesg_restrict = 1`,
+`/etc/sysctl.d/90-usbsas.conf` sets kernel hardening sysctls, the ones the
+`kernel_sysctl` check of the [Security indicator](#graphicalinterface)
+verifies: `kernel.kptr_restrict = 2`, `kernel.dmesg_restrict = 1`,
 `kernel.unprivileged_bpf_disabled = 1`, `kernel.yama.ptrace_scope = 2`,
 `kernel.kexec_load_disabled = 1` and `kernel.sysrq = 0` (see
 [Kernel](./kiosk.md#kernel)). They're read at boot, the package doesn't apply
@@ -413,11 +414,11 @@ section is present and both lists are unset, the defaults apply.
 | `hid_ports` | danger | `ports_hid` is set in [`[usb_port_accesses]`](#usbport), an empty list included |
 | `usb_ports` | warning | `ports_src` and `ports_dst` are set in [`[usb_port_accesses]`](#usbport), empty lists included |
 | `disk_encryption` | danger | The root file system is on a dm-crypt device, possibly through other device mapper devices (LVM on LUKS...). A live system (root on `overlay`) fails it: leave this check out |
-| `tmp_mounts` | warning | `/tmp`, `/var/tmp` and `/dev/shm` are mounted `nodev,nosuid,noexec` (the mount containing them if they aren't mount points) |
-| `readonly_root` | warning | The root file system is mounted read only |
+| `tmp_mounts` | warning | `/tmp`, `/var/tmp` and `/dev/shm` are mounted `nodev,nosuid,noexec` (the mount containing them if they aren't mount points, see [File systems](./kiosk.md#filesystems)) |
+| `readonly_root` | warning | The root file system is mounted read only (see [File systems](./kiosk.md#filesystems)) |
 | `kernel_sysctl` | warning | `kernel.kptr_restrict = 2`, `kernel.dmesg_restrict = 1`, `kernel.unprivileged_bpf_disabled = 1` or `2`, `kernel.yama.ptrace_scope = 2` or `3`, `kernel.kexec_load_disabled = 1`, `kernel.sysrq = 0` (see [Kernel](./kiosk.md#kernel)). The BPF, kexec and SysRq ones may be missing if the kernel is built without these features |
-| `dma` | warning | An IOMMU is enabled (`/sys/class/iommu` isn't empty) and no Thunderbolt domain has the `none` security level. An IOMMU in passthrough mode (`iommu=pt`) isn't detected |
-| `wireless` | warning | The station has no Wi-Fi interface and no Bluetooth adapter |
+| `dma` | warning | An IOMMU is enabled (`/sys/class/iommu` isn't empty) and no Thunderbolt domain has the `none` security level. An IOMMU in passthrough mode (`iommu=pt`) isn't detected (see [DMA protection](./kiosk.md#dma)) |
+| `wireless` | warning | The station has no Wi-Fi interface and no Bluetooth adapter (see [Wi-Fi and Bluetooth](./kiosk.md#wireless)) |
 | `net/<interface>` | none | The network interface (`net/eth0` for `eth0`) is up and has an IP address, link-local ones aside: network destinations, the network source and the analyzer can be reached through it. An interface without link state (`operstate` `unknown`) is up if it is administratively up |
 
 The checks are done once, when the interface starts.

@@ -18,6 +18,8 @@ system has to be hardened as well.
     * [Secure boot](#secureboot)
     * [Disk encryption with TPM unlock](#tpm)
     * [Kernel](#kernel)
+    * [DMA protection](#dma)
+    * [File systems](#filesystems)
     * [Accounts and access](#accounts)
     * [Network](#network)
     * [Updates and logs](#updates)
@@ -44,14 +46,16 @@ A secure station combines several layers, each one covered below:
 - **Only boot from the internal disk**: disable boot from USB, optical drives
   and the network (PXE).
 - **Disable what isn't needed**: Wi-Fi, Bluetooth, camera, microphone, memory
-  card readers, unused USB controllers and ports.
+  card readers, unused USB controllers and ports (see [Wi-Fi and
+  Bluetooth](#wireless) for what to do if the firmware can't).
 - **Only keep the screen in use**: the interface spreads over every connected
   video output (with cage's default `extend` mode), and some machines report
   outputs as connected with nothing plugged in, which leaves part of the
   interface out of the screen. Disable the other outputs in the firmware if
   needed, or with a kernel command line.
 - **Protect against DMA attacks**: disable Thunderbolt / external PCIe if not
-  needed, enable the IOMMU (VT-d / AMD-Vi) and the kernel DMA protection.
+  needed, enable the IOMMU (VT-d / AMD-Vi) and the kernel DMA protection (see
+  [DMA protection](#dma)).
 - Enable the **TPM 2.0** (needed for [automatic disk
   unlock](#tpm)) and **Secure Boot** (see [below](#secureboot)).
 - Keep the **firmware up to date**.
@@ -191,7 +195,7 @@ modules depending on them):
   - printers and instruments: `usblp`, `usbtmc`,
   - USB/IP: `usbip_core`,
   - Wi-Fi and Bluetooth, internal adapters included: `cfg80211`, `mac80211`,
-    `bluetooth`, `btusb`,
+    `bluetooth`, `btusb` (see [Wi-Fi and Bluetooth](#wireless)),
 - `usbsas-hid`: the HID, mouse and keyboard drivers.
 
 The packages update the initramfs so that these modules can't be loaded early
@@ -279,8 +283,10 @@ installing `usbsas-hid`, and keep an SSH access.
 - **Disable module loading** after boot (`kernel.modules_disabled = 1` with
   sysctl, once every needed module is loaded, including `uinput`), or use a
   kernel without module support.
-- Apply the usual **hardening sysctls**. The `usbsas-server` package installs
-  them in `/etc/sysctl.d/90-usbsas.conf`, read at boot:
+- Apply the usual **hardening sysctls** (the `kernel_sysctl` check of the
+  [Security indicator](./configuration.md#graphicalinterface) verifies them).
+  The `usbsas-server` package installs them in `/etc/sysctl.d/90-usbsas.conf`,
+  read at boot:
 
   ```
   # hide kernel addresses and the kernel log from unprivileged users
@@ -301,8 +307,83 @@ installing `usbsas-hid`, and keep an SSH access.
   kernel.dmesg_restrict ...`. `kexec_load_disabled` can't be set back to 0 until
   the next reboot. To change one of them, edit this file (the package keeps
   your changes) or override it in a file read after it, such as
-  `/etc/sysctl.d/99-local.conf`. The BPF, kexec and SysRq sysctls don't exist
-  if the kernel is built without these features, which is fine.
+  `/etc/sysctl.d/99-local.conf`. The BPF, kexec and SysRq
+  sysctls don't exist if the kernel is built without these features, which is
+  fine.
+
+### <a name="dma">DMA protection</a>
+
+A device with direct memory access (PCIe, Thunderbolt, some docks) can read
+and modify the memory of the station, unless the IOMMU confines it. The `dma`
+check of the Security indicator verifies that an IOMMU is enabled and that no
+Thunderbolt controller accepts every device.
+
+- Enable the IOMMU (**VT-d** on Intel, **AMD-Vi** / **IOMMU** on AMD) and, if
+  available, the **kernel DMA protection** (or "pre-boot DMA protection") in
+  the firmware.
+- On Intel machines, add `intel_iommu=on` to the kernel command line (in the
+  UKI if you use one), it's harmless if the kernel already enables it. Don't
+  use `iommu=pt` (passthrough), which leaves devices unconfined; `iommu.strict=1`
+  makes the IOMMU invalidate mappings immediately, at a small performance cost.
+- Disable **Thunderbolt** in the firmware if it isn't needed. Otherwise, set
+  its security level to `user` or `secure` (or `dponly` / `usbonly` if only
+  displays or USB are used through it), never `none` ("no security" or "legacy
+  mode" in some firmware).
+- Check: `/sys/class/iommu` must not be empty, `cat
+  /sys/bus/thunderbolt/devices/domain*/security` must not print `none`, and
+  `/sys/bus/thunderbolt/devices/domain*/iommu_dma_protection` is `1` with the
+  kernel DMA protection.
+
+### <a name="filesystems">File systems</a>
+
+**Temporary directories**: users and services can write in `/tmp`, `/var/tmp`
+and `/dev/shm`, so nothing must be executed from them. Mount them with
+`nodev,nosuid,noexec` (the `tmp_mounts` check verifies it):
+
+- `/tmp` is a tmpfs on Debian 13, mounted by systemd without `noexec`. Add it
+  with `systemctl edit tmp.mount`, repeating the default options shown by
+  `systemctl cat tmp.mount` (`%` is written `%%` in units):
+
+  ```
+  [Mount]
+  Options=mode=1777,strictatime,nosuid,nodev,noexec,size=50%%,nr_inodes=1m
+  ```
+
+  (or declare `/tmp` in `/etc/fstab`, which takes precedence: `tmpfs /tmp tmpfs
+  mode=1777,nosuid,nodev,noexec,size=50% 0 0`).
+- `/var/tmp` is on the root file system by default: give it its own partition
+  mounted with these options, or bind mount it on itself in `/etc/fstab`:
+  `/var/tmp /var/tmp none bind,nodev,nosuid,noexec 0 0`.
+- `/dev/shm` is mounted by systemd early at boot, a line in `/etc/fstab`
+  changes its options: `tmpfs /dev/shm tmpfs nodev,nosuid,noexec 0 0`.
+
+Check with `findmnt -o TARGET,OPTIONS /tmp /var/tmp /dev/shm` after a reboot,
+then check that updates still install: a few package scripts execute files
+from `/tmp`.
+
+**Read-only root file system**: with the root file system mounted read only,
+an attacker who gained a foothold can't modify the system to stay on the
+station (the `readonly_root` check verifies it). It takes more work:
+
+- Put what must stay writable on other partitions or in memory: `/var` (logs,
+  `/var/lib/usbsas`, apt) on its own partition (choose this layout when
+  [installing Debian](#os)), `/tmp` in memory, `/home` if the accounts need it.
+- Mount the root file system with `ro` in `/etc/fstab` (`/dev/mapper/... / ext4
+  ro,errors=remount-ro 0 1`, the kernel command line keeps its default `ro`).
+- Check that nothing writes in `/etc` while the station runs: with DHCP, make
+  `/etc/resolv.conf` a link to a file of `/run` (systemd-resolved), and look for
+  "Read-only file system" errors in the journal after a reboot and a few
+  transfers.
+- Remount it read-write for updates. With apt, a file of `/etc/apt/apt.conf.d/`
+  can do it around each installation:
+
+  ```
+  DPkg::Pre-Invoke { "mount -o remount,rw /"; };
+  DPkg::Post-Invoke { "mount -o remount,ro / || true"; };
+  ```
+
+  The remount to read only fails while updated files are still open, reboot
+  after updates.
 
 ### <a name="accounts">Accounts and access</a>
 
@@ -318,10 +399,8 @@ installing `usbsas-hid`, and keep an SSH access.
   network only, with no password authentication and no root login. Otherwise,
   remove the SSH server.
 - Remove what isn't needed: compilers, debugging tools, unused services.
-- Mount `/tmp`, `/var/tmp` and `/dev/shm` with `nodev,nosuid,noexec` (the
-  `tmp_mounts` check of the [Security
-  indicator](./configuration.md#graphicalinterface) verifies it). A
-  read-only root file system makes persistence even harder.
+- Mount the temporary directories with `nodev,nosuid,noexec`, and if possible
+  the root file system read only (see [File systems](#filesystems)).
 
 ### <a name="network">Network</a>
 
@@ -334,6 +413,22 @@ analyzer, it's connected to a network: limit what it can reach.
   mirror, log server).
 - Only trust your own certificate authority, see [certificates](./pki.md).
 - If the station doesn't need the network, don't connect it.
+
+<a name="wireless">**Wi-Fi and Bluetooth**</a>: the station mustn't be
+reachable without a cable. The `wireless` check of the Security indicator
+fails as long as a Wi-Fi interface or a Bluetooth adapter exists: turning the
+radio off (`rfkill`, NetworkManager) isn't enough.
+
+- Disable them in the firmware, or remove the card if it's removable.
+- Otherwise, the `usbsas-server` package prevents their kernel modules from
+  loading (`cfg80211`, on which every Wi-Fi driver depends, and `bluetooth`,
+  see [Kernel modules](#modules)): reboot after installing it.
+
+- Check that `ls -d /sys/class/net/*/wireless /sys/class/bluetooth/*` doesn't
+  list anything.
+
+The `net/<interface>` checks verify the opposite for the interfaces the station
+needs: that they are up and have an address.
 
 ### <a name="updates">Updates and logs</a>
 
