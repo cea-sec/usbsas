@@ -1866,11 +1866,15 @@ fn health_net() {
         });
         let addresses: Vec<std::net::IpAddr> =
             addresses.iter().map(|addr| addr.parse().unwrap()).collect();
-        let checks = health::checks_with_addresses(&config, root.path(), &|name| {
+        let addresses = |name: &str| {
             assert_eq!(name, interface);
             addresses.clone()
-        })
-        .unwrap();
+        };
+        let probes = health::Probes {
+            addresses: &addresses,
+            space: &|_| panic!("no space needed"),
+        };
+        let checks = health::checks_with(&config, root.path(), &probes).unwrap();
         assert_eq!(checks.len(), 1);
         let check = &checks[0];
         // orange when listed in warning
@@ -1909,6 +1913,81 @@ fn health_net() {
         problems("tun0", &["10.8.0.2"]),
         Some(vec!["tun0 is down (operstate: unknown)".to_string()])
     );
+}
+
+#[test]
+fn health_free_space() {
+    let root = Path::new("/root");
+    let problems = |out_directory: &str, space: std::io::Result<health::Space>| {
+        let mut config =
+            conf_parse(&format!("out_directory = \"{out_directory}\"\n[health]")).unwrap();
+        config.health.as_mut().unwrap().warning = Some(vec![HealthCheck::FreeSpace]);
+        let space = |path: &Path| {
+            // the out_directory of the configuration, under root
+            assert_eq!(path, root.join(out_directory.trim_start_matches('/')));
+            match &space {
+                Ok(space) => Ok(*space),
+                Err(err) => Err(std::io::Error::new(err.kind(), err.to_string())),
+            }
+        };
+        let probes = health::Probes {
+            addresses: &|_| panic!("no address needed"),
+            space: &space,
+        };
+        let checks = health::checks_with(&config, root, &probes).unwrap();
+        assert_eq!(checks.len(), 1);
+        let failed = checks[0].level != health::Level::Ok;
+        assert_eq!(failed, checks[0].level == health::Level::Warning);
+        failed.then(|| checks[0].details.clone())
+    };
+    let space = |available, total| Ok(health::Space { available, total });
+    const GIB: u64 = 1 << 30;
+    // at least 20% available
+    assert_eq!(
+        problems("/var/lib/usbsas", space(20 * GIB, 100 * GIB)),
+        None
+    );
+    assert_eq!(
+        problems("/var/lib/usbsas", space(100 * GIB, 100 * GIB)),
+        None
+    );
+    assert_eq!(
+        problems("/var/lib/usbsas", space(19 * GIB, 100 * GIB)),
+        Some(vec![
+            "/root/var/lib/usbsas: 19.0 GiB available out of 100.0 GiB (19%, 20% expected)"
+                .to_string()
+        ])
+    );
+    // no overflow with huge file systems
+    assert_eq!(problems("/data", space(u64::MAX / 4, u64::MAX)), None);
+    assert!(problems("/data", space(u64::MAX / 6, u64::MAX)).is_some());
+    assert_eq!(
+        problems(
+            "/missing",
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "not found"
+            ))
+        ),
+        Some(vec!["/root/missing: not found".to_string()])
+    );
+}
+
+#[test]
+fn health_free_space_real() {
+    // the actual file system of a temporary directory can be measured
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut config = conf_parse(&format!(
+        "out_directory = \"{}\"\n[health]\nwarning = [\"free_space\"]",
+        dir.path().display()
+    ))
+    .unwrap();
+    let checks = health::checks(&config, Path::new("/")).unwrap();
+    assert_eq!(checks[0].check, HealthCheck::FreeSpace);
+    // missing directory
+    config.out_directory = dir.path().join("missing").display().to_string();
+    let checks = health::checks(&config, Path::new("/")).unwrap();
+    assert_eq!(checks[0].level, health::Level::Warning);
 }
 
 #[test]

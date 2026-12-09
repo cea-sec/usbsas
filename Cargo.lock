@@ -5793,6 +5793,7 @@ dependencies = [
  "image",
  "libc",
  "log",
+ "nix 0.32.0",
  "serde_json",
  "smol",
  "sysinfo",

@@ -419,6 +419,7 @@ section is present and both lists are unset, the defaults apply.
 | `kernel_sysctl` | warning | `kernel.kptr_restrict = 2`, `kernel.dmesg_restrict = 1`, `kernel.unprivileged_bpf_disabled = 1` or `2`, `kernel.yama.ptrace_scope = 2` or `3`, `kernel.kexec_load_disabled = 1`, `kernel.sysrq = 0` (see [Kernel](./kiosk.md#kernel)). The BPF, kexec and SysRq ones may be missing if the kernel is built without these features |
 | `dma` | warning | An IOMMU is enabled (`/sys/class/iommu` isn't empty) and no Thunderbolt domain has the `none` security level. An IOMMU in passthrough mode (`iommu=pt`) isn't detected (see [DMA protection](./kiosk.md#dma)) |
 | `wireless` | warning | The station has no Wi-Fi interface and no Bluetooth adapter (see [Wi-Fi and Bluetooth](./kiosk.md#wireless)) |
+| `free_space` | warning | At least 20 % of the file system of `out_directory` (see [General](#general)) is available to unprivileged users, the space reserved for root aside. Transfers need about twice the size of the transferred files there (see [Working directory](#system)) |
 | `net/<interface>` | none | The network interface (`net/eth0` for `eth0`) is up and has an IP address, link-local ones aside: network destinations, the network source and the analyzer can be reached through it. An interface without link state (`operstate` `unknown`) is up if it is administratively up |
 
 The checks are done once, when the interface starts.

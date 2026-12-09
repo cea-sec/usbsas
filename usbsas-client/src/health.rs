@@ -86,6 +86,7 @@ pub(crate) fn id(check: &HealthCheck) -> &'static str {
         HealthCheck::KernelSysctl => "kernel_sysctl",
         HealthCheck::Dma => "dma",
         HealthCheck::Wireless => "wireless",
+        HealthCheck::FreeSpace => "free_space",
         HealthCheck::Net(_) => "net",
     }
 }
@@ -123,7 +124,41 @@ pub(crate) fn overall(checks: &[Check]) -> Level {
 /// Run the checks of the configuration, reading the system files under
 /// `root` (`/` except in tests). `None` if the health indicator isn't enabled.
 pub(crate) fn checks(config: &Config, root: &Path) -> Option<Vec<Check>> {
-    checks_with_addresses(config, root, &interface_addresses)
+    checks_with(
+        config,
+        root,
+        &Probes {
+            addresses: &interface_addresses,
+            space: &file_system_space,
+        },
+    )
+}
+
+/// What the checks get from system calls rather than files, replaced in tests.
+pub(crate) struct Probes<'a> {
+    /// IP addresses of a network interface
+    pub addresses: &'a dyn Fn(&str) -> Vec<IpAddr>,
+    /// Space of the file system of a path
+    pub space: &'a dyn Fn(&Path) -> io::Result<Space>,
+}
+
+/// Space of a file system, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Space {
+    /// Available to unprivileged users
+    pub available: u64,
+    pub total: u64,
+}
+
+/// Space of the file system of `path`.
+fn file_system_space(path: &Path) -> io::Result<Space> {
+    let stats = nix::sys::statvfs::statvfs(path)?;
+    Ok(Space {
+        available: stats
+            .fragment_size()
+            .saturating_mul(stats.blocks_available()),
+        total: stats.fragment_size().saturating_mul(stats.blocks()),
+    })
 }
 
 /// IP addresses of the network interface `interface`, empty if it doesn't
@@ -143,13 +178,8 @@ fn interface_addresses(interface: &str) -> Vec<IpAddr> {
         .collect()
 }
 
-/// `checks`, with the IP addresses of the network interfaces given by
-/// `addresses`.
-pub(crate) fn checks_with_addresses(
-    config: &Config,
-    root: &Path,
-    addresses: &dyn Fn(&str) -> Vec<IpAddr>,
-) -> Option<Vec<Check>> {
+/// `checks`, with the system calls done by `probes`.
+pub(crate) fn checks_with(config: &Config, root: &Path, probes: &Probes) -> Option<Vec<Check>> {
     let health = config.health.as_ref()?;
     let danger = health
         .danger()
@@ -187,8 +217,12 @@ pub(crate) fn checks_with_addresses(
                     HealthCheck::KernelSysctl => problems(kernel_sysctl(root)),
                     HealthCheck::Dma => problems(dma(root)),
                     HealthCheck::Wireless => problems(wireless(root)),
+                    HealthCheck::FreeSpace => free_space(
+                        &root.join(config.out_directory.trim_start_matches('/')),
+                        probes.space,
+                    ),
                     HealthCheck::Net(interface) => {
-                        problems(net(root, interface, &addresses(interface)))
+                        problems(net(root, interface, &(probes.addresses)(interface)))
                     }
                 };
                 let (level, details) = match outcome {
@@ -537,6 +571,30 @@ fn wireless(root: &Path) -> Vec<String> {
                 .map(|adapter| format!("Bluetooth adapter {adapter}")),
         )
         .collect()
+}
+
+/// Minimum available space in `out_directory`, in percent of its file system.
+pub(crate) const FREE_SPACE_PERCENT: u64 = 20;
+
+/// Whether at least `FREE_SPACE_PERCENT` % of the file system of `dir` (the
+/// working directory of usbsas) is available, its space being given by
+/// `space`.
+fn free_space(dir: &Path, space: &dyn Fn(&Path) -> io::Result<Space>) -> Result<(), Vec<String>> {
+    let Space { available, total } = match space(dir) {
+        Ok(space) => space,
+        Err(err) => return Err(vec![format!("{}: {err}", dir.display())]),
+    };
+    // u128: no overflow
+    if u128::from(available) * 100 >= u128::from(total) * u128::from(FREE_SPACE_PERCENT) {
+        return Ok(());
+    }
+    Err(vec![format!(
+        "{}: {} available out of {} ({}%, {FREE_SPACE_PERCENT}% expected)",
+        dir.display(),
+        bytesize::ByteSize(available),
+        bytesize::ByteSize(total),
+        u128::from(available) * 100 / u128::from(total.max(1)),
+    )])
 }
 
 /// Problems of the network interface `interface`, whose IP addresses are

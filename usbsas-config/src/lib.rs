@@ -126,6 +126,8 @@ pub enum HealthCheck {
     Dma,
     /// No Wi-Fi interface nor Bluetooth adapter
     Wireless,
+    /// At least 20 % of the file system of `out_directory` is available
+    FreeSpace,
     /// The network interface is up and has an IP address (`net/<interface>`),
     /// never done by default
     Net(String),
@@ -162,6 +164,7 @@ impl TryFrom<String> for HealthCheck {
             "kernel_sysctl" => HealthCheck::KernelSysctl,
             "dma" => HealthCheck::Dma,
             "wireless" => HealthCheck::Wireless,
+            "free_space" => HealthCheck::FreeSpace,
             _ => return Err(format!("unknown health check `{name}`")),
         })
     }
@@ -183,6 +186,7 @@ impl HealthCheck {
         HealthCheck::KernelSysctl,
         HealthCheck::Dma,
         HealthCheck::Wireless,
+        HealthCheck::FreeSpace,
     ];
 
     /// Checks in `warning` by default: the others are in `danger`.
@@ -196,6 +200,7 @@ impl HealthCheck {
         HealthCheck::KernelSysctl,
         HealthCheck::Dma,
         HealthCheck::Wireless,
+        HealthCheck::FreeSpace,
     ];
 }
 
