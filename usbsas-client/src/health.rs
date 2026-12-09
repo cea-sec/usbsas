@@ -54,6 +54,7 @@ pub(crate) fn id(check: HealthCheck) -> &'static str {
         HealthCheck::Uki => "uki",
         HealthCheck::Lockdown => "lockdown",
         HealthCheck::HidPorts => "hid_ports",
+        HealthCheck::UsbPorts => "usb_ports",
     }
 }
 
@@ -113,6 +114,7 @@ pub(crate) fn checks(config: &Config, root: &Path) -> Option<Vec<Check>> {
                     HealthCheck::Uki => flag(efivar(root, "StubInfo", SYSTEMD_GUID).is_ok()),
                     HealthCheck::Lockdown => flag(lockdown(root)),
                     HealthCheck::HidPorts => flag(hid_ports_restricted(config)),
+                    HealthCheck::UsbPorts => usb_ports_restricted(config),
                 };
                 let (level, details) = match outcome {
                     Ok(()) => (Level::Ok, vec![]),
@@ -233,4 +235,29 @@ fn hid_ports_restricted(config: &Config) -> bool {
         .usb_port_accesses
         .as_ref()
         .is_some_and(|ports| ports.ports_hid.is_some())
+}
+
+/// Whether sources and destinations are only accepted on some USB ports, the
+/// unset lists (`ports_src`, `ports_dst`) otherwise.
+fn usb_ports_restricted(config: &Config) -> Result<(), Vec<String>> {
+    let ports = config.usb_port_accesses.as_ref();
+    let missing: Vec<String> = [
+        (
+            "ports_src",
+            ports.and_then(|ports| ports.ports_src.as_ref()),
+        ),
+        (
+            "ports_dst",
+            ports.and_then(|ports| ports.ports_dst.as_ref()),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, list)| list.is_none())
+    .map(|(name, _)| format!("usb_port_accesses.{name}"))
+    .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(missing)
+    }
 }

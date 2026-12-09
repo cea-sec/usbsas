@@ -120,6 +120,9 @@
     "health_hid_ports": "USB ports of mice and touch screens",
     "health_hid_ports_ok": "Mice and touch screens are only accepted on dedicated USB ports.",
     "health_hid_ports_nok": "Mice and touch screens are accepted on every USB port (ports_hid isn't set in the configuration).",
+    "health_usb_ports": "USB ports of sources and destinations",
+    "health_usb_ports_ok": "Source and destination devices are only accepted on dedicated USB ports.",
+    "health_usb_ports_nok": "Source or destination devices are accepted on every USB port, these lists aren't set in the configuration:",
     "health_warning": "Some recommended protections are missing: tell your administrator.",
     "health_contact": "The station isn't configured as recommended: contact your administrator."
 }

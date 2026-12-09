@@ -111,6 +111,8 @@ pub enum HealthCheck {
     Lockdown,
     /// `usb_port_accesses.ports_hid` is set
     HidPorts,
+    /// `usb_port_accesses.ports_src` and `usb_port_accesses.ports_dst` are set
+    UsbPorts,
 }
 
 impl HealthCheck {
@@ -122,10 +124,16 @@ impl HealthCheck {
         HealthCheck::Uki,
         HealthCheck::Lockdown,
         HealthCheck::HidPorts,
+        HealthCheck::UsbPorts,
     ];
 
     /// Checks in `warning` by default: the others are in `danger`.
-    pub const WARNING: &[HealthCheck] = &[HealthCheck::CustomKeys, HealthCheck::Uki];
+    pub const WARNING: &[HealthCheck] = &[
+        HealthCheck::CustomKeys,
+        HealthCheck::Uki,
+        HealthCheck::HidPorts,
+        HealthCheck::UsbPorts,
+    ];
 }
 
 /// Health indicator of the client (`[health]`).

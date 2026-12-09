@@ -410,6 +410,7 @@ section is present and both lists are unset, the defaults apply.
 | `uki` | warning | The station booted a unified kernel image with systemd-stub (`StubInfo` EFI variable). Stations locking the command line with a bootloader password instead can't be checked: leave this check out |
 | `lockdown` | danger | The kernel lockdown is in `integrity` or `confidentiality` mode |
 | `hid_ports` | danger | `ports_hid` is set in [`[usb_port_accesses]`](#usbport), an empty list included |
+| `usb_ports` | warning | `ports_src` and `ports_dst` are set in [`[usb_port_accesses]`](#usbport), empty lists included |
 
 The checks are done once, when the interface starts.
 

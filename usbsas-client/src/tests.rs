@@ -1508,6 +1508,41 @@ fn health_hid_ports() {
     }
 }
 
+#[test]
+fn health_usb_ports() {
+    let missing = |config: &str| {
+        let result = health_result(config, Path::new("/nonexistent"), HealthCheck::UsbPorts);
+        (result.level != health::Level::Ok).then_some(result.details)
+    };
+    let both = vec![
+        "usb_port_accesses.ports_src".to_string(),
+        "usb_port_accesses.ports_dst".to_string(),
+    ];
+    assert_eq!(missing(""), Some(both.clone()));
+    // only HID devices restricted
+    assert_eq!(
+        missing("[usb_port_accesses]\nports_hid = [[3, 3]]"),
+        Some(both)
+    );
+    assert_eq!(
+        missing("[usb_port_accesses]\nports_src = [[1, 2]]"),
+        Some(vec!["usb_port_accesses.ports_dst".to_string()])
+    );
+    assert_eq!(
+        missing("[usb_port_accesses]\nports_dst = [[4, 3]]"),
+        Some(vec!["usb_port_accesses.ports_src".to_string()])
+    );
+    assert_eq!(
+        missing("[usb_port_accesses]\nports_src = [[1, 2]]\nports_dst = [[4, 3]]"),
+        None
+    );
+    // empty lists reject every device: restricted too
+    assert_eq!(
+        missing("[usb_port_accesses]\nports_src = []\nports_dst = []"),
+        None
+    );
+}
+
 /// Checks done by the client with the configuration `config`.
 fn health_checks(config: &str) -> Option<Vec<HealthCheck>> {
     let gui = GUI::build(

@@ -120,6 +120,9 @@
     "health_hid_ports": "Ports USB des souris et écrans tactiles",
     "health_hid_ports_ok": "Les souris et écrans tactiles ne sont acceptés que sur des ports USB dédiés.",
     "health_hid_ports_nok": "Les souris et écrans tactiles sont acceptés sur tous les ports USB (ports_hid n'est pas défini dans la configuration).",
+    "health_usb_ports": "Ports USB des sources et destinations",
+    "health_usb_ports_ok": "Les périphériques source et destination ne sont acceptés que sur des ports USB dédiés.",
+    "health_usb_ports_nok": "Des périphériques source ou destination sont acceptés sur tous les ports USB, ces listes ne sont pas définies dans la configuration :",
     "health_warning": "Certaines protections recommandées sont absentes : prévenez votre administrateur.",
     "health_contact": "La station n'est pas configurée comme recommandé : contactez votre administrateur."
 }
