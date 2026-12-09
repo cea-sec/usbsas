@@ -92,9 +92,10 @@ The usbsas server and its processes (in `/usr/libexec`), the configuration
 file (`/etc/usbsas/config.toml`) and the `usbsas-server` systemd service.
 
 When installed, it creates the `usbsas` user, which runs the server, installs a
-udev rule giving this user the ownership of USB mass storage devices, and a
+udev rule giving this user the ownership of USB mass storage devices, a
 modprobe configuration preventing the `usb_storage` and `uas` modules from
-loading.
+loading, as well as the drivers of other USB devices a station doesn't need
+(see [Kernel modules](#modules)), and the [kernel hardening sysctls](#kernel), applied at the next boot.
 
 #### <a name="debkiosk">usbsas-kiosk</a>
 
@@ -174,27 +175,35 @@ The station boots to the usbsas interface.
 
 ## <a name="modules">Kernel modules</a>
 
-The kernel must leave USB devices to usbsas. The packages already prevent these
-modules from loading:
+The kernel must leave USB devices to usbsas, and refuse every other kind of
+USB device a malicious device could pretend to be. The packages prevent these
+modules from loading (`install <module> /bin/false`, which also blocks the
+modules depending on them):
 
-- `usb_storage` and `uas` (`usbsas-server`): mass storage,
-- the HID, mouse and keyboard drivers (`usbsas-hid`).
+- `usbsas-server` (`/etc/modprobe.d/usbsas.conf`):
+  - mass storage: `usb_storage`, `uas`,
+  - network adapters and modems: `usbnet` (and so `cdc_ether`, `cdc_ncm`,
+    `rndis_host`, `asix`, `ax88179_178a`, `qmi_wwan`...), `r8152`, `lan78xx`,
+    `ipheth`, `cdc_wdm`,
+  - serial adapters and modems: `usbserial`, `ftdi_sio`, `pl2303`, `cp210x`,
+    `ch341`, `option`, `cdc_acm`,
+  - audio and video: `snd_usb_audio`, `uvcvideo`, `gspca_main`,
+  - printers and instruments: `usblp`, `usbtmc`,
+  - USB/IP: `usbip_core`,
+  - Wi-Fi and Bluetooth, internal adapters included: `cfg80211`, `mac80211`,
+    `bluetooth`, `btusb`,
+- `usbsas-hid`: the HID, mouse and keyboard drivers.
 
 The packages update the initramfs so that these modules can't be loaded early
-at boot either.
+at boot either. If the station needs one of them, for instance a USB Ethernet
+adapter or a USB-C dock (`r8152`, `usbnet`), remove its line from
+`/etc/modprobe.d/usbsas.conf` (the package keeps your changes) and run
+`update-initramfs -u`.
 
-The station should also refuse every other kind of USB device a malicious
-device could pretend to be. Prevent the modules of USB classes the station
-doesn't need from loading, the same way (`install <module> /bin/false` in a
-file of `/etc/modprobe.d/`), for instance:
-
-- network: `usbnet`, `cdc_ether`, `cdc_ncm`, `rndis_host`, `r8152`, `ax88179_178a`,
-- serial and modems: `cdc_acm`, `usbserial` and its drivers,
-- audio and video: `snd_usb_audio`, `uvcvideo`,
-- Bluetooth: `btusb`,
-- printers: `usblp`,
-- file systems the station doesn't use: `vfat`, `exfat`, `ntfs3`, `hfsplus`,
-  `udf`, `isofs`... (usbsas never mounts file systems).
+Block the other modules the station doesn't need the same way, in a file of
+`/etc/modprobe.d/`, for instance the file systems it doesn't use: `vfat`,
+`exfat`, `ntfs3`, `hfsplus`, `udf`, `isofs`... (usbsas never mounts file
+systems).
 
 A **custom kernel** built without these drivers, or without loadable module
 support, is even better. Otherwise, once the system has booted, module loading
@@ -270,9 +279,30 @@ installing `usbsas-hid`, and keep an SSH access.
 - **Disable module loading** after boot (`kernel.modules_disabled = 1` with
   sysctl, once every needed module is loaded, including `uinput`), or use a
   kernel without module support.
-- Apply the usual hardening settings, for instance: sysctl: `kernel.kptr_restrict = 2`, `kernel.dmesg_restrict = 1`,
-    `kernel.unprivileged_bpf_disabled = 1`, `kernel.yama.ptrace_scope = 2`,
-    `kernel.kexec_load_disabled = 1`, `kernel.sysrq = 0`,
+- Apply the usual **hardening sysctls**. The `usbsas-server` package installs
+  them in `/etc/sysctl.d/90-usbsas.conf`, read at boot:
+
+  ```
+  # hide kernel addresses and the kernel log from unprivileged users
+  kernel.kptr_restrict = 2
+  kernel.dmesg_restrict = 1
+  # no BPF for unprivileged users
+  kernel.unprivileged_bpf_disabled = 1
+  # only root can trace processes (3: nobody, until the next reboot)
+  kernel.yama.ptrace_scope = 2
+  # no kexec: the running kernel can't be replaced without rebooting
+  kernel.kexec_load_disabled = 1
+  # no magic SysRq keys
+  kernel.sysrq = 0
+  ```
+
+  The package doesn't apply them when it's installed: reboot, or run `sysctl
+  --system`, and check them with `sysctl kernel.kptr_restrict
+  kernel.dmesg_restrict ...`. `kexec_load_disabled` can't be set back to 0 until
+  the next reboot. To change one of them, edit this file (the package keeps
+  your changes) or override it in a file read after it, such as
+  `/etc/sysctl.d/99-local.conf`. The BPF, kexec and SysRq sysctls don't exist
+  if the kernel is built without these features, which is fine.
 
 ### <a name="accounts">Accounts and access</a>
 
