@@ -19,6 +19,7 @@ const GLOBAL_GUID: &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c";
 pub(crate) fn id(check: HealthCheck) -> &'static str {
     match check {
         HealthCheck::SecureBoot => "secure_boot",
+        HealthCheck::SetupMode => "setup_mode",
     }
 }
 
@@ -73,6 +74,7 @@ pub(crate) fn checks(config: &Config, root: &Path) -> Option<Vec<Check>> {
                     HealthCheck::SecureBoot => {
                         flag(efivar_flag(root, "SecureBoot", GLOBAL_GUID, 1))
                     }
+                    HealthCheck::SetupMode => flag(efivar_flag(root, "SetupMode", GLOBAL_GUID, 0)),
                 };
                 let (level, details) = match outcome {
                     Ok(()) => (Level::Ok, vec![]),

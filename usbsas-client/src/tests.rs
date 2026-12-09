@@ -1344,31 +1344,30 @@ fn write_efivar(root: &Path, name: &str, value: &[u8]) {
 }
 
 const SECURE_BOOT: &str = "SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c";
+const SETUP_MODE: &str = "SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c";
 
 #[test]
 fn health_efi_flags() {
-    let check = HealthCheck::SecureBoot;
-    let dir = tempfile::TempDir::new().unwrap();
-    // no EFI (legacy boot)
-    assert!(!health_check("", dir.path(), check));
-    for (value, ok) in [
-        (&[1][..], true),
-        (&[0], false),
-        (&[], false),
-        (&[1, 0], false),
+    for (check, var, expected) in [
+        (HealthCheck::SecureBoot, SECURE_BOOT, 1),
+        (HealthCheck::SetupMode, SETUP_MODE, 0),
     ] {
-        write_efivar(dir.path(), SECURE_BOOT, value);
-        assert_eq!(health_check("", dir.path(), check), ok, "{value:?}");
+        let dir = tempfile::TempDir::new().unwrap();
+        // no EFI (legacy boot)
+        assert!(!health_check("", dir.path(), check));
+        for (value, ok) in [
+            (&[expected][..], true),
+            (&[1 - expected], false),
+            (&[], false),
+            (&[expected, 0], false),
+        ] {
+            write_efivar(dir.path(), var, value);
+            assert_eq!(health_check("", dir.path(), check), ok, "{var} {value:?}");
+        }
+        // shorter than the attributes
+        fs::write(dir.path().join("sys/firmware/efi/efivars").join(var), [7]).unwrap();
+        assert!(!health_check("", dir.path(), check));
     }
-    // shorter than the attributes
-    fs::write(
-        dir.path()
-            .join("sys/firmware/efi/efivars")
-            .join(SECURE_BOOT),
-        [7],
-    )
-    .unwrap();
-    assert!(!health_check("", dir.path(), check));
 }
 
 /// Checks done by the client with the configuration `config`.
@@ -1392,9 +1391,14 @@ fn health_config() {
     let checks = health_checks("[health]").unwrap();
     assert_eq!(checks.len(), HealthCheck::ALL.len());
     assert!(HealthCheck::ALL.iter().all(|check| checks.contains(check)));
+    // only the configured checks, the danger ones first, in their order
     assert_eq!(
-        health_checks("[health]\nwarning = [\"secure_boot\"]"),
-        Some(vec![HealthCheck::SecureBoot])
+        health_checks("[health]\nwarning = [\"secure_boot\"]\ndanger = [\"setup_mode\"]"),
+        Some(vec![HealthCheck::SetupMode, HealthCheck::SecureBoot])
+    );
+    assert_eq!(
+        health_checks("[health]\ndanger = [\"setup_mode\"]"),
+        Some(vec![HealthCheck::SetupMode])
     );
 }
 
@@ -1406,20 +1410,32 @@ fn health_levels() {
         let levels: Vec<_> = checks.iter().map(|check| check.level).collect();
         (levels, health::overall(&checks))
     };
-    let danger = "[health]\ndanger = [\"secure_boot\"]";
-    let warning = "[health]\nwarning = [\"secure_boot\"]";
+    let config = "[health]\ndanger = [\"secure_boot\"]\nwarning = [\"setup_mode\"]";
+    // both fail
     assert_eq!(
-        levels(danger),
-        (vec![health::Level::Danger], health::Level::Danger)
+        levels(config),
+        (
+            vec![health::Level::Danger, health::Level::Warning],
+            health::Level::Danger
+        )
     );
-    assert_eq!(
-        levels(warning),
-        (vec![health::Level::Warning], health::Level::Warning)
-    );
+    // only the warning fails
     write_efivar(root.path(), SECURE_BOOT, &[1]);
-    for config in [danger, warning] {
-        assert_eq!(levels(config), (vec![health::Level::Ok], health::Level::Ok));
-    }
+    assert_eq!(
+        levels(config),
+        (
+            vec![health::Level::Ok, health::Level::Warning],
+            health::Level::Warning
+        )
+    );
+    write_efivar(root.path(), SETUP_MODE, &[0]);
+    assert_eq!(
+        levels(config),
+        (
+            vec![health::Level::Ok, health::Level::Ok],
+            health::Level::Ok
+        )
+    );
     assert_eq!(health::overall(&[]), health::Level::Ok);
 }
 

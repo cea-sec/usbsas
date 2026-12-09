@@ -391,7 +391,7 @@ the `[health]` section is set:
 
 ```toml
 [health]
-danger = ["secure_boot"]
+danger = ["secure_boot", "setup_mode"]
 ```
 
 | Option | Default | Description |
@@ -405,6 +405,7 @@ section is present and both lists are unset, the defaults apply.
 | Check | Default list | Passes if |
 |-------|--------------|-----------|
 | `secure_boot` | danger | The station booted with Secure Boot enabled (see [Secure boot](./kiosk.md#secureboot)) |
+| `setup_mode` | danger | Secure Boot isn't in setup mode: a platform key is enrolled, so keys can't be replaced from the operating system |
 
 The checks are done once, when the interface starts.
 

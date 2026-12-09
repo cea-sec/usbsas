@@ -105,6 +105,9 @@
     "health_secure_boot": "Secure Boot",
     "health_secure_boot_ok": "La station a démarré avec Secure Boot : seuls des chargeurs de démarrage et noyaux signés peuvent s'exécuter.",
     "health_secure_boot_nok": "La station n'a pas démarré avec Secure Boot (désactivé, ou démarrage BIOS) : un système modifié pourrait s'exécuter sans que cela soit remarqué.",
+    "health_setup_mode": "Clés Secure Boot",
+    "health_setup_mode_ok": "Les clés Secure Boot sont enrôlées : elles ne peuvent pas être remplacées depuis le système d'exploitation.",
+    "health_setup_mode_nok": "Secure Boot est en mode configuration (setup mode) : n'importe qui peut enrôler ses propres clés et démarrer un système qu'il a signé.",
     "health_warning": "Certaines protections recommandées sont absentes : prévenez votre administrateur.",
     "health_contact": "La station n'est pas configurée comme recommandé : contactez votre administrateur."
 }

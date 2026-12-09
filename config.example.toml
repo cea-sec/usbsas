@@ -44,8 +44,9 @@ out_directory = "/tmp/usbsas"
 # fail, green otherwise, and clicking it details them.
 # one list. Without either list (section present but empty), every check is done
 # - secure_boot: the station booted with Secure Boot enabled
+# - setup_mode: Secure Boot isn't in setup mode (its keys are enrolled)
 #[health]
-#danger = ["secure_boot"]
+#danger = ["secure_boot", "setup_mode"]
 
 # Network URLs (networks, source_network and analyzer):
 # Only https URLs are allowed, with TLS >= 1.3. Plain http (and TLS < 1.3) is

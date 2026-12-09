@@ -101,11 +101,13 @@ pub struct FaqEntry {
 pub enum HealthCheck {
     /// The station booted with Secure Boot enabled
     SecureBoot,
+    /// Secure Boot isn't in setup mode (a platform key is enrolled)
+    SetupMode,
 }
 
 impl HealthCheck {
     /// Every check, in their default order.
-    pub const ALL: &[HealthCheck] = &[HealthCheck::SecureBoot];
+    pub const ALL: &[HealthCheck] = &[HealthCheck::SecureBoot, HealthCheck::SetupMode];
 
     /// Checks in `warning` by default: the others are in `danger`.
     pub const WARNING: &[HealthCheck] = &[];

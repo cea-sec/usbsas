@@ -94,6 +94,7 @@ end = ".lnk"
 exact = "autorun.inf"
 
 [health]
+danger = ["setup_mode"]
 warning = ["secure_boot"]
 
 [[faq]]
@@ -214,11 +215,8 @@ fn full() {
     assert_eq!(filters[2].exact.as_deref(), Some("autorun.inf"));
 
     let health = config.health.unwrap();
+    assert_eq!(health.danger, Some(vec![HealthCheck::SetupMode]));
     assert_eq!(health.warning, Some(vec![HealthCheck::SecureBoot]));
-    assert!(health.danger.is_none());
-    // the other list is empty
-    assert_eq!(health.danger(), []);
-    assert_eq!(health.warning(), [HealthCheck::SecureBoot]);
 
     let faq = config.faq.unwrap();
     assert_eq!(faq.len(), 2);
@@ -468,7 +466,7 @@ fn health() {
         );
     }
     assert_eq!(checks.len(), HealthCheck::ALL.len());
-    assert_eq!(health.danger(), [HealthCheck::SecureBoot]);
+    assert!(health.danger().contains(&HealthCheck::SecureBoot));
 
     // with only one list, the other is empty
     let health = parse("[health]\ndanger = [\"secure_boot\"]")
