@@ -103,14 +103,20 @@ pub enum HealthCheck {
     SecureBoot,
     /// Secure Boot isn't in setup mode (a platform key is enrolled)
     SetupMode,
+    /// No Microsoft certificate in the Secure Boot databases (`db` and `KEK`)
+    CustomKeys,
 }
 
 impl HealthCheck {
     /// Every check, in their default order.
-    pub const ALL: &[HealthCheck] = &[HealthCheck::SecureBoot, HealthCheck::SetupMode];
+    pub const ALL: &[HealthCheck] = &[
+        HealthCheck::SecureBoot,
+        HealthCheck::SetupMode,
+        HealthCheck::CustomKeys,
+    ];
 
     /// Checks in `warning` by default: the others are in `danger`.
-    pub const WARNING: &[HealthCheck] = &[];
+    pub const WARNING: &[HealthCheck] = &[HealthCheck::CustomKeys];
 }
 
 /// Health indicator of the client (`[health]`).

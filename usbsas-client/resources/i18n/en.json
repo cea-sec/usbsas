@@ -108,6 +108,9 @@
     "health_setup_mode": "Secure Boot keys",
     "health_setup_mode_ok": "Secure Boot keys are enrolled: they can't be replaced from the operating system.",
     "health_setup_mode_nok": "Secure Boot is in setup mode: anyone can enroll their own keys and boot a system they signed.",
+    "health_custom_keys": "Custom Secure Boot keys",
+    "health_custom_keys_ok": "Only the keys of your organization are trusted to boot the station.",
+    "health_custom_keys_nok": "The default Microsoft keys are trusted (or the keys can't be read): any system signed by Microsoft, such as another Linux distribution, could boot.",
     "health_warning": "Some recommended protections are missing: tell your administrator.",
     "health_contact": "The station isn't configured as recommended: contact your administrator."
 }

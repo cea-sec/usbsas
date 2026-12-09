@@ -1345,6 +1345,8 @@ fn write_efivar(root: &Path, name: &str, value: &[u8]) {
 
 const SECURE_BOOT: &str = "SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c";
 const SETUP_MODE: &str = "SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c";
+const DB: &str = "db-d719b2cb-3d3a-4596-a3bc-dad00e67656f";
+const KEK: &str = "KEK-8be4df61-93ca-11d2-aa0d-00e098032b8c";
 
 #[test]
 fn health_efi_flags() {
@@ -1367,6 +1369,86 @@ fn health_efi_flags() {
         // shorter than the attributes
         fs::write(dir.path().join("sys/firmware/efi/efivars").join(var), [7]).unwrap();
         assert!(!health_check("", dir.path(), check));
+    }
+}
+
+/// EFI signature list of type `sig_type` with `sigs` (owner, data), the data
+/// being of the same size.
+fn signature_list(sig_type: [u8; 16], sigs: &[([u8; 16], &[u8])]) -> Vec<u8> {
+    let sig_size = 16 + sigs.first().map_or(0, |(_, data)| data.len());
+    let header = b"hdr";
+    let mut list = sig_type.to_vec();
+    list.extend(((28 + header.len() + sigs.len() * sig_size) as u32).to_le_bytes());
+    list.extend((header.len() as u32).to_le_bytes());
+    list.extend((sig_size as u32).to_le_bytes());
+    list.extend(header);
+    for (owner, data) in sigs {
+        list.extend(owner);
+        list.extend(*data);
+    }
+    list
+}
+
+#[test]
+fn health_custom_keys() {
+    // stored GUIDs: EFI_CERT_X509_GUID, EFI_CERT_SHA256_GUID, Microsoft's owner
+    const X509: [u8; 16] = *b"\xa1\x59\xc0\xa5\xe4\x94\xa7\x4a\x87\xb5\xab\x15\x5c\x2b\xf0\x72";
+    const SHA256: [u8; 16] = *b"\x26\x16\xc4\xc1\x4c\x50\x92\x40\xac\xa9\x41\xf9\x36\x93\x43\x28";
+    const MICROSOFT: [u8; 16] =
+        *b"\xbd\x9a\xfa\x77\x59\x03\x32\x4d\xbd\x60\x28\xf4\xe7\x8f\x78\x4b";
+    const OWN: [u8; 16] = [0x42; 16];
+    let own_cert = signature_list(X509, &[(OWN, b"CN=Our CA, O=Org ")]);
+    let check = |db: &[u8], kek: &[u8]| {
+        let dir = tempfile::TempDir::new().unwrap();
+        write_efivar(dir.path(), DB, db);
+        write_efivar(dir.path(), KEK, kek);
+        health_check("", dir.path(), HealthCheck::CustomKeys)
+    };
+
+    // no EFI, or no db / KEK
+    let dir = tempfile::TempDir::new().unwrap();
+    assert!(!health_check("", dir.path(), HealthCheck::CustomKeys));
+    write_efivar(dir.path(), DB, &own_cert);
+    assert!(!health_check("", dir.path(), HealthCheck::CustomKeys));
+
+    assert!(check(&own_cert, &own_cert));
+    // several lists, hashes (even owned by Microsoft) aren't certificates
+    let hashes = signature_list(SHA256, &[(MICROSOFT, &[0; 32]), (OWN, &[1; 32])]);
+    assert!(check(
+        &[own_cert.clone(), hashes.clone()].concat(),
+        &own_cert
+    ));
+    // empty databases
+    assert!(check(&[], &[]));
+
+    // Microsoft certificates, by owner or by subject
+    let ms_owner = signature_list(
+        X509,
+        &[
+            (OWN, b"CN=Our CA, O=Org "),
+            (MICROSOFT, b"CN=A CA, O=Corp.  "),
+        ],
+    );
+    let ms_subject = signature_list(X509, &[(OWN, b"O=Microsoft Corporation")]);
+    for ms in [&ms_owner, &ms_subject] {
+        assert!(!check(&[hashes.clone(), ms.clone()].concat(), &own_cert));
+        assert!(!check(&own_cert, ms));
+    }
+
+    // malformed lists
+    for db in [
+        own_cert[..own_cert.len() - 1].to_vec(),
+        [own_cert.clone(), vec![0; 10]].concat(),
+        // list size smaller than the header
+        [&own_cert[..16], &[0; 12][..]].concat(),
+        // signature size not dividing the signatures
+        signature_list(X509, &[(OWN, b"ab"), (OWN, b"cd")])
+            .into_iter()
+            .enumerate()
+            .map(|(i, b)| if i == 24 { b + 1 } else { b })
+            .collect(),
+    ] {
+        assert!(!check(&db, &own_cert), "{db:?}");
     }
 }
 
@@ -1410,7 +1492,7 @@ fn health_levels() {
         let levels: Vec<_> = checks.iter().map(|check| check.level).collect();
         (levels, health::overall(&checks))
     };
-    let config = "[health]\ndanger = [\"secure_boot\"]\nwarning = [\"setup_mode\"]";
+    let config = "[health]\ndanger = [\"secure_boot\"]\nwarning = [\"custom_keys\"]";
     // both fail
     assert_eq!(
         levels(config),
@@ -1428,7 +1510,9 @@ fn health_levels() {
             health::Level::Warning
         )
     );
-    write_efivar(root.path(), SETUP_MODE, &[0]);
+    // empty Secure Boot databases
+    write_efivar(root.path(), DB, &[]);
+    write_efivar(root.path(), KEK, &[]);
     assert_eq!(
         levels(config),
         (

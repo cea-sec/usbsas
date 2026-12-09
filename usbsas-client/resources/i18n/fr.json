@@ -108,6 +108,9 @@
     "health_setup_mode": "Clés Secure Boot",
     "health_setup_mode_ok": "Les clés Secure Boot sont enrôlées : elles ne peuvent pas être remplacées depuis le système d'exploitation.",
     "health_setup_mode_nok": "Secure Boot est en mode configuration (setup mode) : n'importe qui peut enrôler ses propres clés et démarrer un système qu'il a signé.",
+    "health_custom_keys": "Clés Secure Boot personnalisées",
+    "health_custom_keys_ok": "Seules les clés de votre organisation sont autorisées à démarrer la station.",
+    "health_custom_keys_nok": "Les clés Microsoft par défaut sont autorisées (ou les clés ne peuvent pas être lues) : tout système signé par Microsoft, comme une autre distribution Linux, pourrait démarrer.",
     "health_warning": "Certaines protections recommandées sont absentes : prévenez votre administrateur.",
     "health_contact": "La station n'est pas configurée comme recommandé : contactez votre administrateur."
 }
