@@ -126,6 +126,9 @@
     "health_disk_encryption": "Chiffrement du disque",
     "health_disk_encryption_ok": "Le disque système est chiffré : il ne peut pas être lu ni modifié sans démarrer la station.",
     "health_disk_encryption_nok": "Le disque système n'est pas chiffré : quiconque accède au disque peut lire ou modifier le système.",
+    "health_tmp_mounts": "Répertoires temporaires",
+    "health_tmp_mounts_ok": "Les programmes, périphériques et programmes privilégiés ne peuvent pas être utilisés depuis les répertoires temporaires.",
+    "health_tmp_mounts_nok": "Certains répertoires temporaires permettent d'utiliser des programmes, périphériques ou programmes privilégiés :",
     "health_warning": "Certaines protections recommandées sont absentes : prévenez votre administrateur.",
     "health_contact": "La station n'est pas configurée comme recommandé : contactez votre administrateur."
 }

@@ -115,6 +115,8 @@ pub enum HealthCheck {
     UsbPorts,
     /// The root file system is on an encrypted (dm-crypt) device
     DiskEncryption,
+    /// `/tmp`, `/var/tmp` and `/dev/shm` are mounted `nodev,nosuid,noexec`
+    TmpMounts,
 }
 
 impl HealthCheck {
@@ -128,6 +130,7 @@ impl HealthCheck {
         HealthCheck::HidPorts,
         HealthCheck::UsbPorts,
         HealthCheck::DiskEncryption,
+        HealthCheck::TmpMounts,
     ];
 
     /// Checks in `warning` by default: the others are in `danger`.
@@ -136,6 +139,7 @@ impl HealthCheck {
         HealthCheck::Uki,
         HealthCheck::HidPorts,
         HealthCheck::UsbPorts,
+        HealthCheck::TmpMounts,
     ];
 }
 

@@ -18,6 +18,11 @@ const LOCKDOWN: &str = "sys/kernel/security/lockdown";
 /// Mounts seen by the client, relative to the root directory.
 const MOUNTINFO: &str = "proc/self/mountinfo";
 
+/// Mount points that shouldn't allow devices, setuid and executables.
+const TMP_DIRS: &[&str] = &["/tmp", "/var/tmp", "/dev/shm"];
+/// Options expected on `TMP_DIRS`.
+const TMP_OPTIONS: &[&str] = &["nodev", "nosuid", "noexec"];
+
 /// GUID of the global EFI variables (`SecureBoot`, `SetupMode`, `KEK`...).
 const GLOBAL_GUID: &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c";
 /// GUID of the `db` EFI variable (EFI_IMAGE_SECURITY_DATABASE_GUID).
@@ -61,6 +66,7 @@ pub(crate) fn id(check: HealthCheck) -> &'static str {
         HealthCheck::HidPorts => "hid_ports",
         HealthCheck::UsbPorts => "usb_ports",
         HealthCheck::DiskEncryption => "disk_encryption",
+        HealthCheck::TmpMounts => "tmp_mounts",
     }
 }
 
@@ -111,6 +117,13 @@ pub(crate) fn checks(config: &Config, root: &Path) -> Option<Vec<Check>> {
             .chain(warning)
             .map(|(check, failure)| {
                 let flag = |ok: bool| if ok { Ok(()) } else { Err(vec![]) };
+                let problems = |problems: Vec<String>| {
+                    if problems.is_empty() {
+                        Ok(())
+                    } else {
+                        Err(problems)
+                    }
+                };
                 let outcome: Result<(), Vec<String>> = match check {
                     HealthCheck::SecureBoot => {
                         flag(efivar_flag(root, "SecureBoot", GLOBAL_GUID, 1))
@@ -122,6 +135,7 @@ pub(crate) fn checks(config: &Config, root: &Path) -> Option<Vec<Check>> {
                     HealthCheck::HidPorts => flag(hid_ports_restricted(config)),
                     HealthCheck::UsbPorts => usb_ports_restricted(config),
                     HealthCheck::DiskEncryption => disk_encryption(root),
+                    HealthCheck::TmpMounts => problems(tmp_mounts(root)),
                 };
                 let (level, details) = match outcome {
                     Ok(()) => (Level::Ok, vec![]),
@@ -273,6 +287,8 @@ fn usb_ports_restricted(config: &Config) -> Result<(), Vec<String>> {
 #[derive(Debug)]
 struct Mount {
     point: String,
+    /// Options of the mount itself (not of the file system)
+    options: Vec<String>,
     source: String,
 }
 
@@ -312,6 +328,7 @@ fn mounts(root: &Path) -> Vec<Mount> {
             let sep = fields.iter().position(|field| *field == "-")?;
             Some(Mount {
                 point: unescape(fields.get(4)?),
+                options: fields.get(5)?.split(',').map(String::from).collect(),
                 source: unescape(fields.get(sep + 2)?),
             })
         })
@@ -373,4 +390,31 @@ fn dir_entries(dir: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+/// Mount options missing on the temporary directories.
+fn tmp_mounts(root: &Path) -> Vec<String> {
+    let mounts = mounts(root);
+    TMP_DIRS
+        .iter()
+        .filter_map(|dir| {
+            let Some(mount) = mount_of(&mounts, dir) else {
+                return Some(format!("{dir}: not found in the mounts"));
+            };
+            let missing: Vec<&str> = TMP_OPTIONS
+                .iter()
+                .copied()
+                .filter(|option| !mount.options.iter().any(|o| o == option))
+                .collect();
+            if missing.is_empty() {
+                return None;
+            }
+            let on = if mount.point == *dir {
+                String::new()
+            } else {
+                format!(" (on {})", mount.point)
+            };
+            Some(format!("{dir}{on}: {} missing", missing.join(", ")))
+        })
+        .collect()
 }

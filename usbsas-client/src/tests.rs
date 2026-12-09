@@ -1686,6 +1686,57 @@ fn health_disk_encryption() {
 }
 
 #[test]
+fn health_tmp_mounts() {
+    let check = |root: &Path| health_details(root, HealthCheck::TmpMounts);
+    let root = tempfile::TempDir::new().unwrap();
+    let root = root.path();
+    assert_eq!(
+        check(root),
+        Some(vec![
+            "/tmp: not found in the mounts".into(),
+            "/var/tmp: not found in the mounts".into(),
+            "/dev/shm: not found in the mounts".into(),
+        ])
+    );
+    let good = "rw,nosuid,nodev,noexec,relatime";
+    write_mounts(
+        root,
+        &[
+            ("/", "rw,relatime", "ext4", "/dev/sda2"),
+            ("/dev", "rw,nosuid", "devtmpfs", "udev"),
+            ("/dev/shm", good, "tmpfs", "tmpfs"),
+            ("/tmp", good, "tmpfs", "tmpfs"),
+            ("/var/tmp", good, "tmpfs", "tmpfs"),
+        ],
+    );
+    assert_eq!(check(root), None);
+
+    write_mounts(
+        root,
+        &[
+            ("/", "rw,relatime", "ext4", "/dev/sda2"),
+            ("/dev", "rw,nosuid", "devtmpfs", "udev"),
+            ("/dev/shm", "rw,nosuid,nodev", "tmpfs", "tmpfs"),
+            ("/tmp", good, "tmpfs", "tmpfs"),
+            // mounted over the first /tmp
+            ("/tmp", "rw,nodev", "tmpfs", "tmpfs"),
+            // /var/tmp is in /var
+            ("/var", "rw,nodev,nosuid", "ext4", "/dev/sda3"),
+            // not /var/tmp
+            ("/var/tmpfoo", good, "tmpfs", "tmpfs"),
+        ],
+    );
+    assert_eq!(
+        check(root),
+        Some(vec![
+            "/tmp: nosuid, noexec missing".into(),
+            "/var/tmp (on /var): noexec missing".into(),
+            "/dev/shm: noexec missing".into(),
+        ])
+    );
+}
+
+#[test]
 fn health_popup() {
     // indicator disabled: the popup can't be shown
     let mut client = Client::new(server());

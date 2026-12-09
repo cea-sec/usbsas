@@ -35,7 +35,7 @@ lang = "en"
 # Security indicator displayed at the bottom of the GUI.
 [health]
 danger = ["secure_boot", "setup_mode", "lockdown", "disk_encryption"]
-warning = ["custom_keys", "uki", "hid_ports", "usb_ports"]
+warning = ["custom_keys", "uki", "hid_ports", "usb_ports", "tmp_mounts"]
 
 # Network URLs (networks, source_network and analyzer) must be https, servers
 # must support TLS 1.3 and have a certificate trusted by the system (see

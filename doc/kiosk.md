@@ -318,7 +318,9 @@ installing `usbsas-hid`, and keep an SSH access.
   network only, with no password authentication and no root login. Otherwise,
   remove the SSH server.
 - Remove what isn't needed: compilers, debugging tools, unused services.
-- Mount `/tmp`, `/var/tmp` and `/dev/shm` with `nodev,nosuid,noexec`. A
+- Mount `/tmp`, `/var/tmp` and `/dev/shm` with `nodev,nosuid,noexec` (the
+  `tmp_mounts` check of the [Security
+  indicator](./configuration.md#graphicalinterface) verifies it). A
   read-only root file system makes persistence even harder.
 
 ### <a name="network">Network</a>

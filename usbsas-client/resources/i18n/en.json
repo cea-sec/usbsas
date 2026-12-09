@@ -126,6 +126,9 @@
     "health_disk_encryption": "Disk encryption",
     "health_disk_encryption_ok": "The system disk is encrypted: it can't be read or modified without starting the station.",
     "health_disk_encryption_nok": "The system disk isn't encrypted: anyone with access to the disk can read or modify the system.",
+    "health_tmp_mounts": "Temporary directories",
+    "health_tmp_mounts_ok": "Programs, devices and privileged programs can't be run from the temporary directories.",
+    "health_tmp_mounts_nok": "Some temporary directories allow running programs, devices or privileged programs:",
     "health_warning": "Some recommended protections are missing: tell your administrator.",
     "health_contact": "The station isn't configured as recommended: contact your administrator."
 }
