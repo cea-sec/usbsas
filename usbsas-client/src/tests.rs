@@ -1101,7 +1101,8 @@ fn i18n_keys() -> BTreeSet<String> {
         keys.insert(format!("faq_{id}"));
         keys.insert(format!("faqr_{id}"));
     }
-    for id in HealthCheck::ALL.iter().map(|&check| health::id(check)) {
+    let net = HealthCheck::Net("eth0".into());
+    for id in HealthCheck::ALL.iter().chain([&net]).map(health::id) {
         keys.insert(format!("health_{id}"));
         keys.insert(format!("health_{id}_ok"));
         keys.insert(format!("health_{id}_nok"));
@@ -1320,7 +1321,7 @@ fn user_actions_logged() {
 fn health_result(config: &str, root: &Path, check: HealthCheck) -> health::Check {
     let mut config = conf_parse(config).unwrap();
     config.health = Some(usbsas_config::Health {
-        danger: Some(vec![check]),
+        danger: Some(vec![check.clone()]),
         warning: None,
     });
     let mut checks = health::checks(&config, root).unwrap();
@@ -1385,7 +1386,7 @@ fn health_efi_flags() {
     ] {
         let dir = tempfile::TempDir::new().unwrap();
         // no EFI (legacy boot)
-        assert!(!health_check("", dir.path(), check));
+        assert!(!health_check("", dir.path(), check.clone()));
         for (value, ok) in [
             (&[expected][..], true),
             (&[1 - expected], false),
@@ -1393,7 +1394,11 @@ fn health_efi_flags() {
             (&[expected, 0], false),
         ] {
             write_efivar(dir.path(), var, value);
-            assert_eq!(health_check("", dir.path(), check), ok, "{var} {value:?}");
+            assert_eq!(
+                health_check("", dir.path(), check.clone()),
+                ok,
+                "{var} {value:?}"
+            );
         }
         // shorter than the attributes
         fs::write(dir.path().join("sys/firmware/efi/efivars").join(var), [7]).unwrap();
@@ -1582,7 +1587,7 @@ fn health_checks(config: &str) -> Option<Vec<HealthCheck>> {
     );
     gui.health
         .as_ref()
-        .map(|checks| checks.iter().map(|check| check.check).collect())
+        .map(|checks| checks.iter().map(|check| check.check.clone()).collect())
 }
 
 #[test]
@@ -1847,6 +1852,77 @@ fn health_wireless() {
             "Wi-Fi interface wlp2s0".into(),
             "Bluetooth adapter hci0".into(),
         ])
+    );
+}
+
+#[test]
+fn health_net() {
+    let root = tempfile::TempDir::new().unwrap();
+    let problems = |interface: &str, addresses: &[&str]| {
+        let mut config = conf_parse("").unwrap();
+        config.health = Some(usbsas_config::Health {
+            danger: None,
+            warning: Some(vec![HealthCheck::Net(interface.into())]),
+        });
+        let addresses: Vec<std::net::IpAddr> =
+            addresses.iter().map(|addr| addr.parse().unwrap()).collect();
+        let checks = health::checks_with_addresses(&config, root.path(), &|name| {
+            assert_eq!(name, interface);
+            addresses.clone()
+        })
+        .unwrap();
+        assert_eq!(checks.len(), 1);
+        let check = &checks[0];
+        // orange when listed in warning
+        let failed = check.level != health::Level::Ok;
+        assert_eq!(failed, check.level == health::Level::Warning);
+        failed.then(|| check.details.clone())
+    };
+    assert_eq!(
+        problems("eth0", &[]),
+        Some(vec!["eth0 not found".to_string()])
+    );
+    write_sys(root.path(), "sys/class/net/eth0/operstate", "down\n");
+    write_sys(root.path(), "sys/class/net/eth0/flags", "0x1002\n");
+    assert_eq!(
+        problems("eth0", &[]),
+        Some(vec![
+            "eth0 is down (operstate: down)".to_string(),
+            "eth0 has no IP address".to_string()
+        ])
+    );
+    write_sys(root.path(), "sys/class/net/eth0/operstate", "up\n");
+    write_sys(root.path(), "sys/class/net/eth0/flags", "0x1003\n");
+    // link-local addresses don't count
+    assert_eq!(
+        problems("eth0", &["fe80::1", "169.254.3.4"]),
+        Some(vec!["eth0 has no IP address".to_string()])
+    );
+    assert_eq!(problems("eth0", &["fe80::1", "192.168.1.10"]), None);
+    assert_eq!(problems("eth0", &["2001:db8::10"]), None);
+    // without link state, up if IFF_UP is set
+    write_sys(root.path(), "sys/class/net/tun0/operstate", "unknown\n");
+    write_sys(root.path(), "sys/class/net/tun0/flags", "0x1091\n");
+    assert_eq!(problems("tun0", &["10.8.0.2"]), None);
+    write_sys(root.path(), "sys/class/net/tun0/flags", "0x1090\n");
+    assert_eq!(
+        problems("tun0", &["10.8.0.2"]),
+        Some(vec!["tun0 is down (operstate: unknown)".to_string()])
+    );
+}
+
+#[test]
+fn health_names() {
+    // the configuration names the checks with their translation id
+    for check in HealthCheck::ALL {
+        assert_eq!(
+            HealthCheck::try_from(health::id(check).to_string()).as_ref(),
+            Ok(check)
+        );
+    }
+    assert_eq!(
+        HealthCheck::try_from("net/eth0".to_string()),
+        Ok(HealthCheck::Net("eth0".into()))
     );
 }
 

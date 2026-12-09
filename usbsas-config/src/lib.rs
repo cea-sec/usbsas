@@ -95,9 +95,10 @@ pub struct FaqEntry {
 }
 
 /// Security check of the station, displayed by the health indicator of the
-/// client.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+/// client. Named in snake case in the configuration (`secure_boot`), and
+/// `net/<interface>` for `Net`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(try_from = "String")]
 pub enum HealthCheck {
     /// The station booted with Secure Boot enabled
     SecureBoot,
@@ -125,10 +126,49 @@ pub enum HealthCheck {
     Dma,
     /// No Wi-Fi interface nor Bluetooth adapter
     Wireless,
+    /// The network interface is up and has an IP address (`net/<interface>`),
+    /// never done by default
+    Net(String),
+}
+
+impl TryFrom<String> for HealthCheck {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        if let Some(interface) = name.strip_prefix("net/") {
+            // a file name in /sys/class/net, at most IFNAMSIZ - 1 bytes
+            if interface.is_empty()
+                || interface.len() > 15
+                || matches!(interface, "." | "..")
+                || interface
+                    .chars()
+                    .any(|c| c == '/' || c == ':' || c.is_whitespace() || c.is_control())
+            {
+                return Err(format!("invalid network interface: `{interface}`"));
+            }
+            return Ok(HealthCheck::Net(interface.to_string()));
+        }
+        Ok(match name.as_str() {
+            "secure_boot" => HealthCheck::SecureBoot,
+            "setup_mode" => HealthCheck::SetupMode,
+            "custom_keys" => HealthCheck::CustomKeys,
+            "uki" => HealthCheck::Uki,
+            "lockdown" => HealthCheck::Lockdown,
+            "hid_ports" => HealthCheck::HidPorts,
+            "usb_ports" => HealthCheck::UsbPorts,
+            "disk_encryption" => HealthCheck::DiskEncryption,
+            "tmp_mounts" => HealthCheck::TmpMounts,
+            "readonly_root" => HealthCheck::ReadonlyRoot,
+            "kernel_sysctl" => HealthCheck::KernelSysctl,
+            "dma" => HealthCheck::Dma,
+            "wireless" => HealthCheck::Wireless,
+            _ => return Err(format!("unknown health check `{name}`")),
+        })
+    }
 }
 
 impl HealthCheck {
-    /// Every check, in their default order.
+    /// Every check without parameter, in their default order.
     pub const ALL: &[HealthCheck] = &[
         HealthCheck::SecureBoot,
         HealthCheck::SetupMode,
@@ -179,7 +219,7 @@ impl Health {
             (None, None) => HealthCheck::ALL
                 .iter()
                 .filter(|check| !HealthCheck::WARNING.contains(check))
-                .copied()
+                .cloned()
                 .collect(),
         }
     }

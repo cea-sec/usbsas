@@ -7,6 +7,7 @@
 
 use std::{
     fs, io,
+    net::IpAddr,
     path::{Path, PathBuf},
 };
 use usbsas_config::{Config, HealthCheck};
@@ -69,8 +70,8 @@ const fn guid(a: u32, b: u16, c: u16, d: [u8; 8]) -> [u8; 16] {
 }
 
 /// Id of a check in the translations: `health_<id>` (title), `health_<id>_ok`
-/// and `health_<id>_nok` (details).
-pub(crate) fn id(check: HealthCheck) -> &'static str {
+/// and `health_<id>_nok` (details). Every `net/<interface>` check is `net`.
+pub(crate) fn id(check: &HealthCheck) -> &'static str {
     match check {
         HealthCheck::SecureBoot => "secure_boot",
         HealthCheck::SetupMode => "setup_mode",
@@ -85,6 +86,7 @@ pub(crate) fn id(check: HealthCheck) -> &'static str {
         HealthCheck::KernelSysctl => "kernel_sysctl",
         HealthCheck::Dma => "dma",
         HealthCheck::Wireless => "wireless",
+        HealthCheck::Net(_) => "net",
     }
 }
 
@@ -121,6 +123,33 @@ pub(crate) fn overall(checks: &[Check]) -> Level {
 /// Run the checks of the configuration, reading the system files under
 /// `root` (`/` except in tests). `None` if the health indicator isn't enabled.
 pub(crate) fn checks(config: &Config, root: &Path) -> Option<Vec<Check>> {
+    checks_with_addresses(config, root, &interface_addresses)
+}
+
+/// IP addresses of the network interface `interface`, empty if it doesn't
+/// exist.
+fn interface_addresses(interface: &str) -> Vec<IpAddr> {
+    let networks = match sysinfo::Networks::new_with_refreshed_list() {
+        Ok(networks) => networks,
+        Err(err) => {
+            log::warn!("can't list network interfaces: {err}");
+            return vec![];
+        }
+    };
+    networks
+        .iter()
+        .filter(|(name, _)| name.as_os_str() == interface)
+        .flat_map(|(_, data)| data.ip_networks().iter().map(|net| net.addr))
+        .collect()
+}
+
+/// `checks`, with the IP addresses of the network interfaces given by
+/// `addresses`.
+pub(crate) fn checks_with_addresses(
+    config: &Config,
+    root: &Path,
+    addresses: &dyn Fn(&str) -> Vec<IpAddr>,
+) -> Option<Vec<Check>> {
     let health = config.health.as_ref()?;
     let danger = health
         .danger()
@@ -142,7 +171,7 @@ pub(crate) fn checks(config: &Config, root: &Path) -> Option<Vec<Check>> {
                         Err(problems)
                     }
                 };
-                let outcome: Result<(), Vec<String>> = match check {
+                let outcome: Result<(), Vec<String>> = match &check {
                     HealthCheck::SecureBoot => {
                         flag(efivar_flag(root, "SecureBoot", GLOBAL_GUID, 1))
                     }
@@ -158,11 +187,14 @@ pub(crate) fn checks(config: &Config, root: &Path) -> Option<Vec<Check>> {
                     HealthCheck::KernelSysctl => problems(kernel_sysctl(root)),
                     HealthCheck::Dma => problems(dma(root)),
                     HealthCheck::Wireless => problems(wireless(root)),
+                    HealthCheck::Net(interface) => {
+                        problems(net(root, interface, &addresses(interface)))
+                    }
                 };
                 let (level, details) = match outcome {
                     Ok(()) => (Level::Ok, vec![]),
                     Err(details) => {
-                        log::warn!("health check failed: {} {details:?}", id(check));
+                        log::warn!("health check failed: {check:?} {details:?}");
                         (failure, details)
                     }
                 };
@@ -505,4 +537,39 @@ fn wireless(root: &Path) -> Vec<String> {
                 .map(|adapter| format!("Bluetooth adapter {adapter}")),
         )
         .collect()
+}
+
+/// Problems of the network interface `interface`, whose IP addresses are
+/// `addresses`: it must be up and have an address, link-local ones aside.
+fn net(root: &Path, interface: &str, addresses: &[IpAddr]) -> Vec<String> {
+    let dir = root.join("sys/class/net").join(interface);
+    if !dir.exists() {
+        return vec![format!("{interface} not found")];
+    }
+    let read = |file: &str| {
+        fs::read_to_string(dir.join(file))
+            .map(|value| value.trim().to_string())
+            .unwrap_or_default()
+    };
+    let mut problems = Vec::new();
+    // Interfaces without link state (some virtual ones) report "unknown":
+    // they are up if IFF_UP is set
+    let operstate = read("operstate");
+    let up = match operstate.as_str() {
+        "up" => true,
+        "unknown" => u32::from_str_radix(read("flags").trim_start_matches("0x"), 16)
+            .is_ok_and(|flags| flags & libc::IFF_UP as u32 != 0),
+        _ => false,
+    };
+    if !up {
+        problems.push(format!("{interface} is down (operstate: {operstate})"));
+    }
+    let link_local = |addr: &IpAddr| match addr {
+        IpAddr::V4(addr) => addr.is_link_local(),
+        IpAddr::V6(addr) => addr.is_unicast_link_local(),
+    };
+    if addresses.iter().all(link_local) {
+        problems.push(format!("{interface} has no IP address"));
+    }
+    problems
 }

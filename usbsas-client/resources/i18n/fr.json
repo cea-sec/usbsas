@@ -141,6 +141,9 @@
     "health_wireless": "Sans fil",
     "health_wireless_ok": "La station n'a ni Wi-Fi ni Bluetooth.",
     "health_wireless_nok": "La station a du Wi-Fi ou du Bluetooth, qui peuvent être attaqués à distance :",
+    "health_net": "Interface réseau",
+    "health_net_ok": "L'interface réseau est active et a une adresse IP.",
+    "health_net_nok": "L'interface réseau ne fonctionne pas, les transferts réseau peuvent échouer :",
     "health_warning": "Certaines protections recommandées sont absentes : prévenez votre administrateur.",
     "health_contact": "La station n'est pas configurée comme recommandé : contactez votre administrateur."
 }

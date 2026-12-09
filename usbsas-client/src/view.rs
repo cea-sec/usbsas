@@ -20,6 +20,7 @@ use iced::{
     },
 };
 use sysinfo::System;
+use usbsas_config::HealthCheck;
 use usbsas_proto::common::FileType;
 
 /// Questions of the FAQ in display order: `faq_<id>` (question) and
@@ -1344,7 +1345,11 @@ impl GUI {
         const CHROME: f32 = 40.0 + 30.0 + 40.0 + 2.0 * 15.0;
         let mut checks = Column::new().spacing(15);
         for check in health {
-            let id = health::id(check.check);
+            let id = health::id(&check.check);
+            let mut title = self.i18n_txt(&format!("health_{id}")).to_string();
+            if let HealthCheck::Net(interface) = &check.check {
+                title = format!("{title} {interface}");
+            }
             let result = if check.level == health::Level::Ok {
                 "ok"
             } else {
@@ -1352,7 +1357,7 @@ impl GUI {
             };
             let mut texts = Column::new()
                 .spacing(4)
-                .push(text(self.i18n_txt(&format!("health_{id}"))).size(TXT_SIZE))
+                .push(text(title).size(TXT_SIZE))
                 .push(text(self.i18n_txt(&format!("health_{id}_{result}"))).size(OPT_SIZE));
             for detail in &check.details {
                 texts = texts.push(text(format!("• {detail}")).size(OPT_SIZE));

@@ -141,6 +141,9 @@
     "health_wireless": "Wireless",
     "health_wireless_ok": "The station has no Wi-Fi nor Bluetooth.",
     "health_wireless_nok": "The station has Wi-Fi or Bluetooth, which can be attacked from a distance:",
+    "health_net": "Network interface",
+    "health_net_ok": "The network interface is up and has an IP address.",
+    "health_net_nok": "The network interface isn't working, network transfers may fail:",
     "health_warning": "Some recommended protections are missing: tell your administrator.",
     "health_contact": "The station isn't configured as recommended: contact your administrator."
 }

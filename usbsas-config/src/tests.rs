@@ -492,6 +492,47 @@ fn health() {
         "[health]\ndanger = [\"secure_boot\"]\nwarning = [\"secure_boot\"]",
         "health check both danger and warning: SecureBoot",
     );
-    assert_err("[health]\ndanger = [\"tpm\"]", "unknown variant `tpm`");
+    assert_err("[health]\ndanger = [\"tpm\"]", "unknown health check `tpm`");
     assert_err("[health]\nchecks = []", "unknown field `checks`");
+}
+
+#[test]
+fn health_net() {
+    let health = parse("[health]\nwarning = [\"net/eth0\", \"net/enp0s31f6\"]")
+        .health
+        .unwrap();
+    assert_eq!(
+        health.warning(),
+        [
+            HealthCheck::Net("eth0".into()),
+            HealthCheck::Net("enp0s31f6".into())
+        ]
+    );
+    // never done by default
+    let health = parse("[health]").health.unwrap();
+    assert!(
+        health
+            .danger()
+            .iter()
+            .chain(&health.warning())
+            .all(|check| !matches!(check, HealthCheck::Net(_)))
+    );
+    assert_err(
+        "[health]\nwarning = [\"net/eth0\", \"net/eth0\"]",
+        "duplicate health check: Net(\"eth0\")",
+    );
+    assert_err(
+        "[health]\ndanger = [\"net/eth0\"]\nwarning = [\"net/eth0\"]",
+        "health check both danger and warning: Net(\"eth0\")",
+    );
+    for interface in ["", "..", ".", "a/b", "eth0:1", "a b", "sixteen_chars_xx"] {
+        assert_err(
+            &format!("[health]\nwarning = [\"net/{interface}\"]"),
+            &format!("invalid network interface: `{interface}`"),
+        );
+    }
+    assert_err(
+        "[health]\nwarning = [\"net\"]",
+        "unknown health check `net`",
+    );
 }

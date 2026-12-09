@@ -56,6 +56,8 @@ out_directory = "/tmp/usbsas"
 # - kernel_sysctl (*): the recommended kernel hardening sysctls are set
 # - dma (*): an IOMMU is enabled, Thunderbolt doesn't accept every device
 # - wireless (*): no Wi-Fi interface nor Bluetooth adapter
+# - net/<interface> (e.g. net/eth0): the network interface is up and has
+#   an IP address (only done if explicitely listed).
 #[health]
 #danger = ["secure_boot", "setup_mode", "lockdown", "disk_encryption"]
 #warning = ["custom_keys", "uki", "hid_ports", "usb_ports", "tmp_mounts", "kernel_sysctl", "dma", "wireless"]
