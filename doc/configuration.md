@@ -48,7 +48,10 @@ $ sudo update-initramfs -u
 ```
 
 The same goes for the kernel HID drivers if the user space HID driver
-(`usbsas-hid`) is used.
+(`usbsas-hid`) is used. The package's `usbsas.conf` (`usbsas/assets/usbsas.conf`
+in the repository) also blocks the drivers of other USB devices a station
+doesn't need (network adapters, serial adapters, audio, video, printers...),
+Wi-Fi and Bluetooth: see [Kernel modules](./kiosk.md#modules).
 
 ### <a name="usbpermissions">USB permissions</a>
 

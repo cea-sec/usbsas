@@ -148,5 +148,7 @@ $ cargo test -p usbsas --features integration-tests
 installs the server and its children in `/usr/libexec`, the example
 configuration, a systemd unit running `usbsas -s` as the `usbsas` user,
 a udev rule giving this user access to USB mass storage devices, a modprobe
-configuration disabling the `usb_storage` and `uas` kernel modules, and kernel
+configuration disabling the `usb_storage` and `uas` kernel modules and the
+drivers of USB devices a station doesn't need (network, serial, audio, video,
+printers, Wi-Fi, Bluetooth...), and kernel
 hardening sysctls (`/etc/sysctl.d/90-usbsas.conf`, applied at boot).
