@@ -83,6 +83,7 @@ pub(crate) fn id(check: HealthCheck) -> &'static str {
         HealthCheck::TmpMounts => "tmp_mounts",
         HealthCheck::ReadonlyRoot => "readonly_root",
         HealthCheck::KernelSysctl => "kernel_sysctl",
+        HealthCheck::Dma => "dma",
     }
 }
 
@@ -154,6 +155,7 @@ pub(crate) fn checks(config: &Config, root: &Path) -> Option<Vec<Check>> {
                     HealthCheck::TmpMounts => problems(tmp_mounts(root)),
                     HealthCheck::ReadonlyRoot => readonly_root(root),
                     HealthCheck::KernelSysctl => problems(kernel_sysctl(root)),
+                    HealthCheck::Dma => problems(dma(root)),
                 };
                 let (level, details) = match outcome {
                     Ok(()) => (Level::Ok, vec![]),
@@ -465,4 +467,23 @@ fn kernel_sysctl(root: &Path) -> Vec<String> {
             }
         })
         .collect()
+}
+
+/// Missing protections against DMA attacks: an IOMMU must be enabled and
+/// Thunderbolt mustn't accept devices without authorization.
+fn dma(root: &Path) -> Vec<String> {
+    let mut problems = Vec::new();
+    if dir_entries(&root.join("sys/class/iommu")).is_empty() {
+        problems.push("no IOMMU enabled".into());
+    }
+    let thunderbolt = root.join("sys/bus/thunderbolt/devices");
+    for domain in dir_entries(&thunderbolt) {
+        if domain.starts_with("domain")
+            && fs::read_to_string(thunderbolt.join(&domain).join("security"))
+                .is_ok_and(|level| level.trim() == "none")
+        {
+            problems.push(format!("Thunderbolt {domain}: security level none"));
+        }
+    }
+    problems
 }

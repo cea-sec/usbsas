@@ -121,6 +121,8 @@ pub enum HealthCheck {
     ReadonlyRoot,
     /// The recommended kernel hardening sysctls are set
     KernelSysctl,
+    /// An IOMMU is enabled and Thunderbolt doesn't accept every device
+    Dma,
 }
 
 impl HealthCheck {
@@ -137,6 +139,7 @@ impl HealthCheck {
         HealthCheck::TmpMounts,
         HealthCheck::ReadonlyRoot,
         HealthCheck::KernelSysctl,
+        HealthCheck::Dma,
     ];
 
     /// Checks in `warning` by default: the others are in `danger`.
@@ -148,6 +151,7 @@ impl HealthCheck {
         HealthCheck::TmpMounts,
         HealthCheck::ReadonlyRoot,
         HealthCheck::KernelSysctl,
+        HealthCheck::Dma,
     ];
 }
 

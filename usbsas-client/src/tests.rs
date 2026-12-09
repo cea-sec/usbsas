@@ -1803,6 +1803,32 @@ fn health_kernel_sysctl() {
 }
 
 #[test]
+fn health_dma() {
+    let check = |root: &Path| health_details(root, HealthCheck::Dma);
+    let root = tempfile::TempDir::new().unwrap();
+    let root = root.path();
+    assert_eq!(check(root), Some(vec!["no IOMMU enabled".into()]));
+    fs::create_dir_all(root.join("sys/class/iommu/dmar0")).unwrap();
+    assert_eq!(check(root), None);
+    write_sys(
+        root,
+        "sys/bus/thunderbolt/devices/domain0/security",
+        "user\n",
+    );
+    write_sys(root, "sys/bus/thunderbolt/devices/0-0/security", "none\n");
+    assert_eq!(check(root), None);
+    write_sys(
+        root,
+        "sys/bus/thunderbolt/devices/domain1/security",
+        "none\n",
+    );
+    assert_eq!(
+        check(root),
+        Some(vec!["Thunderbolt domain1: security level none".into()])
+    );
+}
+
+#[test]
 fn health_popup() {
     // indicator disabled: the popup can't be shown
     let mut client = Client::new(server());

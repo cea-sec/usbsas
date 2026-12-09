@@ -135,6 +135,9 @@
     "health_kernel_sysctl": "Durcissement du noyau",
     "health_kernel_sysctl_ok": "Les paramètres de durcissement du noyau recommandés sont appliqués.",
     "health_kernel_sysctl_nok": "Certains paramètres de durcissement du noyau recommandés ne sont pas appliqués :",
+    "health_dma": "Protection contre les attaques DMA",
+    "health_dma_ok": "Les périphériques ne peuvent pas lire ou écrire directement dans la mémoire de la station.",
+    "health_dma_nok": "Certains périphériques pourraient lire ou écrire directement dans la mémoire de la station :",
     "health_warning": "Certaines protections recommandées sont absentes : prévenez votre administrateur.",
     "health_contact": "La station n'est pas configurée comme recommandé : contactez votre administrateur."
 }
