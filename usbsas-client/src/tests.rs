@@ -1737,6 +1737,33 @@ fn health_tmp_mounts() {
 }
 
 #[test]
+fn health_readonly_root() {
+    let check = |root: &Path| health_details(root, HealthCheck::ReadonlyRoot);
+    let root = tempfile::TempDir::new().unwrap();
+    let root = root.path();
+    assert_eq!(check(root), Some(vec!["/ not found in the mounts".into()]));
+    write_mounts(
+        root,
+        &[
+            ("/", "ro,relatime", "ext4", "/dev/sda2"),
+            ("/tmp", "rw", "tmpfs", "tmpfs"),
+        ],
+    );
+    assert_eq!(check(root), None);
+    write_mounts(root, &[("/", "rw,relatime", "ext4", "/dev/sda2")]);
+    assert_eq!(check(root), Some(vec![]));
+    // mount point with a space (escaped), not the root
+    write_mounts(
+        root,
+        &[
+            ("/", "ro", "ext4", "/dev/sda2"),
+            ("/my\\040dir", "rw", "ext4", "/dev/sdb1"),
+        ],
+    );
+    assert_eq!(check(root), None);
+}
+
+#[test]
 fn health_popup() {
     // indicator disabled: the popup can't be shown
     let mut client = Client::new(server());

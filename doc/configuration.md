@@ -414,6 +414,7 @@ section is present and both lists are unset, the defaults apply.
 | `usb_ports` | warning | `ports_src` and `ports_dst` are set in [`[usb_port_accesses]`](#usbport), empty lists included |
 | `disk_encryption` | danger | The root file system is on a dm-crypt device, possibly through other device mapper devices (LVM on LUKS...). A live system (root on `overlay`) fails it: leave this check out |
 | `tmp_mounts` | warning | `/tmp`, `/var/tmp` and `/dev/shm` are mounted `nodev,nosuid,noexec` (the mount containing them if they aren't mount points) |
+| `readonly_root` | warning | The root file system is mounted read only |
 
 The checks are done once, when the interface starts.
 

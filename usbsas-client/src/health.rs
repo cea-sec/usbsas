@@ -67,6 +67,7 @@ pub(crate) fn id(check: HealthCheck) -> &'static str {
         HealthCheck::UsbPorts => "usb_ports",
         HealthCheck::DiskEncryption => "disk_encryption",
         HealthCheck::TmpMounts => "tmp_mounts",
+        HealthCheck::ReadonlyRoot => "readonly_root",
     }
 }
 
@@ -136,6 +137,7 @@ pub(crate) fn checks(config: &Config, root: &Path) -> Option<Vec<Check>> {
                     HealthCheck::UsbPorts => usb_ports_restricted(config),
                     HealthCheck::DiskEncryption => disk_encryption(root),
                     HealthCheck::TmpMounts => problems(tmp_mounts(root)),
+                    HealthCheck::ReadonlyRoot => readonly_root(root),
                 };
                 let (level, details) = match outcome {
                     Ok(()) => (Level::Ok, vec![]),
@@ -417,4 +419,14 @@ fn tmp_mounts(root: &Path) -> Vec<String> {
             Some(format!("{dir}{on}: {} missing", missing.join(", ")))
         })
         .collect()
+}
+
+/// Whether the root file system is mounted read only.
+fn readonly_root(root: &Path) -> Result<(), Vec<String>> {
+    let mounts = mounts(root);
+    match mount_of(&mounts, "/") {
+        Some(mount) if mount.options.iter().any(|option| option == "ro") => Ok(()),
+        Some(_) => Err(vec![]),
+        None => Err(vec!["/ not found in the mounts".into()]),
+    }
 }

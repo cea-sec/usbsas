@@ -117,6 +117,8 @@ pub enum HealthCheck {
     DiskEncryption,
     /// `/tmp`, `/var/tmp` and `/dev/shm` are mounted `nodev,nosuid,noexec`
     TmpMounts,
+    /// The root file system is mounted read only
+    ReadonlyRoot,
 }
 
 impl HealthCheck {
@@ -131,6 +133,7 @@ impl HealthCheck {
         HealthCheck::UsbPorts,
         HealthCheck::DiskEncryption,
         HealthCheck::TmpMounts,
+        HealthCheck::ReadonlyRoot,
     ];
 
     /// Checks in `warning` by default: the others are in `danger`.
@@ -140,6 +143,7 @@ impl HealthCheck {
         HealthCheck::HidPorts,
         HealthCheck::UsbPorts,
         HealthCheck::TmpMounts,
+        HealthCheck::ReadonlyRoot,
     ];
 }
 

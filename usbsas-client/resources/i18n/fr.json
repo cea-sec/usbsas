@@ -129,6 +129,9 @@
     "health_tmp_mounts": "Répertoires temporaires",
     "health_tmp_mounts_ok": "Les programmes, périphériques et programmes privilégiés ne peuvent pas être utilisés depuis les répertoires temporaires.",
     "health_tmp_mounts_nok": "Certains répertoires temporaires permettent d'utiliser des programmes, périphériques ou programmes privilégiés :",
+    "health_readonly_root": "Système en lecture seule",
+    "health_readonly_root_ok": "Le système est monté en lecture seule : il ne peut pas être modifié pendant le fonctionnement de la station.",
+    "health_readonly_root_nok": "Le système est modifiable pendant le fonctionnement de la station : un attaquant pourrait y rendre ses modifications persistantes.",
     "health_warning": "Certaines protections recommandées sont absentes : prévenez votre administrateur.",
     "health_contact": "La station n'est pas configurée comme recommandé : contactez votre administrateur."
 }

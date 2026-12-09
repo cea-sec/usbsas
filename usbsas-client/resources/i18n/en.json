@@ -129,6 +129,9 @@
     "health_tmp_mounts": "Temporary directories",
     "health_tmp_mounts_ok": "Programs, devices and privileged programs can't be run from the temporary directories.",
     "health_tmp_mounts_nok": "Some temporary directories allow running programs, devices or privileged programs:",
+    "health_readonly_root": "Read only system",
+    "health_readonly_root_ok": "The system is mounted read only: it can't be modified while the station runs.",
+    "health_readonly_root_nok": "The system is writable while the station runs: an attacker could make changes persist.",
     "health_warning": "Some recommended protections are missing: tell your administrator.",
     "health_contact": "The station isn't configured as recommended: contact your administrator."
 }
