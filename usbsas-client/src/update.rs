@@ -353,6 +353,7 @@ impl GUI {
             Message::Tools => self.state = State::Tools,
             Message::SysInfo => self.state = State::SysInfo,
             Message::LangSelect(lang) => self.lang = lang,
+            Message::HealthPopup(show) => self.health_popup = show && self.health.is_some(),
             Message::FsTypeSelect(fstype) => self.fstype = fstype,
             Message::Devices => {
                 if !self.polling {

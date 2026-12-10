@@ -19,11 +19,12 @@ use std::{
     collections::VecDeque,
     fs::File,
     os::{fd::OwnedFd, unix::net::UnixListener},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Mutex as StdMutex,
     thread::{self, JoinHandle},
 };
 use usbsas_comm::{ComRpUsbsas, Comm, ProtoRespCommon, ProtoRespUsbsas};
+use usbsas_config::HealthCheck;
 
 // Fake usbsas server
 
@@ -1100,6 +1101,12 @@ fn i18n_keys() -> BTreeSet<String> {
         keys.insert(format!("faq_{id}"));
         keys.insert(format!("faqr_{id}"));
     }
+    let net = HealthCheck::Net("eth0".into());
+    for id in HealthCheck::ALL.iter().chain([&net]).map(health::id) {
+        keys.insert(format!("health_{id}"));
+        keys.insert(format!("health_{id}_ok"));
+        keys.insert(format!("health_{id}_nok"));
+    }
     for status in 0.. {
         let Ok(status) = ProtoStatus::try_from(status) else {
             break;
@@ -1307,4 +1314,851 @@ fn user_actions_logged() {
         assert_eq!(action(&client, message), None);
     }
     client.reset();
+}
+
+/// Result of `check` with the configuration `config` (without its
+/// `[health]` section, which enables it) and the system files under `root`.
+fn health_result(config: &str, root: &Path, check: HealthCheck) -> health::Check {
+    let mut config = conf_parse(config).unwrap();
+    config.health = Some(usbsas_config::Health {
+        danger: Some(vec![check.clone()]),
+        warning: None,
+    });
+    let mut checks = health::checks(&config, root).unwrap();
+    assert_eq!(checks.len(), 1);
+    let result = checks.remove(0);
+    assert_eq!(result.check, check);
+    result
+}
+
+/// Whether `check` passes (see `health_result`).
+fn health_check(config: &str, root: &Path, check: HealthCheck) -> bool {
+    health_result(config, root, check).level == health::Level::Ok
+}
+
+/// Details of the failure of `check` on the system files under `root`, `None`
+/// if it passes.
+fn health_details(root: &Path, check: HealthCheck) -> Option<Vec<String>> {
+    let result = health_result("", root, check);
+    (result.level != health::Level::Ok).then_some(result.details)
+}
+
+/// Write the file `path` (relative) under `root`, creating its directories.
+fn write_sys(root: &Path, path: &str, content: &str) {
+    let path = root.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+/// Write the mounts (point, options, type, source) under `root`.
+fn write_mounts(root: &Path, mounts: &[(&str, &str, &str, &str)]) {
+    let mountinfo: String = mounts
+        .iter()
+        .enumerate()
+        .map(|(i, (point, options, fstype, source))| {
+            format!(
+                "{} 1 0:{i} / {point} {options} shared:{i} - {fstype} {source} rw\n",
+                i + 20
+            )
+        })
+        .collect();
+    write_sys(root, "proc/self/mountinfo", &mountinfo);
+}
+
+/// Write the EFI variable `name` (with its GUID) under `root`, with the
+/// attributes before `value`.
+fn write_efivar(root: &Path, name: &str, value: &[u8]) {
+    let dir = root.join("sys/firmware/efi/efivars");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(name), [&[7, 0, 0, 0][..], value].concat()).unwrap();
+}
+
+const SECURE_BOOT: &str = "SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c";
+const SETUP_MODE: &str = "SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c";
+const DB: &str = "db-d719b2cb-3d3a-4596-a3bc-dad00e67656f";
+const KEK: &str = "KEK-8be4df61-93ca-11d2-aa0d-00e098032b8c";
+
+#[test]
+fn health_efi_flags() {
+    for (check, var, expected) in [
+        (HealthCheck::SecureBoot, SECURE_BOOT, 1),
+        (HealthCheck::SetupMode, SETUP_MODE, 0),
+    ] {
+        let dir = tempfile::TempDir::new().unwrap();
+        // no EFI (legacy boot)
+        assert!(!health_check("", dir.path(), check.clone()));
+        for (value, ok) in [
+            (&[expected][..], true),
+            (&[1 - expected], false),
+            (&[], false),
+            (&[expected, 0], false),
+        ] {
+            write_efivar(dir.path(), var, value);
+            assert_eq!(
+                health_check("", dir.path(), check.clone()),
+                ok,
+                "{var} {value:?}"
+            );
+        }
+        // shorter than the attributes
+        fs::write(dir.path().join("sys/firmware/efi/efivars").join(var), [7]).unwrap();
+        assert!(!health_check("", dir.path(), check));
+    }
+}
+
+/// EFI signature list of type `sig_type` with `sigs` (owner, data), the data
+/// being of the same size.
+fn signature_list(sig_type: [u8; 16], sigs: &[([u8; 16], &[u8])]) -> Vec<u8> {
+    let sig_size = 16 + sigs.first().map_or(0, |(_, data)| data.len());
+    let header = b"hdr";
+    let mut list = sig_type.to_vec();
+    list.extend(((28 + header.len() + sigs.len() * sig_size) as u32).to_le_bytes());
+    list.extend((header.len() as u32).to_le_bytes());
+    list.extend((sig_size as u32).to_le_bytes());
+    list.extend(header);
+    for (owner, data) in sigs {
+        list.extend(owner);
+        list.extend(*data);
+    }
+    list
+}
+
+#[test]
+fn health_custom_keys() {
+    // stored GUIDs: EFI_CERT_X509_GUID, EFI_CERT_SHA256_GUID, Microsoft's owner
+    const X509: [u8; 16] = *b"\xa1\x59\xc0\xa5\xe4\x94\xa7\x4a\x87\xb5\xab\x15\x5c\x2b\xf0\x72";
+    const SHA256: [u8; 16] = *b"\x26\x16\xc4\xc1\x4c\x50\x92\x40\xac\xa9\x41\xf9\x36\x93\x43\x28";
+    const MICROSOFT: [u8; 16] =
+        *b"\xbd\x9a\xfa\x77\x59\x03\x32\x4d\xbd\x60\x28\xf4\xe7\x8f\x78\x4b";
+    const OWN: [u8; 16] = [0x42; 16];
+    let own_cert = signature_list(X509, &[(OWN, b"CN=Our CA, O=Org ")]);
+    let check = |db: &[u8], kek: &[u8]| {
+        let dir = tempfile::TempDir::new().unwrap();
+        write_efivar(dir.path(), DB, db);
+        write_efivar(dir.path(), KEK, kek);
+        health_check("", dir.path(), HealthCheck::CustomKeys)
+    };
+
+    // no EFI, or no db / KEK
+    let dir = tempfile::TempDir::new().unwrap();
+    assert!(!health_check("", dir.path(), HealthCheck::CustomKeys));
+    write_efivar(dir.path(), DB, &own_cert);
+    assert!(!health_check("", dir.path(), HealthCheck::CustomKeys));
+
+    assert!(check(&own_cert, &own_cert));
+    // several lists, hashes (even owned by Microsoft) aren't certificates
+    let hashes = signature_list(SHA256, &[(MICROSOFT, &[0; 32]), (OWN, &[1; 32])]);
+    assert!(check(
+        &[own_cert.clone(), hashes.clone()].concat(),
+        &own_cert
+    ));
+    // empty databases
+    assert!(check(&[], &[]));
+
+    // Microsoft certificates, by owner or by subject
+    let ms_owner = signature_list(
+        X509,
+        &[
+            (OWN, b"CN=Our CA, O=Org "),
+            (MICROSOFT, b"CN=A CA, O=Corp.  "),
+        ],
+    );
+    let ms_subject = signature_list(X509, &[(OWN, b"O=Microsoft Corporation")]);
+    for ms in [&ms_owner, &ms_subject] {
+        assert!(!check(&[hashes.clone(), ms.clone()].concat(), &own_cert));
+        assert!(!check(&own_cert, ms));
+    }
+
+    // malformed lists
+    for db in [
+        own_cert[..own_cert.len() - 1].to_vec(),
+        [own_cert.clone(), vec![0; 10]].concat(),
+        // list size smaller than the header
+        [&own_cert[..16], &[0; 12][..]].concat(),
+        // signature size not dividing the signatures
+        signature_list(X509, &[(OWN, b"ab"), (OWN, b"cd")])
+            .into_iter()
+            .enumerate()
+            .map(|(i, b)| if i == 24 { b + 1 } else { b })
+            .collect(),
+    ] {
+        assert!(!check(&db, &own_cert), "{db:?}");
+    }
+}
+
+#[test]
+fn health_uki() {
+    let dir = tempfile::TempDir::new().unwrap();
+    assert!(!health_check("", dir.path(), HealthCheck::Uki));
+    write_efivar(
+        dir.path(),
+        "LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f",
+        b"s\0",
+    );
+    assert!(!health_check("", dir.path(), HealthCheck::Uki));
+    write_efivar(
+        dir.path(),
+        "StubInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f",
+        b"s\0",
+    );
+    assert!(health_check("", dir.path(), HealthCheck::Uki));
+}
+
+#[test]
+fn health_lockdown() {
+    let dir = tempfile::TempDir::new().unwrap();
+    assert!(!health_check("", dir.path(), HealthCheck::Lockdown));
+    let path = dir.path().join("sys/kernel/security");
+    fs::create_dir_all(&path).unwrap();
+    for (modes, enabled) in [
+        ("[none] integrity confidentiality\n", false),
+        ("none [integrity] confidentiality\n", true),
+        ("none integrity [confidentiality]\n", true),
+        ("", false),
+    ] {
+        fs::write(path.join("lockdown"), modes).unwrap();
+        assert_eq!(
+            health_check("", dir.path(), HealthCheck::Lockdown),
+            enabled,
+            "{modes}"
+        );
+    }
+}
+
+#[test]
+fn health_hid_ports() {
+    for (config, restricted) in [
+        ("", false),
+        ("[usb_port_accesses]\nports_src = [[1, 2]]", false),
+        ("[usb_port_accesses]\nports_hid = [[3, 3]]", true),
+        // every HID device rejected
+        ("[usb_port_accesses]\nports_hid = []", true),
+    ] {
+        assert_eq!(
+            health_check(config, Path::new("/nonexistent"), HealthCheck::HidPorts),
+            restricted,
+            "{config}"
+        );
+    }
+}
+
+#[test]
+fn health_usb_ports() {
+    let missing = |config: &str| {
+        let result = health_result(config, Path::new("/nonexistent"), HealthCheck::UsbPorts);
+        (result.level != health::Level::Ok).then_some(result.details)
+    };
+    let both = vec![
+        "usb_port_accesses.ports_src".to_string(),
+        "usb_port_accesses.ports_dst".to_string(),
+    ];
+    assert_eq!(missing(""), Some(both.clone()));
+    // only HID devices restricted
+    assert_eq!(
+        missing("[usb_port_accesses]\nports_hid = [[3, 3]]"),
+        Some(both)
+    );
+    assert_eq!(
+        missing("[usb_port_accesses]\nports_src = [[1, 2]]"),
+        Some(vec!["usb_port_accesses.ports_dst".to_string()])
+    );
+    assert_eq!(
+        missing("[usb_port_accesses]\nports_dst = [[4, 3]]"),
+        Some(vec!["usb_port_accesses.ports_src".to_string()])
+    );
+    assert_eq!(
+        missing("[usb_port_accesses]\nports_src = [[1, 2]]\nports_dst = [[4, 3]]"),
+        None
+    );
+    // empty lists reject every device: restricted too
+    assert_eq!(
+        missing("[usb_port_accesses]\nports_src = []\nports_dst = []"),
+        None
+    );
+}
+
+/// Checks done by the client with the configuration `config`.
+fn health_checks(config: &str) -> Option<Vec<HealthCheck>> {
+    let gui = GUI::build(
+        conf_parse(config).unwrap(),
+        "/nonexistent".into(),
+        false,
+        false,
+    );
+    gui.health
+        .as_ref()
+        .map(|checks| checks.iter().map(|check| check.check.clone()).collect())
+}
+
+#[test]
+fn health_config() {
+    // disabled without the [health] section
+    assert_eq!(health_checks(""), None);
+    // every check by default
+    let checks = health_checks("[health]").unwrap();
+    assert_eq!(checks.len(), HealthCheck::ALL.len());
+    assert!(HealthCheck::ALL.iter().all(|check| checks.contains(check)));
+    // only the configured checks, the danger ones first, in their order
+    assert_eq!(
+        health_checks("[health]\nwarning = [\"secure_boot\"]\ndanger = [\"setup_mode\"]"),
+        Some(vec![HealthCheck::SetupMode, HealthCheck::SecureBoot])
+    );
+    assert_eq!(
+        health_checks("[health]\ndanger = [\"setup_mode\"]"),
+        Some(vec![HealthCheck::SetupMode])
+    );
+}
+
+#[test]
+fn health_levels() {
+    let root = tempfile::TempDir::new().unwrap();
+    let levels = |health: &str| {
+        let checks = health::checks(&conf_parse(health).unwrap(), root.path()).unwrap();
+        let levels: Vec<_> = checks.iter().map(|check| check.level).collect();
+        (levels, health::overall(&checks))
+    };
+    let config = "[health]\ndanger = [\"secure_boot\"]\nwarning = [\"uki\"]";
+    // both fail
+    assert_eq!(
+        levels(config),
+        (
+            vec![health::Level::Danger, health::Level::Warning],
+            health::Level::Danger
+        )
+    );
+    // only the warning fails
+    write_efivar(root.path(), SECURE_BOOT, &[1]);
+    assert_eq!(
+        levels(config),
+        (
+            vec![health::Level::Ok, health::Level::Warning],
+            health::Level::Warning
+        )
+    );
+    write_efivar(
+        root.path(),
+        "StubInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f",
+        b"s\0",
+    );
+    assert_eq!(
+        levels(config),
+        (
+            vec![health::Level::Ok, health::Level::Ok],
+            health::Level::Ok
+        )
+    );
+    assert_eq!(health::overall(&[]), health::Level::Ok);
+}
+
+#[test]
+fn health_disk_encryption() {
+    let check = |root: &Path| health_details(root, HealthCheck::DiskEncryption);
+    let root = tempfile::TempDir::new().unwrap();
+    let root = root.path();
+    // mounts can't be read
+    assert_eq!(check(root), Some(vec!["/ not found in the mounts".into()]));
+
+    // LVM on LUKS: /dev/mapper/vg-root -> dm-1, on dm-0
+    fs::create_dir_all(root.join("dev/mapper")).unwrap();
+    fs::write(root.join("dev/dm-1"), "").unwrap();
+    std::os::unix::fs::symlink("../dm-1", root.join("dev/mapper/vg-root")).unwrap();
+    write_sys(root, "sys/class/block/dm-1/dm/uuid", "LVM-abcdef\n");
+    write_sys(root, "sys/class/block/dm-1/slaves/dm-0", "");
+    write_sys(
+        root,
+        "sys/class/block/dm-0/dm/uuid",
+        "CRYPT-LUKS2-1234-root\n",
+    );
+    write_sys(root, "sys/class/block/dm-0/slaves/sda2", "");
+    fs::create_dir_all(root.join("sys/class/block/sda2")).unwrap();
+    write_mounts(
+        root,
+        &[
+            ("/", "rw,relatime", "ext4", "/dev/mapper/vg-root"),
+            ("/boot", "rw", "ext4", "/dev/sda1"),
+        ],
+    );
+    assert_eq!(check(root), None);
+
+    // LVM without encryption
+    write_sys(root, "sys/class/block/dm-0/dm/uuid", "LVM-other\n");
+    assert_eq!(check(root), Some(vec!["/ on /dev/mapper/vg-root".into()]));
+
+    for source in ["/dev/sda2", "overlay", "/dev/nonexistent"] {
+        write_mounts(root, &[("/", "rw", "ext4", source)]);
+        assert_eq!(check(root), Some(vec![format!("/ on {source}")]));
+    }
+}
+
+#[test]
+fn health_tmp_mounts() {
+    let check = |root: &Path| health_details(root, HealthCheck::TmpMounts);
+    let root = tempfile::TempDir::new().unwrap();
+    let root = root.path();
+    assert_eq!(
+        check(root),
+        Some(vec![
+            "/tmp: not found in the mounts".into(),
+            "/var/tmp: not found in the mounts".into(),
+            "/dev/shm: not found in the mounts".into(),
+        ])
+    );
+    let good = "rw,nosuid,nodev,noexec,relatime";
+    write_mounts(
+        root,
+        &[
+            ("/", "rw,relatime", "ext4", "/dev/sda2"),
+            ("/dev", "rw,nosuid", "devtmpfs", "udev"),
+            ("/dev/shm", good, "tmpfs", "tmpfs"),
+            ("/tmp", good, "tmpfs", "tmpfs"),
+            ("/var/tmp", good, "tmpfs", "tmpfs"),
+        ],
+    );
+    assert_eq!(check(root), None);
+
+    write_mounts(
+        root,
+        &[
+            ("/", "rw,relatime", "ext4", "/dev/sda2"),
+            ("/dev", "rw,nosuid", "devtmpfs", "udev"),
+            ("/dev/shm", "rw,nosuid,nodev", "tmpfs", "tmpfs"),
+            ("/tmp", good, "tmpfs", "tmpfs"),
+            // mounted over the first /tmp
+            ("/tmp", "rw,nodev", "tmpfs", "tmpfs"),
+            // /var/tmp is in /var
+            ("/var", "rw,nodev,nosuid", "ext4", "/dev/sda3"),
+            // not /var/tmp
+            ("/var/tmpfoo", good, "tmpfs", "tmpfs"),
+        ],
+    );
+    assert_eq!(
+        check(root),
+        Some(vec![
+            "/tmp: nosuid, noexec missing".into(),
+            "/var/tmp (on /var): noexec missing".into(),
+            "/dev/shm: noexec missing".into(),
+        ])
+    );
+}
+
+#[test]
+fn health_readonly_root() {
+    let check = |root: &Path| health_details(root, HealthCheck::ReadonlyRoot);
+    let root = tempfile::TempDir::new().unwrap();
+    let root = root.path();
+    assert_eq!(check(root), Some(vec!["/ not found in the mounts".into()]));
+    write_mounts(
+        root,
+        &[
+            ("/", "ro,relatime", "ext4", "/dev/sda2"),
+            ("/tmp", "rw", "tmpfs", "tmpfs"),
+        ],
+    );
+    assert_eq!(check(root), None);
+    write_mounts(root, &[("/", "rw,relatime", "ext4", "/dev/sda2")]);
+    assert_eq!(check(root), Some(vec![]));
+    // mount point with a space (escaped), not the root
+    write_mounts(
+        root,
+        &[
+            ("/", "ro", "ext4", "/dev/sda2"),
+            ("/my\\040dir", "rw", "ext4", "/dev/sdb1"),
+        ],
+    );
+    assert_eq!(check(root), None);
+}
+
+#[test]
+fn health_kernel_sysctl() {
+    let check = |root: &Path| health_details(root, HealthCheck::KernelSysctl);
+    let root = tempfile::TempDir::new().unwrap();
+    let root = root.path();
+    for (name, value) in [
+        ("kptr_restrict", "2"),
+        ("dmesg_restrict", "1"),
+        ("unprivileged_bpf_disabled", "2"),
+        ("yama/ptrace_scope", "3"),
+        ("kexec_load_disabled", "1"),
+        ("sysrq", "0"),
+    ] {
+        write_sys(
+            root,
+            &format!("proc/sys/kernel/{name}"),
+            &format!("{value}\n"),
+        );
+    }
+    assert_eq!(check(root), None);
+    // features not built in the kernel: nothing to restrict
+    for name in ["unprivileged_bpf_disabled", "kexec_load_disabled", "sysrq"] {
+        fs::remove_file(root.join("proc/sys/kernel").join(name)).unwrap();
+    }
+    assert_eq!(check(root), None);
+    write_sys(root, "proc/sys/kernel/kptr_restrict", "0\n");
+    write_sys(root, "proc/sys/kernel/sysrq", "16\n");
+    // Yama not built in: ptrace isn't restricted
+    fs::remove_file(root.join("proc/sys/kernel/yama/ptrace_scope")).unwrap();
+    assert_eq!(
+        check(root),
+        Some(vec![
+            "kernel.kptr_restrict = 0 (2 expected)".into(),
+            "kernel.yama.ptrace_scope can't be read".into(),
+            "kernel.sysrq = 16 (0 expected)".into(),
+        ])
+    );
+}
+
+#[test]
+fn health_dma() {
+    let check = |root: &Path| health_details(root, HealthCheck::Dma);
+    let root = tempfile::TempDir::new().unwrap();
+    let root = root.path();
+    assert_eq!(check(root), Some(vec!["no IOMMU enabled".into()]));
+    fs::create_dir_all(root.join("sys/class/iommu/dmar0")).unwrap();
+    assert_eq!(check(root), None);
+    write_sys(
+        root,
+        "sys/bus/thunderbolt/devices/domain0/security",
+        "user\n",
+    );
+    write_sys(root, "sys/bus/thunderbolt/devices/0-0/security", "none\n");
+    assert_eq!(check(root), None);
+    write_sys(
+        root,
+        "sys/bus/thunderbolt/devices/domain1/security",
+        "none\n",
+    );
+    assert_eq!(
+        check(root),
+        Some(vec!["Thunderbolt domain1: security level none".into()])
+    );
+}
+
+#[test]
+fn health_wireless() {
+    let check = |root: &Path| health_details(root, HealthCheck::Wireless);
+    let root = tempfile::TempDir::new().unwrap();
+    let root = root.path();
+    assert_eq!(check(root), None);
+    fs::create_dir_all(root.join("sys/class/net/lo")).unwrap();
+    fs::create_dir_all(root.join("sys/class/net/eth0")).unwrap();
+    assert_eq!(check(root), None);
+    fs::create_dir_all(root.join("sys/class/net/wlan0/wireless")).unwrap();
+    fs::create_dir_all(root.join("sys/class/net/wlp2s0/phy80211")).unwrap();
+    fs::create_dir_all(root.join("sys/class/bluetooth/hci0")).unwrap();
+    assert_eq!(
+        check(root),
+        Some(vec![
+            "Wi-Fi interface wlan0".into(),
+            "Wi-Fi interface wlp2s0".into(),
+            "Bluetooth adapter hci0".into(),
+        ])
+    );
+}
+
+#[test]
+fn health_net() {
+    let root = tempfile::TempDir::new().unwrap();
+    let problems = |interface: &str, addresses: &[&str]| {
+        let mut config = conf_parse("").unwrap();
+        config.health = Some(usbsas_config::Health {
+            danger: None,
+            warning: Some(vec![HealthCheck::Net(interface.into())]),
+        });
+        let addresses: Vec<std::net::IpAddr> =
+            addresses.iter().map(|addr| addr.parse().unwrap()).collect();
+        let addresses = |name: &str| {
+            assert_eq!(name, interface);
+            addresses.clone()
+        };
+        let probes = health::Probes {
+            addresses: &addresses,
+            space: &|_| panic!("no space needed"),
+        };
+        let checks = health::checks_with(&config, root.path(), &probes).unwrap();
+        assert_eq!(checks.len(), 1);
+        let check = &checks[0];
+        // orange when listed in warning
+        let failed = check.level != health::Level::Ok;
+        assert_eq!(failed, check.level == health::Level::Warning);
+        failed.then(|| check.details.clone())
+    };
+    assert_eq!(
+        problems("eth0", &[]),
+        Some(vec!["eth0 not found".to_string()])
+    );
+    write_sys(root.path(), "sys/class/net/eth0/operstate", "down\n");
+    write_sys(root.path(), "sys/class/net/eth0/flags", "0x1002\n");
+    assert_eq!(
+        problems("eth0", &[]),
+        Some(vec![
+            "eth0 is down (operstate: down)".to_string(),
+            "eth0 has no IP address".to_string()
+        ])
+    );
+    write_sys(root.path(), "sys/class/net/eth0/operstate", "up\n");
+    write_sys(root.path(), "sys/class/net/eth0/flags", "0x1003\n");
+    // link-local addresses don't count
+    assert_eq!(
+        problems("eth0", &["fe80::1", "169.254.3.4"]),
+        Some(vec!["eth0 has no IP address".to_string()])
+    );
+    assert_eq!(problems("eth0", &["fe80::1", "192.168.1.10"]), None);
+    assert_eq!(problems("eth0", &["2001:db8::10"]), None);
+    // without link state, up if IFF_UP is set
+    write_sys(root.path(), "sys/class/net/tun0/operstate", "unknown\n");
+    write_sys(root.path(), "sys/class/net/tun0/flags", "0x1091\n");
+    assert_eq!(problems("tun0", &["10.8.0.2"]), None);
+    write_sys(root.path(), "sys/class/net/tun0/flags", "0x1090\n");
+    assert_eq!(
+        problems("tun0", &["10.8.0.2"]),
+        Some(vec!["tun0 is down (operstate: unknown)".to_string()])
+    );
+}
+
+#[test]
+fn health_kernel_modules() {
+    let root = tempfile::TempDir::new().unwrap();
+    let check = |root: &Path| health_details(root, HealthCheck::KernelModules);
+    // /proc/modules can't be read
+    assert_eq!(
+        check(root.path()),
+        Some(vec![
+            "/proc/modules can't be read: No such file or directory (os error 2)".to_string()
+        ])
+    );
+    write_sys(
+        root.path(),
+        "proc/modules",
+        "uinput 24576 1 - Live 0x0000000000000000\n\
+         usb_storage 86016 1 uas, Live 0x0000000000000000\n\
+         uas 32768 0 - Live 0x0000000000000000\n\
+         hid_generic 12288 0 - Live 0x0000000000000000\n",
+    );
+    // its driver is registered too, reported once
+    fs::create_dir_all(root.path().join("sys/bus/usb/drivers/usb-storage")).unwrap();
+    assert_eq!(
+        check(root.path()),
+        Some(vec![
+            "usb_storage loaded".to_string(),
+            "uas loaded".to_string(),
+            "hid_generic loaded".to_string()
+        ])
+    );
+    // built in the kernel: the driver is registered without the module
+    write_sys(root.path(), "proc/modules", "");
+    fs::create_dir_all(root.path().join("sys/bus/hid/drivers/hid-generic")).unwrap();
+    assert_eq!(
+        check(root.path()),
+        Some(vec![
+            "usb_storage built in the kernel".to_string(),
+            "hid_generic built in the kernel".to_string()
+        ])
+    );
+    // only usbsas' own modules (uinput) and others
+    fs::remove_dir_all(root.path().join("sys")).unwrap();
+    write_sys(
+        root.path(),
+        "proc/modules",
+        "uinput 24576 1 - Live 0x0000000000000000\n\
+         usb_storage_x 1 0 - Live 0x0000000000000000\n",
+    );
+    assert_eq!(check(root.path()), None);
+    // a danger by default
+    let config = conf_parse("[health]").unwrap();
+    assert!(
+        config
+            .health
+            .unwrap()
+            .danger()
+            .contains(&HealthCheck::KernelModules)
+    );
+}
+
+#[test]
+fn health_free_space() {
+    let root = Path::new("/root");
+    let problems = |out_directory: &str, space: std::io::Result<health::Space>| {
+        let mut config =
+            conf_parse(&format!("out_directory = \"{out_directory}\"\n[health]")).unwrap();
+        config.health.as_mut().unwrap().warning = Some(vec![HealthCheck::FreeSpace]);
+        let space = |path: &Path| {
+            // the out_directory of the configuration, under root
+            assert_eq!(path, root.join(out_directory.trim_start_matches('/')));
+            match &space {
+                Ok(space) => Ok(*space),
+                Err(err) => Err(std::io::Error::new(err.kind(), err.to_string())),
+            }
+        };
+        let probes = health::Probes {
+            addresses: &|_| panic!("no address needed"),
+            space: &space,
+        };
+        let checks = health::checks_with(&config, root, &probes).unwrap();
+        assert_eq!(checks.len(), 1);
+        let failed = checks[0].level != health::Level::Ok;
+        assert_eq!(failed, checks[0].level == health::Level::Warning);
+        failed.then(|| checks[0].details.clone())
+    };
+    let space = |available, total| Ok(health::Space { available, total });
+    const GIB: u64 = 1 << 30;
+    // at least 20% available
+    assert_eq!(
+        problems("/var/lib/usbsas", space(20 * GIB, 100 * GIB)),
+        None
+    );
+    assert_eq!(
+        problems("/var/lib/usbsas", space(100 * GIB, 100 * GIB)),
+        None
+    );
+    assert_eq!(
+        problems("/var/lib/usbsas", space(19 * GIB, 100 * GIB)),
+        Some(vec![
+            "/root/var/lib/usbsas: 19.0 GiB available out of 100.0 GiB (19%, 20% expected)"
+                .to_string()
+        ])
+    );
+    // no overflow with huge file systems
+    assert_eq!(problems("/data", space(u64::MAX / 4, u64::MAX)), None);
+    assert!(problems("/data", space(u64::MAX / 6, u64::MAX)).is_some());
+    assert_eq!(
+        problems(
+            "/missing",
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "not found"
+            ))
+        ),
+        Some(vec!["/root/missing: not found".to_string()])
+    );
+}
+
+#[test]
+fn health_free_space_real() {
+    // the actual file system of a temporary directory can be measured
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut config = conf_parse(&format!(
+        "out_directory = \"{}\"\n[health]\nwarning = [\"free_space\"]",
+        dir.path().display()
+    ))
+    .unwrap();
+    let checks = health::checks(&config, Path::new("/")).unwrap();
+    assert_eq!(checks[0].check, HealthCheck::FreeSpace);
+    // missing directory
+    config.out_directory = dir.path().join("missing").display().to_string();
+    let checks = health::checks(&config, Path::new("/")).unwrap();
+    assert_eq!(checks[0].level, health::Level::Warning);
+}
+
+#[test]
+fn health_names() {
+    // the configuration names the checks with their translation id
+    for check in HealthCheck::ALL {
+        assert_eq!(
+            HealthCheck::try_from(health::id(check).to_string()).as_ref(),
+            Ok(check)
+        );
+    }
+    assert_eq!(
+        HealthCheck::try_from("net/eth0".to_string()),
+        Ok(HealthCheck::Net("eth0".into()))
+    );
+}
+
+#[test]
+fn health_refresh() {
+    let root = tempfile::TempDir::new().unwrap();
+    let config = conf_parse(
+        "out_directory = \"/data\"\n[health]\n\
+         danger = [\"secure_boot\", \"free_space\"]\nwarning = [\"net/eth0\"]",
+    )
+    .unwrap();
+    let available = std::cell::Cell::new(0);
+    let space = |_: &Path| {
+        Ok(health::Space {
+            available: available.get(),
+            total: 100,
+        })
+    };
+    let probes = health::Probes {
+        addresses: &|_| vec!["192.168.1.10".parse().unwrap()],
+        space: &space,
+    };
+    let levels =
+        |checks: &[health::Check]| -> Vec<_> { checks.iter().map(|check| check.level).collect() };
+    let mut checks = health::checks_with(&config, root.path(), &probes).unwrap();
+    assert_eq!(
+        levels(&checks),
+        [
+            health::Level::Danger,
+            health::Level::Danger,
+            health::Level::Warning
+        ]
+    );
+    // everything is fixed, only free_space and net/eth0 are done again
+    write_efivar(root.path(), SECURE_BOOT, &[1]);
+    available.set(50);
+    write_sys(root.path(), "sys/class/net/eth0/operstate", "up\n");
+    health::refresh_with(&mut checks, &config, root.path(), &probes);
+    assert_eq!(
+        levels(&checks),
+        [health::Level::Danger, health::Level::Ok, health::Level::Ok]
+    );
+    assert!(checks[1].details.is_empty());
+    // they fail again with the level of their list
+    available.set(10);
+    fs::remove_dir_all(root.path().join("sys/class/net/eth0")).unwrap();
+    health::refresh_with(&mut checks, &config, root.path(), &probes);
+    assert_eq!(
+        levels(&checks),
+        [
+            health::Level::Danger,
+            health::Level::Danger,
+            health::Level::Warning
+        ]
+    );
+    assert_eq!(checks[2].details, ["eth0 not found"]);
+}
+
+#[test]
+fn health_refresh_on_reset() {
+    // the working directory doesn't exist yet: free_space fails
+    let dir = tempfile::TempDir::new().unwrap();
+    let out = dir.path().join("out");
+    let mut client = Client::with_config(
+        server(),
+        &format!(
+            "out_directory = \"{}\"\n[health]\nwarning = [\"free_space\"]",
+            out.display()
+        ),
+    );
+    let level = |client: &Client| client.gui.health.as_ref().unwrap()[0].level;
+    assert_eq!(level(&client), health::Level::Warning);
+    client.start_server();
+    client.run(Message::Tick(Instant::now()));
+    fs::create_dir(&out).unwrap();
+    // not done again during the session
+    client.run(Message::HealthPopup(true));
+    assert_eq!(level(&client), health::Level::Warning);
+    client.reset();
+    assert_eq!(level(&client), health::Level::Ok);
+}
+
+#[test]
+fn health_popup() {
+    // indicator disabled: the popup can't be shown
+    let mut client = Client::new(server());
+    assert!(client.gui.health.is_none());
+    client.run(Message::HealthPopup(true));
+    assert!(!client.gui.health_popup);
+
+    let mut client = Client::with_config(server(), "[health]");
+    client.start_server();
+    client.run(Message::Tick(Instant::now()));
+    assert!(!client.gui.health_popup);
+    client.run(Message::HealthPopup(true));
+    assert!(client.gui.health_popup);
+    // the popup doesn't change the state of the session
+    assert!(matches!(client.gui.state, State::Init));
+    client.run(Message::HealthPopup(false));
+    assert!(!client.gui.health_popup);
 }

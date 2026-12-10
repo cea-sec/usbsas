@@ -94,6 +94,156 @@ pub struct FaqEntry {
     pub lang: Option<String>,
 }
 
+/// Security check of the station, displayed by the health indicator of the
+/// client. Named in snake case in the configuration (`secure_boot`), and
+/// `net/<interface>` for `Net`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(try_from = "String")]
+pub enum HealthCheck {
+    /// The station booted with Secure Boot enabled
+    SecureBoot,
+    /// Secure Boot isn't in setup mode (a platform key is enrolled)
+    SetupMode,
+    /// No Microsoft certificate in the Secure Boot databases (`db` and `KEK`)
+    CustomKeys,
+    /// The station booted a unified kernel image (systemd-stub)
+    Uki,
+    /// The kernel lockdown is enabled
+    Lockdown,
+    /// The kernel doesn't handle USB mass storage and HID devices itself
+    /// (`usb_storage`, `uas`, HID drivers...)
+    KernelModules,
+    /// `usb_port_accesses.ports_hid` is set
+    HidPorts,
+    /// `usb_port_accesses.ports_src` and `usb_port_accesses.ports_dst` are set
+    UsbPorts,
+    /// The root file system is on an encrypted (dm-crypt) device
+    DiskEncryption,
+    /// `/tmp`, `/var/tmp` and `/dev/shm` are mounted `nodev,nosuid,noexec`
+    TmpMounts,
+    /// The root file system is mounted read only
+    ReadonlyRoot,
+    /// The recommended kernel hardening sysctls are set
+    KernelSysctl,
+    /// An IOMMU is enabled and Thunderbolt doesn't accept every device
+    Dma,
+    /// No Wi-Fi interface nor Bluetooth adapter
+    Wireless,
+    /// At least 20 % of the file system of `out_directory` is available
+    FreeSpace,
+    /// The network interface is up and has an IP address (`net/<interface>`),
+    /// never done by default
+    Net(String),
+}
+
+impl TryFrom<String> for HealthCheck {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        if let Some(interface) = name.strip_prefix("net/") {
+            // a file name in /sys/class/net, at most IFNAMSIZ - 1 bytes
+            if interface.is_empty()
+                || interface.len() > 15
+                || matches!(interface, "." | "..")
+                || interface
+                    .chars()
+                    .any(|c| c == '/' || c == ':' || c.is_whitespace() || c.is_control())
+            {
+                return Err(format!("invalid network interface: `{interface}`"));
+            }
+            return Ok(HealthCheck::Net(interface.to_string()));
+        }
+        Ok(match name.as_str() {
+            "secure_boot" => HealthCheck::SecureBoot,
+            "setup_mode" => HealthCheck::SetupMode,
+            "custom_keys" => HealthCheck::CustomKeys,
+            "uki" => HealthCheck::Uki,
+            "lockdown" => HealthCheck::Lockdown,
+            "kernel_modules" => HealthCheck::KernelModules,
+            "hid_ports" => HealthCheck::HidPorts,
+            "usb_ports" => HealthCheck::UsbPorts,
+            "disk_encryption" => HealthCheck::DiskEncryption,
+            "tmp_mounts" => HealthCheck::TmpMounts,
+            "readonly_root" => HealthCheck::ReadonlyRoot,
+            "kernel_sysctl" => HealthCheck::KernelSysctl,
+            "dma" => HealthCheck::Dma,
+            "wireless" => HealthCheck::Wireless,
+            "free_space" => HealthCheck::FreeSpace,
+            _ => return Err(format!("unknown health check `{name}`")),
+        })
+    }
+}
+
+impl HealthCheck {
+    /// Every check without parameter, in their default order.
+    pub const ALL: &[HealthCheck] = &[
+        HealthCheck::SecureBoot,
+        HealthCheck::SetupMode,
+        HealthCheck::CustomKeys,
+        HealthCheck::Uki,
+        HealthCheck::Lockdown,
+        HealthCheck::KernelModules,
+        HealthCheck::HidPorts,
+        HealthCheck::UsbPorts,
+        HealthCheck::DiskEncryption,
+        HealthCheck::TmpMounts,
+        HealthCheck::ReadonlyRoot,
+        HealthCheck::KernelSysctl,
+        HealthCheck::Dma,
+        HealthCheck::Wireless,
+        HealthCheck::FreeSpace,
+    ];
+
+    /// Checks in `warning` by default: the others are in `danger`.
+    pub const WARNING: &[HealthCheck] = &[
+        HealthCheck::CustomKeys,
+        HealthCheck::Uki,
+        HealthCheck::HidPorts,
+        HealthCheck::UsbPorts,
+        HealthCheck::TmpMounts,
+        HealthCheck::ReadonlyRoot,
+        HealthCheck::KernelSysctl,
+        HealthCheck::Dma,
+        HealthCheck::Wireless,
+        HealthCheck::FreeSpace,
+    ];
+}
+
+/// Health indicator of the client (`[health]`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Health {
+    /// Checks whose failure makes the indicator red, in display order
+    pub danger: Option<Vec<HealthCheck>>,
+    /// Checks whose failure makes the indicator orange (unless a `danger`
+    /// check fails too), displayed after the `danger` ones
+    pub warning: Option<Vec<HealthCheck>>,
+}
+
+impl Health {
+    /// Checks whose failure makes the indicator red.
+    pub fn danger(&self) -> Vec<HealthCheck> {
+        match (&self.danger, &self.warning) {
+            (Some(danger), _) => danger.clone(),
+            (None, Some(_)) => vec![],
+            (None, None) => HealthCheck::ALL
+                .iter()
+                .filter(|check| !HealthCheck::WARNING.contains(check))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// Checks whose failure makes the indicator orange.
+    pub fn warning(&self) -> Vec<HealthCheck> {
+        match (&self.danger, &self.warning) {
+            (_, Some(warning)) => warning.clone(),
+            (Some(_), None) => vec![],
+            (None, None) => HealthCheck::WARNING.to_vec(),
+        }
+    }
+}
+
 /// Remote analyzer (`[analyzer]`). Only files from USB sources are analyzed.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -176,6 +326,8 @@ pub struct Config {
     pub menu_img: Option<String>,
     /// Questions added at the end of the FAQ of the client
     pub faq: Option<Vec<FaqEntry>>,
+    /// Health indicator of the client
+    pub health: Option<Health>,
     /// Keep the session's working files after the session (false by default)
     pub keep_tmp_files: Option<bool>,
     // filled by usbsas process
@@ -238,6 +390,24 @@ pub fn conf_parse(conf_str: &str) -> io::Result<Config> {
         .find(|lang| !matches!(*lang, "en" | "fr"))
     {
         return Err(invalid(format!("unsupported FAQ lang: {lang}")));
+    }
+    if let Some(health) = &config.health {
+        let (danger, warning) = (health.danger(), health.warning());
+        if danger.is_empty() && warning.is_empty() {
+            return Err(invalid("health without check".into()));
+        }
+        for list in [&danger, &warning] {
+            for (i, check) in list.iter().enumerate() {
+                if list[..i].contains(check) {
+                    return Err(invalid(format!("duplicate health check: {check:?}")));
+                }
+            }
+        }
+        if let Some(check) = warning.iter().find(|check| danger.contains(check)) {
+            return Err(invalid(format!(
+                "health check both danger and warning: {check:?}"
+            )));
+        }
     }
     Ok(config)
 }

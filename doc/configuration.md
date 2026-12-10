@@ -72,8 +72,9 @@ Running usbsas as root isn't needed and isn't recommended.
 
 ### Kernel hardening sysctls
 
-`/etc/sysctl.d/90-usbsas.conf` sets kernel hardening sysctls:
-`kernel.kptr_restrict = 2`, `kernel.dmesg_restrict = 1`,
+`/etc/sysctl.d/90-usbsas.conf` sets kernel hardening sysctls, the ones the
+`kernel_sysctl` check of the [Security indicator](#graphicalinterface)
+verifies: `kernel.kptr_restrict = 2`, `kernel.dmesg_restrict = 1`,
 `kernel.unprivileged_bpf_disabled = 1`, `kernel.yama.ptrace_scope = 2`,
 `kernel.kexec_load_disabled = 1` and `kernel.sysrq = 0` (see
 [Kernel](./kiosk.md#kernel)). They're read at boot, the package doesn't apply
@@ -376,6 +377,55 @@ lang = "fr"
 
 `lang` (`en` or `fr`) is optional: without it, the question is displayed in
 every language.
+
+The **Security** indicator, next to the version at the bottom of the interface,
+sums up security checks of the station. It is:
+
+- green when every check passes,
+- orange when only checks of `warning` fail: recommended hardening is missing,
+- red when a check of `danger` fails: the station isn't protected as it should
+  be.
+
+Clicking it shows the result of each check and, for the checks covering several
+points (mount points, sysctls...), which ones failed. It is only displayed if
+the `[health]` section is set:
+
+```toml
+[health]
+danger = ["secure_boot", "setup_mode", "lockdown", "hid_ports", "disk_encryption"]
+warning = ["tmp_mounts", "net/eth0"]
+```
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `danger` | the checks marked *danger* below | Checks whose failure makes the indicator red, displayed first |
+| `warning` | the checks marked *warning* below | Checks whose failure makes the indicator orange |
+
+A check can't be in both lists, and checks in neither aren't done. If the
+section is present and both lists are unset, the defaults apply.
+
+| Check | Default list | Passes if |
+|-------|--------------|-----------|
+| `secure_boot` | danger | The station booted with Secure Boot enabled (see [Secure boot](./kiosk.md#secureboot)) |
+| `setup_mode` | danger | Secure Boot isn't in setup mode: a platform key is enrolled, so keys can't be replaced from the operating system |
+| `custom_keys` | warning | The Secure Boot databases (`db` and `KEK`) don't contain any Microsoft certificate: the administrator enrolled their own keys and removed the default ones |
+| `uki` | warning | The station booted a unified kernel image with systemd-stub (`StubInfo` EFI variable). Stations locking the command line with a bootloader password instead can't be checked: leave this check out |
+| `lockdown` | danger | The kernel lockdown is in `integrity` or `confidentiality` mode |
+| `kernel_modules` | danger | No kernel module handles the devices usbsas handles itself: `usb_storage` and `uas` (blocked by `usbsas-server`), `hid`, `usbhid`, `hid_generic`, `hid_multitouch`, `usbmouse`, `mousedev`, `psmouse`, `atkbd` and `i8042` (blocked by `usbsas-hid`) aren't loaded (`/proc/modules`) nor built in the kernel (their driver in `/sys/bus`). Without `usbsas-hid`, the HID drivers are needed: leave this check out (see [Kernel modules](./kiosk.md#modules)) |
+| `hid_ports` | danger | `ports_hid` is set in [`[usb_port_accesses]`](#usbport), an empty list included |
+| `usb_ports` | warning | `ports_src` and `ports_dst` are set in [`[usb_port_accesses]`](#usbport), empty lists included |
+| `disk_encryption` | danger | The root file system is on a dm-crypt device, possibly through other device mapper devices (LVM on LUKS...). A live system (root on `overlay`) fails it: leave this check out |
+| `tmp_mounts` | warning | `/tmp`, `/var/tmp` and `/dev/shm` are mounted `nodev,nosuid,noexec` (the mount containing them if they aren't mount points, see [File systems](./kiosk.md#filesystems)) |
+| `readonly_root` | warning | The root file system is mounted read only (see [File systems](./kiosk.md#filesystems)) |
+| `kernel_sysctl` | warning | `kernel.kptr_restrict = 2`, `kernel.dmesg_restrict = 1`, `kernel.unprivileged_bpf_disabled = 1` or `2`, `kernel.yama.ptrace_scope = 2` or `3`, `kernel.kexec_load_disabled = 1`, `kernel.sysrq = 0` (see [Kernel](./kiosk.md#kernel)). The BPF, kexec and SysRq ones may be missing if the kernel is built without these features |
+| `dma` | warning | An IOMMU is enabled (`/sys/class/iommu` isn't empty) and no Thunderbolt domain has the `none` security level. An IOMMU in passthrough mode (`iommu=pt`) isn't detected (see [DMA protection](./kiosk.md#dma)) |
+| `wireless` | warning | The station has no Wi-Fi interface and no Bluetooth adapter (see [Wi-Fi and Bluetooth](./kiosk.md#wireless)) |
+| `free_space` | warning | At least 20 % of the file system of `out_directory` (see [General](#general)) is available to unprivileged users, the space reserved for root aside. Transfers need about twice the size of the transferred files there (see [Working directory](#system)) |
+| `net/<interface>` | none | The network interface (`net/eth0` for `eth0`) is up and has an IP address, link-local ones aside: network destinations, the network source and the analyzer can be reached through it. An interface without link state (`operstate` `unknown`) is up if it is administratively up |
+
+The checks are done when the interface starts. `free_space` and
+`net/<interface>`, whose result can change while the station runs, are done
+again each time a session ends.
 
 ### <a name="postcopy">Post copy command</a>
 
