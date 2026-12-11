@@ -143,16 +143,15 @@ impl Drop for Imager {
     }
 }
 
-fn main() -> Result<()> {
-    env_logger::builder().format_timestamp(None).init();
-    let matches = Command::new("usbsas-imager")
+fn cli() -> Command {
+    Command::new("usbsas-imager")
         .about("Clone a usb device (Mass Storage) with usbsas")
         .version("1.0")
         .arg(
             Arg::new("busnum")
                 .value_name("BUSNUM")
                 .requires("devnum")
-                .value_parser(clap::value_parser!(u32))
+                .value_parser(clap::value_parser!(u32).range(1..))
                 .help("Bus number of the output device")
                 .index(1)
                 .num_args(1)
@@ -162,7 +161,7 @@ fn main() -> Result<()> {
             Arg::new("devnum")
                 .value_name("DEVNUM")
                 .requires("busnum")
-                .value_parser(clap::value_parser!(u32))
+                .value_parser(clap::value_parser!(u32).range(1..))
                 .help("Device number of the output device")
                 .index(2)
                 .num_args(1)
@@ -194,7 +193,11 @@ fn main() -> Result<()> {
                 .conflicts_with("output")
                 .action(clap::ArgAction::SetTrue),
         )
-        .get_matches();
+}
+
+fn main() -> Result<()> {
+    env_logger::builder().format_timestamp(None).init();
+    let matches = cli().get_matches();
 
     let config_path = matches.get_one::<String>("config").unwrap();
     let writer = if let Some(path) = matches.get_one::<String>("output") {
@@ -239,4 +242,38 @@ fn main() -> Result<()> {
     eprintln!("Device cloned successfully");
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_valid() {
+        cli().debug_assert();
+        let matches = cli()
+            .try_get_matches_from(["usbsas-imager", "-o", "out.bin", "3", "12"])
+            .unwrap();
+        assert_eq!(matches.get_one::<u32>("busnum"), Some(&3));
+        assert_eq!(matches.get_one::<u32>("devnum"), Some(&12));
+        assert_eq!(
+            matches.get_one::<String>("output").map(String::as_str),
+            Some("out.bin")
+        );
+    }
+
+    #[test]
+    fn cli_invalid() {
+        for args in [
+            // 0 0 resets dev2scsi, which never answers: used to hang
+            &["usbsas-imager", "0", "0"][..],
+            &["usbsas-imager", "0", "5"],
+            &["usbsas-imager", "1", "0"],
+            &["usbsas-imager", "-1", "5"],
+            &["usbsas-imager", "1"],
+            &["usbsas-imager", "-o", "out.bin", "-O", "1", "2"],
+        ] {
+            assert!(cli().try_get_matches_from(args).is_err(), "{args:?}");
+        }
+    }
 }
