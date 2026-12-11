@@ -465,15 +465,18 @@ fn copy_empty_bitvec() {
 
 #[test]
 fn copy_bitvec_beyond_image() {
-    let fs = tmpfile(&fs_image(8));
-    let dev = device(16 * SECTOR, 0xEE);
-    let mut fs2dev = Running::opened(&fs, &dev);
-    fs2dev.load_bitvec(&bitvec(16, &[(0, 1), (9, 10)]), 1);
-    let err = fs2dev.writefs().unwrap_err();
-    assert_eq!(err.to_string(), "weird bitvec received");
-    fs2dev.end();
-    // nothing written
-    assert_eq!(contents(&dev), [0xEE; 16 * SECTOR]);
+    // Sector 8 starts right after the 8 sectors image
+    for beyond in [8, 9, 15] {
+        let fs = tmpfile(&fs_image(8));
+        let dev = device(16 * SECTOR, 0xEE);
+        let mut fs2dev = Running::opened(&fs, &dev);
+        fs2dev.load_bitvec(&bitvec(16, &[(0, 1), (beyond, beyond + 1)]), 1);
+        let err = fs2dev.writefs().unwrap_err();
+        assert_eq!(err.to_string(), "weird bitvec received", "{beyond}");
+        fs2dev.end();
+        // nothing written
+        assert_eq!(contents(&dev), [0xEE; 16 * SECTOR], "{beyond}");
+    }
 }
 
 #[test]

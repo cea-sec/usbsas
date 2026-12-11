@@ -6108,7 +6108,6 @@ dependencies = [
 name = "usbsas-tools"
 version = "0.3.5"
 dependencies = [
- "bitvec",
  "clap",
  "env_logger",
  "fuse_mt",

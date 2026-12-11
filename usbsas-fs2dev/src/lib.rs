@@ -226,7 +226,7 @@ impl CopyingState {
         self.fs.rewind()?;
 
         if let Some(last_sector) = self.fs_bv.bv.last_one() {
-            if last_sector * SECTOR_SIZE as usize > fs_size as usize {
+            if last_sector * SECTOR_SIZE as usize >= fs_size as usize {
                 comm.error("weird bitvec received")?;
                 return Ok(State::WaitEnd(WaitEndState {}));
             }
