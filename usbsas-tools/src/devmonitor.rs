@@ -21,12 +21,14 @@ type Result<T> = std::result::Result<T, Error>;
 /// Kind of a device, from its `ID_USB_INTERFACES` property
 /// (`:CCSSPP:CCSSPP:`).
 fn device_kind(interfaces: &str) -> &'static str {
-    if interfaces.contains(":080650:") {
+    let has_class = |class| {
+        interfaces
+            .split(':')
+            .any(|iface| iface.get(0..2) == Some(class))
+    };
+    if has_class("08") {
         "Mass Storage"
-    } else if interfaces
-        .split(':')
-        .any(|iface| iface.get(0..2) == Some("03"))
-    {
+    } else if has_class("03") {
         "HID"
     } else {
         "unknown"
@@ -157,11 +159,14 @@ mod tests {
     #[test]
     fn kind() {
         assert_eq!(device_kind(":080650:"), "Mass Storage");
+        // UAS and optical drives are mass storage too
+        assert_eq!(device_kind(":080662:"), "Mass Storage");
+        assert_eq!(device_kind(":080250:"), "Mass Storage");
         assert_eq!(device_kind(":030101:030102:"), "HID");
         assert_eq!(device_kind(":0e0100:0e0200:"), "unknown");
         assert_eq!(device_kind(""), "unknown");
         assert_eq!(device_kind(":0:"), "unknown");
-        // "03" elsewhere than in the class isn't a match
+        // "08" or "03" elsewhere than in the class isn't a match
         assert_eq!(device_kind(":ff0803:ff0308:"), "unknown");
     }
 
