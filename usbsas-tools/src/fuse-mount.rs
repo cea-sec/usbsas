@@ -79,7 +79,13 @@ impl UsbsasFS {
     /// `partnum` (from 0).
     fn new(busnum: u32, devnum: u32, partnum: u32) -> Result<Self> {
         log::debug!("Opening device {busnum} {devnum}");
-        let mut scsi2files = UsbsasChildSpawner::new("usbsas-scsi2files").spawn::<ComRqFiles>()?;
+        // Built first so that scsi2files is ended (Drop) on errors
+        let mut fs = Self {
+            scsi2files: RwLock::new(
+                UsbsasChildSpawner::new("usbsas-scsi2files").spawn::<ComRqFiles>()?,
+            ),
+        };
+        let scsi2files = fs.scsi2files.get_mut().unwrap();
         let _ = scsi2files
             .comm
             .opendevice(proto::files::RequestOpenDevice { busnum, devnum })?;
@@ -103,9 +109,7 @@ impl UsbsasFS {
                 partnum + 1
             )));
         }
-        Ok(Self {
-            scsi2files: RwLock::new(scsi2files),
-        })
+        Ok(fs)
     }
 }
 
