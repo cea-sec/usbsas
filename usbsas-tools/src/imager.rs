@@ -82,12 +82,13 @@ impl Imager {
             .unlock_with((u64::from(self.devnum) << 32) | u64::from(self.busnum))?;
 
         let rep: proto::scsi::Response = self.dev2scsi.comm.recv()?;
-        let (dev_size, block_size) =
-            if let Some(proto::scsi::response::Msg::OpenDevice(rep)) = rep.msg {
-                (rep.dev_size, rep.block_size)
-            } else {
-                return Err(Error::Device("Couldn't open device".to_string()));
-            };
+        let (dev_size, block_size) = match rep.msg {
+            Some(proto::scsi::response::Msg::OpenDevice(rep)) => (rep.dev_size, rep.block_size),
+            Some(proto::scsi::response::Msg::Error(err)) => {
+                return Err(Error::Device(format!("Couldn't open device: {}", err.err)));
+            }
+            _ => return Err(Error::Device("Couldn't open device".to_string())),
+        };
 
         // Shiny progress bar
         let pb = indicatif::ProgressBar::new(dev_size);
