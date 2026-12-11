@@ -5,17 +5,17 @@
 use serde::{Deserialize, Serialize};
 use usbsas_config::Filter;
 
-/// A filter rule. A path matches if it satisfies every condition that is set
-/// (case insensitive).
+/// A filter rule. A file name matches if it satisfies every condition that is
+/// set (case insensitive).
 #[cfg_attr(test, derive(Serialize, Deserialize))]
 pub struct Rule {
-    /// Path contains all these strings
+    /// Name contains all these strings
     pub contain: Option<Vec<String>>,
-    /// Path starts with this string
+    /// Name starts with this string
     pub start: Option<String>,
-    /// Path ends with this string
+    /// Name ends with this string
     pub end: Option<String>,
-    /// Path is exactly this string
+    /// Name is exactly this string
     pub exact: Option<String>,
 }
 
@@ -93,14 +93,18 @@ impl Rules {
         }
     }
 
-    /// Return true if a filename matches a rule
+    /// Return true if a file name matches a rule
     pub fn match_all(&self, input: &str) -> bool {
-        for f in self.rules.iter() {
-            if f.match_(input) {
-                return true;
-            }
-        }
-        false
+        self.rules.iter().any(|f| f.match_(input))
+    }
+
+    /// Return true if the base name of `path`, or of one of its parent
+    /// directories, matches a rule: the content of a filtered directory is
+    /// filtered too.
+    pub fn match_path(&self, path: &str) -> bool {
+        path.split('/')
+            .filter(|name| !name.is_empty())
+            .any(|name| self.match_all(name))
     }
 }
 
@@ -137,12 +141,11 @@ exact = "lorem ipsum"
 "#;
 
     /// The filters of the configuration shipped with usbsas, applied like the
-    /// server does: to the whole path, without the leading `/`.
+    /// server does: to the base name of the file and of its parents.
     #[test]
     fn default_config_filters() {
         let config = usbsas_config::conf_parse(include_str!("../assets/config.toml")).unwrap();
         let rules = Rules::from(config.filters.unwrap()).into_lowercase();
-        let filtered = |path: &str| rules.match_all(path.trim_start_matches('/'));
         for path in [
             "/__MACOSX",
             "/dir/__MACOSX/file",
@@ -150,27 +153,52 @@ exact = "lorem ipsum"
             "/dir/.ds_store",
             "/Thumbs.db",
             "/dir/thumbs.db",
-            "/dir/shortcut.LNK.whatever",
-            "/dir/a.lnk/file",
+            "/shortcut.lnk",
+            "/dir/shortcut.LNK",
             "/autorun.inf",
             "/AUTORUN.INF",
+            // exact applies to the base name, in any directory
+            "/dir/autorun.inf",
+            // children of a filtered directory are filtered
+            "/autorun.inf/file",
+            "/dir/__macosx/sub/dir/file.txt",
+            "/dir.lnk/whatever",
         ] {
-            assert!(filtered(path), "{path}");
+            assert!(rules.match_path(path), "{path}");
         }
         for path in [
             "/",
             "/file.txt",
             "/dir/file.txt",
             "/macosx",
-            // end and contain must both match
-            "/shortcut.lnk",
-            // exact applies to the whole path: autorun.inf is only filtered
-            // at the root of the source
-            "/dir/autorun.inf",
+            // end must match the end of the name
+            "/dir/shortcut.LNK.whatever",
+            "/dir/a.lnk.d/file",
+            // exact must match the whole name
             "/autorun.inf.txt",
+            // matched on each name, not across the path
+            "/lnk/x",
+            "/__mac/osx",
         ] {
-            assert!(!filtered(path), "{path}");
+            assert!(!rules.match_path(path), "{path}");
         }
+    }
+
+    /// `start` and `end` apply to each name, not to the whole path.
+    #[test]
+    fn test_filters_basename() {
+        let rules: Rules = toml::from_str(CONF).expect("can't parse toml");
+        let rules = rules.into_lowercase();
+        assert!(rules.match_path("/dir/.bad"));
+        assert!(rules.match_path("/.bad/file"));
+        assert!(rules.match_path("/a/b/c.lnk"));
+        assert!(rules.match_path("/a/c.lnk/d/e.txt"));
+        assert!(rules.match_path("/a/lorem/b"));
+        assert!(!rules.match_path("/a/b/lorem.txt"));
+        assert!(rules.match_path("/lorem ipsum/x.txt"));
+        assert!(!rules.match_path("/ipsum/x.lnk.d"));
+        assert!(!rules.match_path("/X frag1/frag2 Y"));
+        assert!(rules.match_path("/a/X frag1 frag2 Y/b"));
     }
 
     #[test]

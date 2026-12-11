@@ -61,17 +61,18 @@ pub struct PostCopy {
 
 /// File name filter (`[[filters]]`). A file matching a filter is not
 /// transferred. A filter matches if all of its set conditions match, they're
-/// tested case insensitively on the full path of the file.
+/// tested case insensitively on the base name of the file and of each of its
+/// parent directories: the content of a filtered directory is filtered too.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Filter {
-    /// Path contains all these strings
+    /// Name contains all these strings
     pub contain: Option<Vec<String>>,
-    /// Path starts with this string
+    /// Name starts with this string
     pub start: Option<String>,
-    /// Path ends with this string
+    /// Name ends with this string
     pub end: Option<String>,
-    /// Path is exactly this string
+    /// Name is exactly this string
     pub exact: Option<String>,
 }
 
