@@ -134,7 +134,8 @@ impl fuse_mt::FilesystemMT for UsbsasFS {
         {
             Ok(rep) => rep,
             Err(err) => {
-                log::error!("getattr err: {:?} {err}", path);
+                // Often a lookup of a file that doesn't exist
+                log::debug!("getattr err: {:?} {err}", path);
                 return Err(libc::ENOENT);
             }
         };
