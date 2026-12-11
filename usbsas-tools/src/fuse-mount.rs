@@ -75,10 +75,17 @@ struct UsbsasFS {
 }
 
 impl UsbsasFS {
-    /// Spawn scsi2files, open the device and mount the partition `partnum`.
+    /// Spawn scsi2files, open the device and mount the partition of index
+    /// `partnum` (from 0).
     fn new(busnum: u32, devnum: u32, partnum: u32) -> Result<Self> {
         log::debug!("Opening device {busnum} {devnum}");
-        let mut scsi2files = UsbsasChildSpawner::new("usbsas-scsi2files").spawn::<ComRqFiles>()?;
+        // Built first so that scsi2files is ended (Drop) on errors
+        let mut fs = Self {
+            scsi2files: RwLock::new(
+                UsbsasChildSpawner::new("usbsas-scsi2files").spawn::<ComRqFiles>()?,
+            ),
+        };
+        let scsi2files = fs.scsi2files.get_mut().unwrap();
         let _ = scsi2files
             .comm
             .opendevice(proto::files::RequestOpenDevice { busnum, devnum })?;
@@ -86,21 +93,23 @@ impl UsbsasFS {
             .comm
             .partitions(proto::files::RequestPartitions {})?;
         if partnum as usize >= parts.partitions.len() {
-            log::error!("Couldn't open part number {partnum}");
-            return Err(Error::Partition("Partition not found".into()));
+            return Err(Error::Partition(format!(
+                "partition {} not found, the device has {}",
+                partnum + 1,
+                parts.partitions.len()
+            )));
         }
-        log::debug!("Opening partition {partnum}");
+        log::debug!("Opening partition {}", partnum + 1);
         if let Err(err) = scsi2files
             .comm
             .openpartition(proto::files::RequestOpenPartition { index: partnum })
         {
             return Err(Error::Partition(format!(
-                "Couldn't open part number {partnum} ({err})"
+                "couldn't open partition {} ({err})",
+                partnum + 1
             )));
         }
-        Ok(Self {
-            scsi2files: RwLock::new(scsi2files),
-        })
+        Ok(fs)
     }
 }
 
@@ -134,7 +143,8 @@ impl fuse_mt::FilesystemMT for UsbsasFS {
         {
             Ok(rep) => rep,
             Err(err) => {
-                log::error!("getattr err: {:?} {err}", path);
+                // Often a lookup of a file that doesn't exist
+                log::debug!("getattr err: {:?} {err}", path);
                 return Err(libc::ENOENT);
             }
         };
@@ -160,18 +170,33 @@ impl fuse_mt::FilesystemMT for UsbsasFS {
         callback: impl FnOnce(ResultSlice<'_>) -> CallbackResult,
     ) -> CallbackResult {
         log::debug!("read: {:?} ({offset}/{size})", path);
+        let path = path.to_string_lossy().to_string();
+        let mut scsi2files = self.scsi2files.write().unwrap();
 
-        match self
-            .scsi2files
-            .write()
-            .unwrap()
+        // The kernel asks for whole pages, scsi2files refuses to read past the
+        // end of the file
+        let file_size = match scsi2files
             .comm
-            .readfile(proto::files::RequestReadFile {
-                path: path.to_string_lossy().to_string(),
-                size: size as u64,
-                offset,
-            }) {
-            Ok(rep) => callback(Ok(&rep.data)),
+            .getattr(proto::files::RequestGetAttr { path: path.clone() })
+        {
+            Ok(rep) => rep.size,
+            Err(err) => {
+                log::error!("read error {path:?}: {err}");
+                return callback(Err(libc::EIO));
+            }
+        };
+        let size = read_len(file_size, offset, size);
+        if size == 0 {
+            return callback(Ok(&[]));
+        }
+
+        match scsi2files.comm.readfile(proto::files::RequestReadFile {
+            path: path.clone(),
+            size,
+            offset,
+        }) {
+            // Never more than asked, whatever scsi2files sent
+            Ok(rep) => callback(Ok(&rep.data[..rep.data.len().min(size as usize)])),
             Err(err) => {
                 log::error!("read error {:?} ({offset}/{size}): {:?}", path, err);
                 callback(Err(libc::EIO))
@@ -214,13 +239,15 @@ impl fuse_mt::FilesystemMT for UsbsasFS {
                 Ok(usbsas_proto::common::FileType::Directory) => fuse_mt::FileType::Directory,
                 _ => fuse_mt::FileType::RegularFile,
             };
+            let Some(name) = entry_name(&dir_str, &attrs.path) else {
+                log::warn!(
+                    "readdir {dir_str:?}: skipping invalid entry {:?}",
+                    attrs.path
+                );
+                continue;
+            };
             result_entries.push(DirectoryEntry {
-                name: attrs
-                    .path
-                    .strip_prefix(&dir_str)
-                    .ok_or(libc::ENOENT)?
-                    .trim_start_matches('/')
-                    .into(),
+                name: name.into(),
                 kind: ftype,
             });
         }
@@ -233,10 +260,26 @@ impl fuse_mt::FilesystemMT for UsbsasFS {
     }
 }
 
-fn main() -> Result<()> {
-    env_logger::builder().format_timestamp(None).init();
+/// Name of the entry `path` listed in the directory `dir` (`""` for the
+/// root). Names come from the device's file system: `None` if `path` isn't a
+/// direct child of `dir`, or if its name is empty, `.`, `..`, or has a `/` or
+/// a NUL (the kernel fails the whole listing on some of them).
+fn entry_name<'a>(dir: &str, path: &'a str) -> Option<&'a str> {
+    let name = path.strip_prefix(dir)?.strip_prefix('/')?;
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
+        return None;
+    }
+    Some(name)
+}
 
-    let matches = Command::new("usbsas-fuse-mount")
+/// Bytes to read from scsi2files for a read of `size` bytes at `offset` in a
+/// file of `file_size` bytes: no more than what is left in the file.
+fn read_len(file_size: u64, offset: u64, size: u32) -> u64 {
+    file_size.saturating_sub(offset).min(u64::from(size))
+}
+
+fn cli() -> Command {
+    Command::new("usbsas-fuse-mount")
         .about("Mount a (fuse) filesystem with usbsas")
         .version("1.0")
         .arg(
@@ -244,7 +287,7 @@ fn main() -> Result<()> {
                 .index(1)
                 .required(true)
                 .value_name("BUSNUM")
-                .value_parser(clap::value_parser!(u32))
+                .value_parser(clap::value_parser!(u32).range(1..))
                 .help("Bus number of the device to mount")
                 .num_args(1),
         )
@@ -253,7 +296,7 @@ fn main() -> Result<()> {
                 .index(2)
                 .required(true)
                 .value_name("DEVNUM")
-                .value_parser(clap::value_parser!(u32))
+                .value_parser(clap::value_parser!(u32).range(1..))
                 .help("Dev number of the device to mount")
                 .num_args(1),
         )
@@ -269,12 +312,17 @@ fn main() -> Result<()> {
                 .short('n')
                 .long("part-num")
                 .value_name("PARTNUM")
-                .value_parser(clap::value_parser!(u32))
-                .help("Partition number to mount")
+                .value_parser(clap::value_parser!(u32).range(1..))
+                .help("Partition number to mount, from 1")
                 .default_value("1")
                 .num_args(1),
         )
-        .get_matches();
+}
+
+fn main() -> Result<()> {
+    env_logger::builder().format_timestamp(None).init();
+
+    let matches = cli().get_matches();
 
     let mountpoint = matches.get_one::<String>("mountpoint").unwrap();
 
@@ -293,7 +341,7 @@ fn main() -> Result<()> {
     };
 
     // indexes are from 0
-    let partnum = partnum.saturating_sub(1);
+    let partnum = partnum - 1;
 
     let fuse_options: Vec<&OsStr> = vec![OsStr::new("-o"), OsStr::new("ro,nodev,noexec,nosuid")];
 
@@ -302,8 +350,80 @@ fn main() -> Result<()> {
         fuse_mt::FuseMT::new(usbsas_fs, 0),
         mountpoint,
         &fuse_options,
-    )
-    .unwrap();
+    )?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_valid() {
+        cli().debug_assert();
+        let matches = cli()
+            .try_get_matches_from(["usbsas-fuse-mount", "3", "12", "/mnt"])
+            .unwrap();
+        assert_eq!(matches.get_one::<u32>("busnum"), Some(&3));
+        assert_eq!(matches.get_one::<u32>("devnum"), Some(&12));
+        assert_eq!(matches.get_one::<u32>("part-num"), Some(&1));
+        let matches = cli()
+            .try_get_matches_from(["usbsas-fuse-mount", "-n", "2", "3", "12", "/mnt"])
+            .unwrap();
+        assert_eq!(matches.get_one::<u32>("part-num"), Some(&2));
+    }
+
+    #[test]
+    fn cli_invalid() {
+        for args in [
+            // Partition 0 used to mount partition 1
+            &["usbsas-fuse-mount", "-n", "0", "3", "12", "/mnt"][..],
+            &["usbsas-fuse-mount", "0", "12", "/mnt"],
+            &["usbsas-fuse-mount", "3", "0", "/mnt"],
+            &["usbsas-fuse-mount", "3", "12"],
+        ] {
+            assert!(cli().try_get_matches_from(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn entry_names() {
+        assert_eq!(entry_name("", "/a.txt"), Some("a.txt"));
+        assert_eq!(entry_name("/dir", "/dir/a.txt"), Some("a.txt"));
+        assert_eq!(entry_name("/dir/sub", "/dir/sub/é b"), Some("é b"));
+        for (dir, path) in [
+            // Not a direct child
+            ("/dir", "/dirx/a"),
+            ("/dir", "/other/a"),
+            ("/dir", "a"),
+            ("", "a"),
+            // Invalid names
+            ("/dir", "/dir/"),
+            ("/dir", "/dir"),
+            ("/dir", "/dir/."),
+            ("/dir", "/dir/.."),
+            ("", "/.."),
+            ("/dir", "/dir/a/b"),
+            ("/dir", "/dir//a"),
+            ("/dir", "/dir/a\0b"),
+        ] {
+            assert_eq!(entry_name(dir, path), None, "{dir:?} {path:?}");
+        }
+    }
+
+    #[test]
+    fn read_lengths() {
+        // The kernel reads whole pages: used to fail on every small file
+        assert_eq!(read_len(6, 0, 4096), 6);
+        assert_eq!(read_len(10_000, 8192, 4096), 1808);
+        assert_eq!(read_len(10_000, 0, 4096), 4096);
+        assert_eq!(read_len(8192, 4096, 4096), 4096);
+        // At or past the end
+        assert_eq!(read_len(6, 6, 4096), 0);
+        assert_eq!(read_len(6, 100, 4096), 0);
+        assert_eq!(read_len(0, 0, 4096), 0);
+        assert_eq!(read_len(u64::MAX, u64::MAX - 1, u32::MAX), 1);
+        assert_eq!(read_len(10, 0, 0), 0);
+    }
 }
