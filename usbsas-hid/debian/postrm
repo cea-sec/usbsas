@@ -15,4 +15,10 @@ if [ "$1" = "remove" ]; then
     fi
 fi
 
+if [ "$1" = purge ]; then
+    # The modules aren't blocked anymore
+    rm -f /var/lib/misc/usbsas-hid.modprobe.sha256
+    dpkg-trigger --no-await update-initramfs
+fi
+
 #DEBHELPER#

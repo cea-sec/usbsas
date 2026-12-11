@@ -49,7 +49,6 @@ depends = "$auto"
 section = "utility"
 priority = "optional"
 maintainer-scripts = "debian/"
-triggers-file = "debian/triggers"
 systemd-units = { unit-name = "usbsas-server", enable = false }
 assets = [
   ["target/release/usbsas", "usr/libexec/", "755"],

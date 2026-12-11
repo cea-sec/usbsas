@@ -86,11 +86,11 @@ warning = ["custom_keys", "uki", "hid_ports", "usb_ports", "tmp_mounts", "readon
 # output tar before execution.
 #[command]
 #description = "Save files on disk"
-#longdescr = "Save out tar in /usbsas_data/"
+#longdescr = "Save out tar in /path/to/backup/dir/"
 #command_bin = "/bin/cp"
 #command_args = [
 #    "%SOURCE_FILE%",
-#    "/usbsas_data/"
+#    "/path/to/backup/dir/"
 #]
 
 

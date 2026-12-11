@@ -10,8 +10,15 @@ if [ "$1" = "configure" ] || [ "$1" = "reconfigure" ]; then
         adduser --home /var/lib/usbsas-client --comment "usbsas-client" \
             --disabled-password --quiet usbsas-client
         adduser usbsas-client usbsas
-        mkdir -p /var/lib/usbsas/reports
-        chown usbsas-client:usbsas /var/lib/usbsas/reports
+    fi
+    set -e
+
+    reports=/var/lib/usbsas/reports
+    if [ ! -e "$reports" ] && [ ! -L "$reports" ]; then
+        mkdir "$reports"
+    fi
+    if [ ! -L "$reports" ] && [ "$(stat -c %U "$reports")" != usbsas-client ]; then
+        chown -h usbsas-client:usbsas "$reports"
     fi
 
     systemctl mask getty@tty2.service

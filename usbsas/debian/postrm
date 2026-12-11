@@ -1,18 +1,41 @@
 #! /bin/sh
 set -e
 
-# Delete usbsas user, update initramfs and reload udev rules
+# Delete usbsas user, its files, and reload udev rules
+
+home=/var/lib/usbsas
 
 if [ "$1" = remove ]; then
-    echo "deleting usbsas user"
-    set +e
-    if id usbsas >/dev/null; then
-        set -e
-        userdel -r -f usbsas
+    if id -u usbsas >/dev/null 2>&1; then
+        echo "deleting usbsas user"
+        userdel -f usbsas
+    fi
+
+    # Transfer reports are only deleted on purge
+    if [ -d "$home" ]; then
+        echo "deleting the content of $home, except reports"
+        find -H "$home" -xdev -mindepth 1 ! -path "$home/lost+found" \
+            ! -path "$home/reports" ! -path "$home/reports/*" -delete || true
+        # The ids of the deleted user could be given to another one
+        chown root:root "$home"
+        rmdir "$home/reports" 2>/dev/null || true
+        rmdir "$home" 2>/dev/null || true
     fi
 
     echo "reloading udev rules"
     udevadm control --reload-rules
+fi
+
+if [ "$1" = purge ] && [ -d "$home" ]; then
+    echo "deleting the content of $home"
+    find -H "$home" -xdev -mindepth 1 ! -path "$home/lost+found" -delete || true
+    rmdir "$home" 2>/dev/null || true
+fi
+
+if [ "$1" = purge ]; then
+    # The modules aren't blocked anymore
+    rm -f /var/lib/misc/usbsas-server.modprobe.sha256
+    dpkg-trigger --no-await update-initramfs
 fi
 
 #DEBHELPER#

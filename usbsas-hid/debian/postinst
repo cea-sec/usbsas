@@ -13,6 +13,14 @@ if [ "$1" = "configure" ] || [ "$1" = "reconfigure" ]; then
     # Reload udev rules
     echo "reloading udev rules"
     udevadm control --reload-rules
+
+    # Only update the initramfs if the blocked modules changed since last time
+    stamp=/var/lib/misc/usbsas-hid.modprobe.sha256
+    sum=$(cat /etc/modprobe.d/hid.conf 2>/dev/null | sha256sum)
+    if [ "$sum" != "$(cat "$stamp" 2>/dev/null)" ]; then
+        dpkg-trigger --no-await update-initramfs
+        echo "$sum" > "$stamp"
+    fi
 fi
 
 #DEBHELPER#

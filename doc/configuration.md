@@ -551,7 +551,7 @@ ReadWritePaths=/path/to/out_directory /usbsas_archive
 
 | Configuration | Service | Setting |
 |---------------|---------|---------|
-| `out_directory`, or a directory written by `[command]` or `[post_copy]`, outside of `/var/lib/usbsas` and `/usbsas_data` | `usbsas-server` | `ReadWritePaths=` |
+| `out_directory`, or a directory written by `[command]` or `[post_copy]`, outside of `/var/lib/usbsas` | `usbsas-server` | `ReadWritePaths=` |
 | `out_directory` on a tmpfs: its content counts as memory of the service | `usbsas-server` | `MemoryHigh=` and `MemoryMax=` above twice the size of the largest transfer |
 | `src_local_dirs` or a program of `[command]` or `[post_copy]` in `/home` or `/root` | `usbsas-server` | `ProtectHome=read-only` |
 | Program of `[command]` or `[post_copy]` outside of `/usr` | `usbsas-server` | `ExecPaths=` |

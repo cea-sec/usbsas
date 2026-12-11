@@ -1,23 +1,32 @@
 #! /bin/sh
+set -e
 
 # Create usbsas user, update initramfs and reload udev rules
 
 if [ "$1" = "configure" ] || [ "$1" = "reconfigure" ]; then
-    set +e
-    if [ -z "$(id -u usbsas 2>/dev/null)" ]; then
-        set -e
+    if ! id -u usbsas >/dev/null 2>&1; then
         echo "adding usbsas user"
         adduser --system --group --home /var/lib/usbsas \
             --comment "usbsas" --disabled-password --quiet usbsas
     fi
 
+    mkdir -p /var/lib/usbsas
+    if [ "$(stat -L -c %U /var/lib/usbsas)" != usbsas ]; then
+        echo "giving /var/lib/usbsas to the usbsas user"
+        chown usbsas:usbsas /var/lib/usbsas
+        chmod 755 /var/lib/usbsas
+    fi
+
     echo "reloading udev rules"
     udevadm control --reload-rules
 
-    echo "creating /usbsas_data"
-    mkdir -p /usbsas_data
-    chown usbsas /usbsas_data
-
+    # Only update the initramfs if the blocked modules changed since last time
+    stamp=/var/lib/misc/usbsas-server.modprobe.sha256
+    sum=$(cat /etc/modprobe.d/usbsas.conf 2>/dev/null | sha256sum)
+    if [ "$sum" != "$(cat "$stamp" 2>/dev/null)" ]; then
+        dpkg-trigger --no-await update-initramfs
+        echo "$sum" > "$stamp"
+    fi
 fi
 
 #DEBHELPER#
