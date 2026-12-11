@@ -230,13 +230,16 @@ impl<T: Read + Seek> FSRead<T> for NTFS<T> {
             if name_string == "." || name_string == ".." {
                 continue;
             }
+            let Some(entry_path) = crate::child_path(path, &name_string) else {
+                continue;
+            };
             // See get_attr() above
             let ts =
                 ntfs_file.info()?.creation_time().nt_timestamp() as i64 / 10000000 - 11644473600;
             ntfs_entries.insert(
                 ntfs_file.file_record_number(),
                 FileInfo {
-                    path: format!("{}/{name_string}", path.trim_end_matches('/')),
+                    path: entry_path,
                     size: ntfs_file_size(&ntfs_file, &mut self.reader)?,
                     ftype: if ntfs_file.is_directory() {
                         FileType::Directory.into()

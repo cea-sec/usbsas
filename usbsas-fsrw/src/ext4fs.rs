@@ -70,9 +70,12 @@ impl<T: Read + Seek + 'static> FSRead<T> for Ext4<T> {
                     continue;
                 }
             };
+            let Some(entry_path) = crate::child_path(path, name) else {
+                continue;
+            };
             let md = entry.metadata()?;
             files_info.push(FileInfo {
-                path: format!("{}/{}", path.trim_end_matches('/'), name),
+                path: entry_path,
                 ftype: ftype(md.file_type()).into(),
                 size: md.len(),
                 timestamp: md.modified().seconds(),
