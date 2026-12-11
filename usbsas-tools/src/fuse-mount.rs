@@ -268,10 +268,8 @@ fn read_len(file_size: u64, offset: u64, size: u32) -> u64 {
     file_size.saturating_sub(offset).min(u64::from(size))
 }
 
-fn main() -> Result<()> {
-    env_logger::builder().format_timestamp(None).init();
-
-    let matches = Command::new("usbsas-fuse-mount")
+fn cli() -> Command {
+    Command::new("usbsas-fuse-mount")
         .about("Mount a (fuse) filesystem with usbsas")
         .version("1.0")
         .arg(
@@ -279,7 +277,7 @@ fn main() -> Result<()> {
                 .index(1)
                 .required(true)
                 .value_name("BUSNUM")
-                .value_parser(clap::value_parser!(u32))
+                .value_parser(clap::value_parser!(u32).range(1..))
                 .help("Bus number of the device to mount")
                 .num_args(1),
         )
@@ -288,7 +286,7 @@ fn main() -> Result<()> {
                 .index(2)
                 .required(true)
                 .value_name("DEVNUM")
-                .value_parser(clap::value_parser!(u32))
+                .value_parser(clap::value_parser!(u32).range(1..))
                 .help("Dev number of the device to mount")
                 .num_args(1),
         )
@@ -304,12 +302,17 @@ fn main() -> Result<()> {
                 .short('n')
                 .long("part-num")
                 .value_name("PARTNUM")
-                .value_parser(clap::value_parser!(u32))
-                .help("Partition number to mount")
+                .value_parser(clap::value_parser!(u32).range(1..))
+                .help("Partition number to mount, from 1")
                 .default_value("1")
                 .num_args(1),
         )
-        .get_matches();
+}
+
+fn main() -> Result<()> {
+    env_logger::builder().format_timestamp(None).init();
+
+    let matches = cli().get_matches();
 
     let mountpoint = matches.get_one::<String>("mountpoint").unwrap();
 
@@ -328,7 +331,7 @@ fn main() -> Result<()> {
     };
 
     // indexes are from 0
-    let partnum = partnum.saturating_sub(1);
+    let partnum = partnum - 1;
 
     let fuse_options: Vec<&OsStr> = vec![OsStr::new("-o"), OsStr::new("ro,nodev,noexec,nosuid")];
 
@@ -346,6 +349,34 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cli_valid() {
+        cli().debug_assert();
+        let matches = cli()
+            .try_get_matches_from(["usbsas-fuse-mount", "3", "12", "/mnt"])
+            .unwrap();
+        assert_eq!(matches.get_one::<u32>("busnum"), Some(&3));
+        assert_eq!(matches.get_one::<u32>("devnum"), Some(&12));
+        assert_eq!(matches.get_one::<u32>("part-num"), Some(&1));
+        let matches = cli()
+            .try_get_matches_from(["usbsas-fuse-mount", "-n", "2", "3", "12", "/mnt"])
+            .unwrap();
+        assert_eq!(matches.get_one::<u32>("part-num"), Some(&2));
+    }
+
+    #[test]
+    fn cli_invalid() {
+        for args in [
+            // Partition 0 used to mount partition 1
+            &["usbsas-fuse-mount", "-n", "0", "3", "12", "/mnt"][..],
+            &["usbsas-fuse-mount", "0", "12", "/mnt"],
+            &["usbsas-fuse-mount", "3", "0", "/mnt"],
+            &["usbsas-fuse-mount", "3", "12"],
+        ] {
+            assert!(cli().try_get_matches_from(args).is_err(), "{args:?}");
+        }
+    }
 
     #[test]
     fn entry_names() {
