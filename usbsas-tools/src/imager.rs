@@ -152,7 +152,7 @@ fn cli() -> Command {
                 .value_name("BUSNUM")
                 .requires("devnum")
                 .value_parser(clap::value_parser!(u32).range(1..))
-                .help("Bus number of the output device")
+                .help("Bus number of the device to clone")
                 .index(1)
                 .num_args(1)
                 .required(true),
@@ -162,7 +162,7 @@ fn cli() -> Command {
                 .value_name("DEVNUM")
                 .requires("busnum")
                 .value_parser(clap::value_parser!(u32).range(1..))
-                .help("Device number of the output device")
+                .help("Device number of the device to clone")
                 .index(2)
                 .num_args(1)
                 .required(true),
