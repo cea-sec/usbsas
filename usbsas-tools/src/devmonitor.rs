@@ -23,17 +23,14 @@ fn main() -> Result<()> {
     let mut socket = monitor.listen()?;
     let mut events = Events::with_capacity(1024);
 
-    poll.registry().register(
-        &mut socket,
-        Token(0),
-        Interest::READABLE | Interest::WRITABLE,
-    )?;
+    poll.registry()
+        .register(&mut socket, Token(0), Interest::READABLE)?;
 
     loop {
         poll.poll(&mut events, None)?;
 
         for event in &events {
-            if event.token() == Token(0) && event.is_writable() {
+            if event.token() == Token(0) && event.is_readable() {
                 for ev in socket.iter() {
                     log::trace!("{:#?}", ev);
                     log::debug!("{:#?}", ev.device());
