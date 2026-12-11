@@ -6,7 +6,6 @@ license.workspace = true
 description = "usbsas tools"
 
 [dependencies]
-bitvec = { version = "1.1", default-features = false, features = ["std"], optional = true }
 clap = "4.6"
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 fuse_mt = { version = "0.6", optional = true }
@@ -30,7 +29,7 @@ usbsas-utils = { path = "../usbsas-utils", optional = true }
 [features]
 devmonitor = ["udev", "mio"]
 imager = ["indicatif", "tempfile", "usbsas-config", "usbsas-utils"]
-fswriter = ["bitvec", "indicatif", "usbsas-utils"]
+fswriter = ["indicatif", "usbsas-utils"]
 fuse-mount = ["fuse_mt", "libc", "time", "nix"]
 net = ["serde_json", "usbsas-config", "usbsas-utils"]
 default = ["imager", "fswriter", "fuse-mount", "net", "devmonitor"]

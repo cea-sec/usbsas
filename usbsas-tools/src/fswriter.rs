@@ -1,6 +1,5 @@
 //! Write a filesystem on a USB mass storage device (like dd) with usbsas.
 
-use bitvec::prelude::*;
 use clap::{Arg, Command};
 use std::{
     fs::File,
@@ -31,6 +30,9 @@ enum Error {
     Progress(#[from] indicatif::style::TemplateError),
 }
 type Result<T> = std::result::Result<T, Error>;
+
+/// Bytes of bit vector sent to fs2dev in one message (10 Mi sectors).
+const BITVEC_CHUNK_SIZE: usize = 10 * 1024 * 1024 / 8;
 
 /// fs2dev and the image to write.
 struct FsWriter {
@@ -77,16 +79,13 @@ impl FsWriter {
         check_sizes(fs_size, dev_size)?;
 
         // Send 'full' bitvec to write the whole filesystem
-        let mut bitvec = BitVec::<u8, Lsb0>::new();
-        bitvec.resize((fs_size / SECTOR_SIZE) as usize, false);
-        bitvec.fill(true);
-        let mut chunks = bitvec.chunks(10 * 1024 * 1024).peekable();
-
+        let bitvec = full_bitvec(fs_size / SECTOR_SIZE);
+        let mut chunks = bitvec.chunks(BITVEC_CHUNK_SIZE).peekable();
         while let Some(chunk) = chunks.next() {
             self.fs2dev
                 .comm
                 .loadbitvec(proto::fs2dev::RequestLoadBitVec {
-                    chunk: chunk.to_bitvec().into_vec(),
+                    chunk: chunk.to_vec(),
                     last: chunks.peek().is_none(),
                 })?;
         }
@@ -144,6 +143,19 @@ fn check_sizes(fs_size: u64, dev_size: u64) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// Bit vector of `sectors` sectors, all to write: bytes with the first sector
+/// in the least significant bit, as fs2dev reads them (`BitVec<u8, Lsb0>`).
+/// The bits after the last sector are cleared, or fs2dev would write after the
+/// image.
+fn full_bitvec(sectors: u64) -> Vec<u8> {
+    let mut bytes = vec![0xff; (sectors / 8) as usize];
+    let rem = sectors % 8;
+    if rem != 0 {
+        bytes.push((1u8 << rem) - 1);
+    }
+    bytes
 }
 
 fn cli() -> Command {
@@ -221,6 +233,26 @@ mod tests {
                 "{fs_size} {dev_size}"
             );
         }
+    }
+
+    #[test]
+    fn bitvec() {
+        for sectors in 0..40u64 {
+            let bytes = full_bitvec(sectors);
+            assert_eq!(bytes.len() as u64, sectors.div_ceil(8), "{sectors}");
+            for bit in 0..bytes.len() as u64 * 8 {
+                let set = bytes[(bit / 8) as usize] & (1 << (bit % 8)) != 0;
+                assert_eq!(set, bit < sectors, "{sectors} {bit}");
+            }
+        }
+        assert_eq!(full_bitvec(1), [0x01]);
+        assert_eq!(full_bitvec(8), [0xff]);
+        assert_eq!(full_bitvec(11), [0xff, 0x07]);
+        // Several messages
+        let bytes = full_bitvec(BITVEC_CHUNK_SIZE as u64 * 8 * 2 + 3);
+        let chunks: Vec<&[u8]> = bytes.chunks(BITVEC_CHUNK_SIZE).collect();
+        assert_eq!(chunks.len(), 3);
+        assert_eq!(chunks[2], [0x07]);
     }
 
     #[test]
