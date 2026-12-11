@@ -229,13 +229,15 @@ impl fuse_mt::FilesystemMT for UsbsasFS {
                 Ok(usbsas_proto::common::FileType::Directory) => fuse_mt::FileType::Directory,
                 _ => fuse_mt::FileType::RegularFile,
             };
+            let Some(name) = entry_name(&dir_str, &attrs.path) else {
+                log::warn!(
+                    "readdir {dir_str:?}: skipping invalid entry {:?}",
+                    attrs.path
+                );
+                continue;
+            };
             result_entries.push(DirectoryEntry {
-                name: attrs
-                    .path
-                    .strip_prefix(&dir_str)
-                    .ok_or(libc::ENOENT)?
-                    .trim_start_matches('/')
-                    .into(),
+                name: name.into(),
                 kind: ftype,
             });
         }
@@ -246,6 +248,18 @@ impl fuse_mt::FilesystemMT for UsbsasFS {
         log::trace!("releasedir: {:?}", path);
         Ok(())
     }
+}
+
+/// Name of the entry `path` listed in the directory `dir` (`""` for the
+/// root). Names come from the device's file system: `None` if `path` isn't a
+/// direct child of `dir`, or if its name is empty, `.`, `..`, or has a `/` or
+/// a NUL (the kernel fails the whole listing on some of them).
+fn entry_name<'a>(dir: &str, path: &'a str) -> Option<&'a str> {
+    let name = path.strip_prefix(dir)?.strip_prefix('/')?;
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
+        return None;
+    }
+    Some(name)
 }
 
 /// Bytes to read from scsi2files for a read of `size` bytes at `offset` in a
@@ -332,6 +346,31 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entry_names() {
+        assert_eq!(entry_name("", "/a.txt"), Some("a.txt"));
+        assert_eq!(entry_name("/dir", "/dir/a.txt"), Some("a.txt"));
+        assert_eq!(entry_name("/dir/sub", "/dir/sub/é b"), Some("é b"));
+        for (dir, path) in [
+            // Not a direct child
+            ("/dir", "/dirx/a"),
+            ("/dir", "/other/a"),
+            ("/dir", "a"),
+            ("", "a"),
+            // Invalid names
+            ("/dir", "/dir/"),
+            ("/dir", "/dir"),
+            ("/dir", "/dir/."),
+            ("/dir", "/dir/.."),
+            ("", "/.."),
+            ("/dir", "/dir/a/b"),
+            ("/dir", "/dir//a"),
+            ("/dir", "/dir/a\0b"),
+        ] {
+            assert_eq!(entry_name(dir, path), None, "{dir:?} {path:?}");
+        }
+    }
 
     #[test]
     fn read_lengths() {
