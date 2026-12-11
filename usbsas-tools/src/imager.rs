@@ -5,7 +5,7 @@ use std::{
     fs,
     io::{self, Write},
     os::unix::{fs::OpenOptionsExt, io::AsRawFd},
-    path,
+    path::{self, PathBuf},
 };
 use thiserror::Error;
 use usbsas_comm::{ComRqScsi, ProtoReqScsi, SendRecv, ToFd};
@@ -227,7 +227,7 @@ fn main() -> Result<()> {
     let config_path = matches.get_one::<String>("config").unwrap();
     // The image may hold confidential data: only readable by its owner, as
     // the temporary file below
-    let writer = if let Some(path) = matches.get_one::<String>("output") {
+    let (writer, out_path) = if let Some(path) = matches.get_one::<String>("output") {
         match fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -235,14 +235,14 @@ fn main() -> Result<()> {
             .mode(0o600)
             .open(path)
         {
-            Ok(file) => Some(file),
+            Ok(file) => (Some(file), Some(PathBuf::from(path))),
             Err(err) => {
                 log::error!("Couldn't create file {path}: {err}");
                 return Err(err.into());
             }
         }
     } else if matches.get_flag("stdout") {
-        None
+        (None, None)
     } else {
         let config = conf_parse(&conf_read(config_path)?)?;
         let out_dir = path::Path::new(&config.out_directory);
@@ -253,7 +253,7 @@ fn main() -> Result<()> {
             .tempfile_in(out_dir)?
             .keep()?;
         eprintln!("Cloning to {}", out_path.display());
-        Some(out_file)
+        (Some(out_file), Some(out_path))
     };
 
     let (busnum, devnum) = match (
@@ -268,9 +268,14 @@ fn main() -> Result<()> {
         }
     };
 
-    let mut imager = Imager::new(writer, busnum, devnum)?;
-
-    imager.image_device()?;
+    if let Err(err) =
+        Imager::new(writer, busnum, devnum).and_then(|mut imager| imager.image_device())
+    {
+        if let Some(out_path) = out_path {
+            eprintln!("Image {} is incomplete", out_path.display());
+        }
+        return Err(err);
+    }
 
     eprintln!("Device cloned successfully");
 
