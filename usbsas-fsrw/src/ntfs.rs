@@ -104,6 +104,10 @@ fn ntfs_file_from_path<'a, T: Read + Seek>(
             while let Some(entry) = index_entries.next(reader) {
                 let entry = entry?.to_file(fs, reader)?;
                 let name_string = ntfs_name_from_file(&entry, reader)?;
+                // An invalid name (`a/b`) would be cached as another path
+                if !crate::is_valid_name(&name_string) {
+                    continue;
+                }
                 if name_string == cur_path {
                     found = Some(entry.file_record_number());
                 }
@@ -405,6 +409,49 @@ mod tests {
         let mut disk = writer.unmount_fs().unwrap();
         disk.set_position(0);
         NTFS::new(disk, 512).unwrap()
+    }
+
+    /// A device's file name with a `/`: `/evil/name.txt` in the root, next to
+    /// the real `/evil/name.txt`. It's skipped, and doesn't hide the real one.
+    #[test]
+    fn invalid_names_skipped() {
+        use crate::test_utils::{content, listed, patch, utf16};
+        let disk = Cursor::new(vec![0u8; SIZE as usize]);
+        let mut writer = Box::new(NTFS3G::mkfs(disk, 512, SIZE / 512, None).unwrap());
+        writer.newdir("/evil", 0).unwrap();
+        writer
+            .newfile("/evil/name.txt", 0)
+            .unwrap()
+            .write_all(b"real nested file")
+            .unwrap();
+        writer
+            .newfile("/evilXname.txt", 0)
+            .unwrap()
+            .write_all(b"WEIRD root file")
+            .unwrap();
+        writer.newfile("/normal.txt", 0).unwrap();
+        let mut disk = writer.unmount_fs().unwrap().into_inner();
+        // In the file record and in the root directory index
+        assert_eq!(
+            patch(
+                &mut disk,
+                &utf16("evilXname", false),
+                &utf16("evil/name", false)
+            ),
+            2
+        );
+
+        // Lookups fill a path cache: try them in different orders
+        let reader = || NTFS::new(Cursor::new(disk.clone()), 512).unwrap();
+        let mut r = reader();
+        assert_eq!(content(&mut r, "/evil/name.txt"), b"real nested file");
+        let mut r = reader();
+        assert_eq!(listed(&mut r, "/"), ["/evil", "/normal.txt"]);
+        assert_eq!(content(&mut r, "/evil/name.txt"), b"real nested file");
+        let mut r = reader();
+        assert_eq!(listed(&mut r, "/evil"), ["/evil/name.txt"]);
+        assert_eq!(listed(&mut r, "/"), ["/evil", "/normal.txt"]);
+        assert_eq!(content(&mut r, "/evil/name.txt"), b"real nested file");
     }
 
     #[test]
