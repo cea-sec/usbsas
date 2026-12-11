@@ -4,7 +4,7 @@ use clap::{Arg, Command};
 use std::{
     fs,
     io::{self, Write},
-    os::unix::io::AsRawFd,
+    os::unix::{fs::OpenOptionsExt, io::AsRawFd},
     path,
 };
 use thiserror::Error;
@@ -200,8 +200,16 @@ fn main() -> Result<()> {
     let matches = cli().get_matches();
 
     let config_path = matches.get_one::<String>("config").unwrap();
+    // The image may hold confidential data: only readable by its owner, as
+    // the temporary file below
     let writer = if let Some(path) = matches.get_one::<String>("output") {
-        match fs::File::create(path) {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+        {
             Ok(file) => Some(file),
             Err(err) => {
                 log::error!("Couldn't create file {path}: {err}");
