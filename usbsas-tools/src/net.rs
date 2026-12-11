@@ -23,6 +23,8 @@ enum Error {
     Process(#[from] usbsas_process::Error),
     #[error("configuration or argument error: {0}")]
     ArgConf(String),
+    #[error("no report returned by the analyzer")]
+    NoReport,
 }
 type Result<T> = std::result::Result<T, Error>;
 
@@ -117,7 +119,7 @@ fn analyze(config_path: &str, bundle_path: &str, id: &str) -> Result<()> {
         .comm
         .report(proto::analyzer::RequestReport {})?
         .report
-        .expect("not report returned");
+        .ok_or(Error::NoReport)?;
 
     log::info!("{report:?}");
 
