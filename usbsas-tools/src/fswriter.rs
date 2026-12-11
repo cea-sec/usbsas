@@ -136,9 +136,8 @@ impl Drop for FsWriter {
     }
 }
 
-fn main() -> Result<()> {
-    env_logger::builder().format_timestamp(None).init();
-    let command = Command::new("usbsas-fswriter")
+fn cli() -> Command {
+    Command::new("usbsas-fswriter")
         .about("Write a filesystem (from file) on a USB device (Mass Storage) with usbsas")
         .version("1.0")
         .arg(
@@ -153,7 +152,7 @@ fn main() -> Result<()> {
             Arg::new("busnum")
                 .value_name("BUSNUM")
                 .requires("devnum")
-                .value_parser(clap::value_parser!(u32))
+                .value_parser(clap::value_parser!(u32).range(1..))
                 .help("Bus number of the output device")
                 .index(2)
                 .num_args(1)
@@ -163,14 +162,17 @@ fn main() -> Result<()> {
             Arg::new("devnum")
                 .value_name("DEVNUM")
                 .requires("busnum")
-                .value_parser(clap::value_parser!(u32))
+                .value_parser(clap::value_parser!(u32).range(1..))
                 .help("Device number of the output device")
                 .index(3)
                 .num_args(1)
                 .required(true),
-        );
+        )
+}
 
-    let matches = command.get_matches();
+fn main() -> Result<()> {
+    env_logger::builder().format_timestamp(None).init();
+    let matches = cli().get_matches();
 
     let (fs_path, busnum, devnum) = match (
         matches.get_one::<String>("filesystem"),
@@ -185,4 +187,38 @@ fn main() -> Result<()> {
     fswriter.write_fs()?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_valid() {
+        cli().debug_assert();
+        let matches = cli()
+            .try_get_matches_from(["usbsas-fswriter", "fs.img", "3", "12"])
+            .unwrap();
+        assert_eq!(
+            matches.get_one::<String>("filesystem").map(String::as_str),
+            Some("fs.img")
+        );
+        assert_eq!(matches.get_one::<u32>("busnum"), Some(&3));
+        assert_eq!(matches.get_one::<u32>("devnum"), Some(&12));
+    }
+
+    #[test]
+    fn cli_invalid() {
+        for args in [
+            // 0 0 resets fs2dev
+            &["usbsas-fswriter", "fs.img", "0", "0"][..],
+            &["usbsas-fswriter", "fs.img", "0", "5"],
+            &["usbsas-fswriter", "fs.img", "1", "0"],
+            &["usbsas-fswriter", "fs.img", "-1", "5"],
+            &["usbsas-fswriter", "fs.img", "1"],
+            &["usbsas-fswriter"],
+        ] {
+            assert!(cli().try_get_matches_from(args).is_err(), "{args:?}");
+        }
+    }
 }
