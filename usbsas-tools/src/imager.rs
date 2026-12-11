@@ -121,7 +121,9 @@ impl Drop for Imager {
     // Properly end children
     fn drop(&mut self) {
         log::debug!("End children");
-        self.dev2scsi.end().expect("Couldn't end dev2scsi");
+        if let Err(err) = self.dev2scsi.end() {
+            log::error!("Couldn't end dev2scsi: {err}");
+        }
     }
 }
 
