@@ -243,9 +243,12 @@ impl<T: Read + Seek> FSRead<T> for FatReader<T> {
             if name == "." || name == ".." {
                 continue;
             }
+            let Some(entry_path) = crate::child_path(path, &name) else {
+                continue;
+            };
             let (ftype, size, timestamp) = attr_of(&entry);
             files_info.push(FileInfo {
-                path: format!("{}/{name}", path.trim_end_matches('/')),
+                path: entry_path,
                 size,
                 timestamp,
                 ftype: ftype.into(),
@@ -402,6 +405,37 @@ mod tests {
     fn mkfs() -> FatWriter<Cursor<Vec<u8>>> {
         let disk = Cursor::new(vec![0u8; 16 * 1024 * 1024]);
         FatWriter::mkfs(disk, 512, 16 * 1024 * 1024 / 512, Some(FsType::Fat)).unwrap()
+    }
+
+    /// A device's file name with a `/`: `/evil/name.txt` in the root, next to
+    /// the real `/evil/name.txt`. It's skipped, and doesn't hide the real one.
+    #[test]
+    fn invalid_names_skipped() {
+        use crate::test_utils::{content, listed, patch, utf16};
+        let mut writer = mkfs();
+        writer.newdir("/evil", 0).unwrap();
+        writer
+            .newfile("/evil/name.txt", 0)
+            .unwrap()
+            .write_all(b"real nested file")
+            .unwrap();
+        writer
+            .newfile("/evilXname.txt", 0)
+            .unwrap()
+            .write_all(b"WEIRD root file")
+            .unwrap();
+        writer.newfile("/normal.txt", 0).unwrap();
+        let mut disk = Box::new(writer).unmount_fs().unwrap().into_inner();
+        // The first part of the long file name entry
+        assert_eq!(
+            patch(&mut disk, &utf16("evilX", false), &utf16("evil/", false)),
+            1
+        );
+
+        let mut reader = FatReader::new(Cursor::new(disk), 512).unwrap();
+        assert_eq!(listed(&mut reader, "/"), ["/evil", "/normal.txt"]);
+        assert_eq!(listed(&mut reader, "/evil"), ["/evil/name.txt"]);
+        assert_eq!(content(&mut reader, "/evil/name.txt"), b"real nested file");
     }
 
     #[test]

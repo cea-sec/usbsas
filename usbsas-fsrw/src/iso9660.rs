@@ -108,7 +108,9 @@ impl<T: Read + Seek> FSRead<T> for Iso9660<T> {
                 continue;
             }
             let name = entry_name(&entry, self.joliet);
-            let full_name = format!("{}/{name}", path.trim_end_matches('/'));
+            let Some(full_name) = crate::child_path(path, &name) else {
+                continue;
+            };
             let ts = record_timestamp(entry.header());
             let (ftype, size) = if entry.is_directory() {
                 (FileType::Directory, 0)
@@ -244,6 +246,26 @@ mod tests {
         );
         // An all zero (unset) date doesn't panic either
         record_timestamp(&header([0; 7]));
+    }
+
+    /// A Joliet name with a `/` (`hel/o.txt`) is skipped.
+    #[test]
+    fn joliet_invalid_names_skipped() {
+        use crate::test_utils::{patch, utf16};
+        let mut disk = image("iso9660_joliet.iso").into_inner();
+        assert!(
+            patch(
+                &mut disk,
+                &utf16("hello.txt", true),
+                &utf16("hel/o.txt", true)
+            ) > 0
+        );
+        let mut fs = Iso9660::new(Cursor::new(disk), 2048).unwrap();
+        let root: Vec<_> = sorted(fs.read_dir("/").unwrap())
+            .into_iter()
+            .map(|f| f.0)
+            .collect();
+        assert_eq!(root, ["/dir", "/empty.txt"]);
     }
 
     #[test]

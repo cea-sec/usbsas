@@ -41,15 +41,17 @@ impl<T: Read + Seek> FSRead<T> for ExFatFsReader<T> {
             .read_dir(path)
             .map_err(|err| Error::FSError(format!("Couldn't read dir {path}: {err}")))?
             .iter()
-            .map(|x| FileInfo {
-                path: format!("{}/{}", path.trim_end_matches('/'), x.name),
-                size: x.size,
-                timestamp: x.timestamp,
-                ftype: if x.is_dir() {
-                    FileType::Directory.into()
-                } else {
-                    FileType::Regular.into()
-                },
+            .filter_map(|x| {
+                Some(FileInfo {
+                    path: crate::child_path(path, &x.name)?,
+                    size: x.size,
+                    timestamp: x.timestamp,
+                    ftype: if x.is_dir() {
+                        FileType::Directory.into()
+                    } else {
+                        FileType::Regular.into()
+                    },
+                })
             })
             .collect())
     }
