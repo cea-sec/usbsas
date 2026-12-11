@@ -454,6 +454,158 @@ mod tests {
         assert_eq!(content(&mut r, "/evil/name.txt"), b"real nested file");
     }
 
+    /// Patch `bytes` at `pos` in `disk`, which mustn't overlap the last 2
+    /// bytes of a sector: in file and index records, they're the update
+    /// sequence number, their content is elsewhere (fixups).
+    fn patch_at(disk: &mut [u8], pos: u64, bytes: &[u8]) {
+        let pos = usize::try_from(pos).unwrap();
+        assert!((pos % 512) + bytes.len() <= 510, "{pos:#x}");
+        disk[pos..pos + bytes.len()].copy_from_slice(bytes);
+    }
+
+    /// A directory with a subdirectory that is itself: the entry of the
+    /// subdirectory in its index references the file record of the directory. The reader lists it, as
+    /// deep as asked, and each call returns (walking the tree is bounded by
+    /// the caller's max depth).
+    #[test]
+    fn dir_containing_itself() {
+        use crate::test_utils::{content, listed};
+        let disk = Cursor::new(vec![0u8; SIZE as usize]);
+        let mut writer = Box::new(NTFS3G::mkfs(disk, 512, SIZE / 512, None).unwrap());
+        writer.newdir("/loop", 0).unwrap();
+        writer.newdir("/loop/self", 0).unwrap();
+        writer
+            .newfile("/loop/file.txt", 0)
+            .unwrap()
+            .write_all(b"in the loop")
+            .unwrap();
+        let mut disk = writer.unmount_fs().unwrap();
+        disk.set_position(0);
+
+        let mut reader = NTFS::new(disk, 512).unwrap();
+        let mut record = |path| {
+            ntfs_file_from_path(&reader.fs, &mut reader.reader, path, &mut reader.file_cache)
+                .unwrap()
+                .file_record_number()
+        };
+        let (loop_record, self_record) = (record("/loop"), record("/loop/self"));
+        let mut disk = Box::new(reader).unmount_fs().unwrap().into_inner();
+        // The entry of "self" in the index of /loop: a file reference (record
+        // number on 48 bits, sequence number), lengths, flags, then the key,
+        // a $FILE_NAME (its name length at 64, the name at 66)
+        let name = crate::test_utils::utf16("self", false);
+        let entries: Vec<usize> = (0..disk.len() - 16 - 66 - name.len())
+            .step_by(8)
+            .filter(|&off| {
+                disk[off..off + 6] == self_record.to_le_bytes()[..6]
+                    && disk[off + 16 + 64] == 4
+                    && disk[off + 16 + 66..off + 16 + 66 + name.len()] == *name
+            })
+            .collect();
+        assert_eq!(entries.len(), 1);
+        patch_at(
+            &mut disk,
+            entries[0] as u64,
+            &loop_record.to_le_bytes()[..6],
+        );
+
+        let mut reader = NTFS::new(Cursor::new(disk), 512).unwrap();
+        assert_eq!(listed(&mut reader, "/"), ["/loop"]);
+        // Names are read from the file records: the entry "self" is /loop
+        assert_eq!(
+            listed(&mut reader, "/loop"),
+            ["/loop/file.txt", "/loop/loop"]
+        );
+        let deep = "/loop".to_owned() + &"/loop".repeat(50);
+        assert_eq!(
+            listed(&mut reader, &deep),
+            [format!("{deep}/file.txt"), format!("{deep}/loop")]
+        );
+        assert_eq!(reader.get_attr(&deep).unwrap().0, FileType::Directory);
+        assert_eq!(
+            content(&mut reader, &format!("{deep}/file.txt")),
+            b"in the loop"
+        );
+    }
+
+    /// A directory whose index B-tree loops: an entry of an internal node
+    /// has this node as its subnode. Listing it, or looking up a name in it,
+    /// fails instead of reading the same node forever.
+    #[test]
+    fn dir_index_subnode_loop() {
+        use ntfs::structured_values::{NtfsIndexAllocation, NtfsIndexRoot};
+        use ntfs::{NtfsAttributeType, indexes::NtfsFileNameIndex};
+        const FILES: usize = 1500;
+        let disk = Cursor::new(vec![0u8; SIZE as usize]);
+        let mut writer = Box::new(NTFS3G::mkfs(disk, 512, SIZE / 512, None).unwrap());
+        writer.newdir("/cycle", 0).unwrap();
+        for i in 0..FILES {
+            writer
+                .newfile(&format!("/cycle/file_number_{i:04}"), 0)
+                .unwrap();
+        }
+        let mut disk = writer.unmount_fs().unwrap();
+        disk.set_position(0);
+
+        // An internal node (index record with subnodes) of the index of
+        // /cycle: its VCN, and the position of the subnode VCN of its first
+        // entry (the last 8 bytes of the entry)
+        let (vcn, subnode, subnode_vcn_pos) = {
+            let mut reader = NTFS::new(disk.clone(), 512).unwrap();
+            assert_eq!(reader.read_dir("/cycle").unwrap().len(), FILES);
+            let r = &mut reader.reader;
+            let dir = ntfs_file_from_path(&reader.fs, r, "/cycle", &mut reader.file_cache).unwrap();
+            // $INDEX_ROOT comes before $INDEX_ALLOCATION
+            let mut record_size = None;
+            let mut found = None;
+            let mut attributes = dir.attributes();
+            while let Some(item) = attributes.next(r) {
+                let item = item.unwrap();
+                let attribute = item.to_attribute().unwrap();
+                match attribute.ty().unwrap() {
+                    NtfsAttributeType::IndexRoot => {
+                        let root = attribute
+                            .resident_structured_value::<NtfsIndexRoot>()
+                            .unwrap();
+                        record_size = Some(root.index_record_size());
+                    }
+                    NtfsAttributeType::IndexAllocation => {
+                        let allocation = attribute
+                            .structured_value::<_, NtfsIndexAllocation>(r)
+                            .unwrap();
+                        let mut records = allocation.records(record_size.unwrap());
+                        while let Some(record) = records.next(r) {
+                            let record = record.unwrap();
+                            if !record.has_subnodes() {
+                                continue;
+                            }
+                            let mut entries = record.entries::<NtfsFileNameIndex>().unwrap();
+                            let entry = entries.next().unwrap().unwrap();
+                            let subnode = entry.subnode_vcn().unwrap().unwrap();
+                            let pos = entry.position().value().unwrap().get()
+                                + u64::from(entry.index_entry_length())
+                                - 8;
+                            found = Some((record.vcn(), subnode, pos));
+                            break;
+                        }
+                    }
+                    _ => (),
+                }
+            }
+            found.expect("no internal node, more files needed")
+        };
+        let mut disk = disk.into_inner();
+        let pos = usize::try_from(subnode_vcn_pos).unwrap();
+        assert_eq!(disk[pos..pos + 8], subnode.value().to_le_bytes());
+        patch_at(&mut disk, subnode_vcn_pos, &vcn.value().to_le_bytes());
+
+        let mut reader = NTFS::new(Cursor::new(disk), 512).unwrap();
+        let err = reader.read_dir("/cycle").unwrap_err().to_string();
+        assert!(err.contains("B-tree cycle"), "{err}");
+        let err = reader.get_attr("/cycle/nope").unwrap_err().to_string();
+        assert!(err.contains("B-tree cycle"), "{err}");
+    }
+
     #[test]
     fn read_big_file_in_chunks() {
         let mut reader = make_image();
