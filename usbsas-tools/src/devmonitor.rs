@@ -70,10 +70,7 @@ fn describe_event(
 
     Ok(match event_type {
         udev::EventType::Add => {
-            let Some(interfaces) = prop("ID_USB_INTERFACES") else {
-                return Ok(None);
-            };
-            let kinds = device_kinds(&interfaces);
+            let kinds = prop("ID_USB_INTERFACES").map_or("unknown".into(), |i| device_kinds(&i));
             let path = port_path(
                 busnum,
                 &prop("DEVPATH").ok_or(Error::NoValue("no devpath"))?,
@@ -220,10 +217,12 @@ mod tests {
                 "Add Mass Storage + HID device (1, 21), on USB port: [1, 1, 2]".into()
             ))
         );
-        // Skipped without interfaces
+        // Still reported without interfaces, so its port can be configured
         assert_eq!(
             describe(EventType::Add, &[], &["ID_USB_INTERFACES"]),
-            Ok(None)
+            Ok(Some(
+                "Add unknown device (1, 21), on USB port: [1, 1, 2]".into()
+            ))
         );
     }
 
