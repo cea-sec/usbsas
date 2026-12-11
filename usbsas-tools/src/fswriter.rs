@@ -69,21 +69,12 @@ impl FsWriter {
         // check fs size doesn't exceed dev size
         let fs_size = self.fs.seek(SeekFrom::End(0))?;
         self.fs.rewind()?;
-        if fs_size % SECTOR_SIZE != 0 {
-            return Err(Error::Write(format!(
-                "fs size ({fs_size}) % sector size ({SECTOR_SIZE}) != 0"
-            )));
-        }
         let dev_size = self
             .fs2dev
             .comm
             .devsize(proto::fs2dev::RequestDevSize {})?
             .size;
-        if fs_size > dev_size {
-            return Err(Error::Write(format!(
-                "filesystem size ({fs_size}) > device size ({dev_size}), aborting"
-            )));
-        }
+        check_sizes(fs_size, dev_size)?;
 
         // Send 'full' bitvec to write the whole filesystem
         let mut bitvec = BitVec::<u8, Lsb0>::new();
@@ -134,6 +125,25 @@ impl Drop for FsWriter {
     fn drop(&mut self) {
         self.fs2dev.end().expect("couldn't end fs2dev");
     }
+}
+
+/// Check that an image of `fs_size` bytes can be written on a device of
+/// `dev_size` bytes.
+fn check_sizes(fs_size: u64, dev_size: u64) -> Result<()> {
+    if fs_size == 0 {
+        return Err(Error::Write("the filesystem is empty".to_string()));
+    }
+    if !fs_size.is_multiple_of(SECTOR_SIZE) {
+        return Err(Error::Write(format!(
+            "fs size ({fs_size}) % sector size ({SECTOR_SIZE}) != 0"
+        )));
+    }
+    if fs_size > dev_size {
+        return Err(Error::Write(format!(
+            "filesystem size ({fs_size}) > device size ({dev_size}), aborting"
+        )));
+    }
+    Ok(())
 }
 
 fn cli() -> Command {
@@ -192,6 +202,26 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sizes() {
+        assert!(check_sizes(SECTOR_SIZE, SECTOR_SIZE).is_ok());
+        assert!(check_sizes(8 * SECTOR_SIZE, 1 << 30).is_ok());
+        for (fs_size, dev_size) in [
+            // Empty: fs2dev refuses it with an unclear "Bad Request"
+            (0, 1 << 30),
+            (0, 0),
+            (SECTOR_SIZE + 1, 1 << 30),
+            (SECTOR_SIZE - 1, 1 << 30),
+            (2 * SECTOR_SIZE, SECTOR_SIZE),
+            (SECTOR_SIZE, 0),
+        ] {
+            assert!(
+                matches!(check_sizes(fs_size, dev_size), Err(Error::Write(_))),
+                "{fs_size} {dev_size}"
+            );
+        }
+    }
 
     #[test]
     fn cli_valid() {
