@@ -12,6 +12,9 @@ if [ "remove" = "$1" ]; then
         rm -f "$client_slice_dir/50-usbsas-client.conf"
         rmdir --ignore-fail-on-non-empty "$client_slice_dir" 2>/dev/null || true
         userdel -r -f usbsas-client
+        if [ -d /var/lib/usbsas/reports ]; then
+            chown -hR root:root /var/lib/usbsas/reports
+        fi
         if [ -d /run/systemd/system ]; then
             systemctl daemon-reload
         fi

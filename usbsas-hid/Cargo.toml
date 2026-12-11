@@ -34,7 +34,6 @@ depends = "$auto, usbsas-kiosk"
 section = "utility"
 priority = "optional"
 maintainer-scripts = "debian/"
-triggers-file = "debian/triggers"
 assets = [
   ["target/release/hid-dealer", "usr/libexec/", "755"],
   ["target/release/hid-user", "usr/libexec/", "755"],

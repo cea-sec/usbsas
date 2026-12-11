@@ -41,7 +41,7 @@ TasksMax=512
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=/var/lib/usbsas -/usbsas_data
+ReadWritePaths=/var/lib/usbsas
 NoExecPaths=/
 ExecPaths=/usr -/bin -/sbin -/lib -/lib64
 
