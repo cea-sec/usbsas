@@ -122,7 +122,9 @@ impl FsWriter {
 
 impl Drop for FsWriter {
     fn drop(&mut self) {
-        self.fs2dev.end().expect("couldn't end fs2dev");
+        if let Err(err) = self.fs2dev.end() {
+            log::error!("Couldn't end fs2dev: {err}");
+        }
     }
 }
 
