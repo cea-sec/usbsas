@@ -176,8 +176,10 @@ write_dest = true
 
 # Filename filters. (Optional)
 # They should be written in lower case as their are tested case insensitive.
+# Filters are tested on the base name of files and of each of their parent
+# directories: the content of a filtered directory is filtered too.
 # A file is filtered if a filter matches.
-# A filter matches if each of its components (contain/start/end) matches
+# A filter matches if each of its components (contain/start/end/exact) matches
 # A component matches if:
 # - contain: every strings in the filter are present in the filename
 # - start: the filenames startswith the string
@@ -191,9 +193,6 @@ contain = [".ds_store"]
 
 [[filters]]
 contain = [".lnk."]
-
-[[filters]]
-contain = [".lnk/"]
 
 [[filters]]
 end = ".lnk"

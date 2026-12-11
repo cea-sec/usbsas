@@ -898,7 +898,7 @@ impl FileSelectionState {
                 continue;
             }
 
-            if rules.match_all(entry.trim_start_matches('/')) {
+            if rules.match_path(&entry) {
                 info!("'{entry}' excluded by filter rules");
                 self.transfer.files.filtered.push(entry.clone());
                 continue;

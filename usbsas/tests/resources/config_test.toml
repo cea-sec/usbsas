@@ -38,9 +38,6 @@ contain = [".ds_store"]
 contain = [".lnk."]
 
 [[filters]]
-contain = [".lnk/"]
-
-[[filters]]
 end = ".lnk"
 
 [[filters]]
@@ -53,25 +50,16 @@ contain = ["thumbs.db"]
 contain = ["desktop.ini"]
 
 [[filters]]
-end = "/$recycle.bin"
+exact = "$recycle.bin"
 
 [[filters]]
-contain = ["/$recycle.bin/"]
+exact = "recycler"
 
 [[filters]]
-end = "/recycler"
+exact = "recycled"
 
 [[filters]]
-contain = ["/recycler/"]
-
-[[filters]]
-end = "/recycled"
-
-[[filters]]
-contain = ["/recycled/"]
-
-[[filters]]
-contain = ["/."]
+start = "."
 
 [[filters]]
 contain = ["𝄞"]

@@ -236,17 +236,18 @@ write_local = "/var/lib/usbsas/reports"
 
 ### <a name="filters">Filters</a>
 
-Files can be excluded from transfers based on their path. A file is filtered
+Files can be excluded from transfers based on their name. A file is filtered
 if it matches at least one filter. A filter matches if all of its directives
 match:
 
-* `exact`: the path is exactly the value,
-* `start`: the path starts with the value,
-* `end`: the path ends with the value,
-* `contain`: the path contains all the values.
+* `exact`: the name is exactly the value,
+* `start`: the name starts with the value,
+* `end`: the name ends with the value,
+* `contain`: the name contains all the values.
 
-Filters are case insensitive (write them in lower case) and tested on the full
-path from the root of the source (not the base name). A filter without any
+Filters are case insensitive (write them in lower case) and tested on the base
+name of the file and of each of its parent directories (not the full path):
+the content of a filtered directory is filtered too. A filter without any
 directive would match every file, it's an error. Filtered files are listed
 in the report.
 
