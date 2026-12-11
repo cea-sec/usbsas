@@ -185,7 +185,8 @@ impl fuse_mt::FilesystemMT for UsbsasFS {
             size,
             offset,
         }) {
-            Ok(rep) => callback(Ok(&rep.data)),
+            // Never more than asked, whatever scsi2files sent
+            Ok(rep) => callback(Ok(&rep.data[..rep.data.len().min(size as usize)])),
             Err(err) => {
                 log::error!("read error {:?} ({offset}/{size}): {:?}", path, err);
                 callback(Err(libc::EIO))
