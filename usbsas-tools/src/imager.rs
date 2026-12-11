@@ -129,8 +129,9 @@ impl Drop for Imager {
 /// `block_size` bytes at sector `offset`, `progress` gets the number of bytes
 /// copied so far.
 ///
-/// The geometry comes from dev2scsi, which talks to the device: it is checked
-/// so that a wrong answer stops the copy instead of looping forever.
+/// The geometry and the data come from dev2scsi, which talks to the device:
+/// they are checked so that a wrong answer stops the copy instead of looping
+/// forever or giving a truncated image.
 fn copy_device(
     dev_size: u64,
     block_size: u64,
@@ -149,6 +150,13 @@ fn copy_device(
     while offset < sectors {
         let count = max_count.min(sectors - offset);
         let data = read_sectors(offset, count)?;
+        if data.len() as u64 != count * block_size {
+            return Err(Error::Device(format!(
+                "read {} bytes instead of {} at sector {offset}",
+                data.len(),
+                count * block_size
+            )));
+        }
         writer.write_all(&data)?;
         writer.flush()?;
         offset += count;
@@ -376,6 +384,24 @@ mod tests {
                 matches!(err, Error::Device(_)),
                 "{dev_size} {block_size}: {err}"
             );
+        }
+    }
+
+    #[test]
+    fn wrong_read_size() {
+        for delta in [-1i64, 1, -512] {
+            let mut out = vec![];
+            let err = copy_device(
+                5120,
+                512,
+                |_, count| Ok(vec![0; (count as i64 * 512 + delta) as usize]),
+                &mut out,
+                |_| (),
+            )
+            .unwrap_err();
+            assert!(matches!(err, Error::Device(_)), "{delta}: {err}");
+            // Nothing written from the bad read
+            assert!(out.is_empty());
         }
     }
 
