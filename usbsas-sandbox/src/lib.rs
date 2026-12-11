@@ -45,7 +45,7 @@ pub(crate) mod seccomp;
 
 use landlock::{
     Access, AccessFs, AccessNet, CompatLevel, Compatible, NetPort, Ruleset, RulesetAttr,
-    RulesetCreatedAttr, RulesetStatus, path_beneath_rules,
+    RulesetCreated, RulesetCreatedAttr, RulesetStatus, path_beneath_rules,
 };
 use thiserror::Error;
 
@@ -93,6 +93,24 @@ pub fn single_malloc_arena() -> Result<()> {
     Ok(())
 }
 
+/// Ruleset of `landlock`, handling every access it restricts, created with
+/// the compatibility `level`.
+fn ruleset(level: CompatLevel) -> Result<RulesetCreated> {
+    Ok(Ruleset::default()
+        .set_compatibility(level)
+        .handle_access(AccessFs::from_all(landlock::ABI::V2))?
+        .handle_access(AccessNet::from_all(landlock::ABI::V4))?
+        .create()?)
+}
+
+/// Check that the running kernel supports every access restricted by
+/// `landlock`, i.e. that its rules can be fully enforced. The process isn't
+/// restricted: the ruleset is only created, then closed. The error names the
+/// unsupported access rights.
+pub fn landlock_supported() -> Result<()> {
+    ruleset(CompatLevel::HardRequirement).map(drop)
+}
+
 /// Restrict file system and network access of the process with landlock.
 ///
 /// - `paths_ro`: read only access,
@@ -112,15 +130,10 @@ pub fn landlock(
     connect_ports: Option<&[u16]>,
 ) -> Result<()> {
     #[cfg(not(feature = "landlock-enforce"))]
-    let ruleset = Ruleset::default().set_compatibility(CompatLevel::BestEffort);
+    let mut ruleset = ruleset(CompatLevel::BestEffort)?;
 
     #[cfg(feature = "landlock-enforce")]
-    let ruleset = Ruleset::default().set_compatibility(CompatLevel::HardRequirement);
-
-    let mut ruleset = ruleset
-        .handle_access(AccessFs::from_all(landlock::ABI::V2))?
-        .handle_access(AccessNet::from_all(landlock::ABI::V4))?
-        .create()?;
+    let mut ruleset = ruleset(CompatLevel::HardRequirement)?;
 
     if let Some(paths) = paths_ro {
         ruleset = ruleset.add_rules(path_beneath_rules(

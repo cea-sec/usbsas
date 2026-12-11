@@ -81,6 +81,7 @@ pub(crate) fn id(check: &HealthCheck) -> &'static str {
         HealthCheck::CustomKeys => "custom_keys",
         HealthCheck::Uki => "uki",
         HealthCheck::Lockdown => "lockdown",
+        HealthCheck::Landlock => "landlock",
         HealthCheck::KernelModules => "kernel_modules",
         HealthCheck::HidPorts => "hid_ports",
         HealthCheck::UsbPorts => "usb_ports",
@@ -136,6 +137,7 @@ pub(crate) fn checks(config: &Config, root: &Path) -> Option<Vec<Check>> {
         &Probes {
             addresses: &interface_addresses,
             space: &file_system_space,
+            landlock: &landlock_supported,
         },
     )
 }
@@ -146,6 +148,9 @@ pub(crate) struct Probes<'a> {
     pub addresses: &'a dyn Fn(&str) -> Vec<IpAddr>,
     /// Space of the file system of a path
     pub space: &'a dyn Fn(&Path) -> io::Result<Space>,
+    /// Whether the kernel supports every landlock rule of the sandbox, the
+    /// unsupported ones otherwise
+    pub landlock: &'a dyn Fn() -> Result<(), String>,
 }
 
 /// Space of a file system, in bytes.
@@ -165,6 +170,12 @@ fn file_system_space(path: &Path) -> io::Result<Space> {
             .saturating_mul(stats.blocks_available()),
         total: stats.fragment_size().saturating_mul(stats.blocks()),
     })
+}
+
+/// Whether the kernel supports every landlock rule of the sandbox of usbsas,
+/// see `usbsas_sandbox::landlock_supported`.
+fn landlock_supported() -> Result<(), String> {
+    usbsas_sandbox::landlock_supported().map_err(|err| err.to_string())
 }
 
 /// IP addresses of the network interface `interface`, empty if it doesn't
@@ -218,6 +229,7 @@ pub(crate) fn refresh(checks: &mut [Check], config: &Config, root: &Path) {
         &Probes {
             addresses: &interface_addresses,
             space: &file_system_space,
+            landlock: &landlock_supported,
         },
     );
 }
@@ -265,6 +277,9 @@ fn run(check: HealthCheck, failure: Level, config: &Config, root: &Path, probes:
         HealthCheck::CustomKeys => flag(custom_keys(root)),
         HealthCheck::Uki => flag(efivar(root, "StubInfo", SYSTEMD_GUID).is_ok()),
         HealthCheck::Lockdown => flag(lockdown(root)),
+        HealthCheck::Landlock => {
+            (probes.landlock)().map_err(|err| vec![format!("landlock not fully supported: {err}")])
+        }
         HealthCheck::KernelModules => problems(kernel_modules(root)),
         HealthCheck::HidPorts => flag(hid_ports_restricted(config)),
         HealthCheck::UsbPorts => usb_ports_restricted(config),

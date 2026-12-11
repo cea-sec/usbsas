@@ -111,6 +111,8 @@ pub enum HealthCheck {
     Uki,
     /// The kernel lockdown is enabled
     Lockdown,
+    /// The kernel supports the landlock ABI the sandbox needs (version 4)
+    Landlock,
     /// The kernel doesn't handle USB mass storage and HID devices itself
     /// (`usb_storage`, `uas`, HID drivers...)
     KernelModules,
@@ -160,6 +162,7 @@ impl TryFrom<String> for HealthCheck {
             "custom_keys" => HealthCheck::CustomKeys,
             "uki" => HealthCheck::Uki,
             "lockdown" => HealthCheck::Lockdown,
+            "landlock" => HealthCheck::Landlock,
             "kernel_modules" => HealthCheck::KernelModules,
             "hid_ports" => HealthCheck::HidPorts,
             "usb_ports" => HealthCheck::UsbPorts,
@@ -183,6 +186,7 @@ impl HealthCheck {
         HealthCheck::CustomKeys,
         HealthCheck::Uki,
         HealthCheck::Lockdown,
+        HealthCheck::Landlock,
         HealthCheck::KernelModules,
         HealthCheck::HidPorts,
         HealthCheck::UsbPorts,
