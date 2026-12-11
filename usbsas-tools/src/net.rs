@@ -1,7 +1,7 @@
 //! Tool to test usbsas's upload / download / analyze features with a remote server.
 
 use clap::{Arg, Command};
-use std::io::{self, Write};
+use std::io::{self, BufRead};
 use thiserror::Error;
 use usbsas_comm::{
     ComRqAnalyzer, ComRqDownloader, ComRqUploader, ProtoReqAnalyzer, ProtoReqCommon,
@@ -23,50 +23,54 @@ enum Error {
     Process(#[from] usbsas_process::Error),
     #[error("configuration or argument error: {0}")]
     ArgConf(String),
+    #[error("no report returned by the analyzer")]
+    NoReport,
 }
 type Result<T> = std::result::Result<T, Error>;
+
+/// Index of the network to upload to: the only one, or the one chosen on
+/// `input`. Asks again on invalid answers, fails at the end of `input`.
+fn choose_network(networks: &[usbsas_config::Network], input: &mut impl BufRead) -> Result<usize> {
+    match networks.len() {
+        0 => return Err(Error::ArgConf("No networks".into())),
+        1 => return Ok(0),
+        _ => (),
+    }
+    eprintln!("Multiple networks available, which one to upload to ?");
+    for (index, net) in networks.iter().enumerate() {
+        eprintln!("{}: {} ({})", index + 1, net.description, net.url);
+    }
+    loop {
+        eprint!("[1-{}]: ", networks.len());
+        let mut answer = String::new();
+        if input.read_line(&mut answer)? == 0 {
+            eprintln!();
+            return Err(Error::ArgConf("No network chosen".into()));
+        }
+        match answer.trim().parse::<usize>() {
+            Ok(n) if (1..=networks.len()).contains(&n) => return Ok(n - 1),
+            Ok(_) => log::error!("Index out of range"),
+            Err(err) => log::error!("Couldn't parse input: {err}"),
+        }
+    }
+}
 
 /// Upload `bundle_path` to a configured network (asks which one if there are
 /// several).
 fn upload(config_path: &str, bundle_path: &str, id: &str) -> Result<()> {
-    let mut uploader = UsbsasChildSpawner::new("usbsas-uploader")
-        .arg(bundle_path)
-        .wait_on_startup()
-        .spawn::<ComRqUploader>()?;
-
     let config = conf_parse(&conf_read(config_path)?)?;
 
     let networks = &config
         .networks
         .ok_or_else(|| Error::ArgConf("No networks".into()))?;
 
-    let network = if networks.len() == 1 {
-        &networks[0]
-    } else {
-        eprintln!("Multiple networks available, which one to upload to ?");
-        for (index, net) in networks.iter().enumerate() {
-            eprintln!("{}: {:?}", index + 1, net);
-        }
-        let n = loop {
-            eprint!("[1-{}]: ", networks.len());
-            io::stdout().flush().expect("couldn't flush stdout");
-            let mut input = String::new();
-            match io::stdin().read_line(&mut input) {
-                Ok(_) => match input.trim().parse::<usize>() {
-                    Ok(n) => {
-                        if n > 0 && n <= networks.len() {
-                            break n - 1;
-                        } else {
-                            log::error!("Index out of range");
-                        }
-                    }
-                    Err(err) => log::error!("Couldn't parse input: {err}"),
-                },
-                Err(err) => log::error!("Couldn't read input: {err}"),
-            }
-        };
-        &networks[n]
-    };
+    let network = &networks[choose_network(networks, &mut io::stdin().lock())?];
+
+    let mut uploader = UsbsasChildSpawner::new("usbsas-uploader")
+        .arg(bundle_path)
+        .args(&["-c", config_path])
+        .wait_on_startup()
+        .spawn::<ComRqUploader>()?;
 
     uploader.unlock_with(1)?;
     log::info!("Uploading bundle");
@@ -115,7 +119,7 @@ fn analyze(config_path: &str, bundle_path: &str, id: &str) -> Result<()> {
         .comm
         .report(proto::analyzer::RequestReport {})?
         .report
-        .expect("not report returned");
+        .ok_or(Error::NoReport)?;
 
     log::info!("{report:?}");
 
@@ -169,9 +173,8 @@ fn download(config_path: &str, bundle_path: &str, id: &str, pin: &str) -> Result
     Ok(())
 }
 
-fn main() -> Result<()> {
-    env_logger::init_from_env(env_logger::Env::default().filter_or("RUST_LOG", "info"));
-    let command = Command::new("usbsas-net")
+fn cli() -> Command {
+    Command::new("usbsas-net")
         .about("Test uploading, downloading or analyzing a usbsas bundle")
         .version("1.0")
         .arg(
@@ -187,7 +190,8 @@ fn main() -> Result<()> {
             Arg::new("action")
                 .value_name("ACTION")
                 .index(1)
-                .help("Action to perform: upload, analyze or download")
+                .help("Action to perform")
+                .value_parser(["upload", "analyze", "download"])
                 .num_args(1)
                 .required(true),
         )
@@ -212,9 +216,12 @@ fn main() -> Result<()> {
                 .help("PIN of the archive to download (download only)")
                 .num_args(1)
                 .required_if_eq("action", "download"),
-        );
+        )
+}
 
-    let matches = command.get_matches();
+fn main() -> Result<()> {
+    env_logger::init_from_env(env_logger::Env::default().filter_or("RUST_LOG", "info"));
+    let matches = cli().get_matches();
     let config_path = matches.get_one::<String>("config").unwrap();
 
     match (
@@ -243,4 +250,83 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn networks(count: usize) -> Vec<usbsas_config::Network> {
+        (0..count)
+            .map(|i| usbsas_config::Network {
+                description: format!("net{i}"),
+                longdescr: String::new(),
+                url: format!("https://127.0.0.1:{}/up", 8000 + i),
+                krb_service_name: None,
+            })
+            .collect()
+    }
+
+    fn choose(count: usize, answers: &str) -> Result<usize> {
+        choose_network(&networks(count), &mut io::Cursor::new(answers))
+    }
+
+    #[test]
+    fn cli_valid() {
+        cli().debug_assert();
+        for args in [
+            &["usbsas-net", "upload", "b.tar", "user"][..],
+            &["usbsas-net", "analyze", "b.tar", "user"],
+            &[
+                "usbsas-net",
+                "-c",
+                "c.toml",
+                "download",
+                "b.tar",
+                "user",
+                "1234",
+            ],
+        ] {
+            let matches = cli().try_get_matches_from(args).unwrap();
+            assert_eq!(
+                matches.get_one::<String>("ID").map(String::as_str),
+                Some("user")
+            );
+        }
+    }
+
+    #[test]
+    fn cli_invalid() {
+        for args in [
+            &["usbsas-net", "uplaod", "b.tar", "user"][..],
+            &["usbsas-net", "upload", "b.tar"],
+            // PIN required to download
+            &["usbsas-net", "download", "b.tar", "user"],
+        ] {
+            assert!(cli().try_get_matches_from(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn choose_network_answers() {
+        assert!(matches!(choose(0, "1\n"), Err(Error::ArgConf(_))));
+        // Not asked with a single network
+        assert_eq!(choose(1, "").unwrap(), 0);
+        assert_eq!(choose(3, "1\n").unwrap(), 0);
+        assert_eq!(choose(3, " 3 \n").unwrap(), 2);
+        assert_eq!(choose(3, "2").unwrap(), 1);
+        // Asked again until a valid answer
+        assert_eq!(choose(3, "0\n4\nx\n\n-1\n2\n").unwrap(), 1);
+    }
+
+    #[test]
+    fn choose_network_end_of_input() {
+        // Used to loop forever
+        for answers in ["", "\n", "0\nx\n"] {
+            assert!(
+                matches!(choose(2, answers), Err(Error::ArgConf(_))),
+                "{answers:?}"
+            );
+        }
+    }
 }
