@@ -740,6 +740,26 @@ fn path(dir: &Path, sub: &str) -> String {
 }
 
 #[test]
+fn landlock_supported_check() {
+    // ABI 4 for the TCP rules
+    assert_eq!(landlock_supported().is_ok(), landlock_abi() >= 4);
+    // the process isn't restricted
+    let dir = landlock_dirs();
+    let other = path(dir.path(), "other");
+    let apply = || {
+        let _ = landlock_supported();
+        Ok(())
+    };
+    assert_eq!(
+        sandboxed(apply, || {
+            check(fs::read(format!("{other}/file")).is_ok(), 3);
+            check(fs::write(format!("{other}/new"), b"data").is_ok(), 4);
+        }),
+        End::Ok
+    );
+}
+
+#[test]
 fn landlock_paths() {
     require_landlock!(2);
     let dir = landlock_dirs();

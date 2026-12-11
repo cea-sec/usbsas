@@ -705,7 +705,9 @@ attention to:
 For a station whose kernel is known to support landlock (check that `landlock`
 is listed in `/sys/kernel/security/lsm`), consider building usbsas with the
 `usbsas-sandbox/landlock-enforce` feature, so that a process fails instead of
-running without its landlock rules (see [build options](./build.md#options)).
+running without its landlock rules (see [build options](./build.md#options)). The
+`landlock` check of the [health indicator](./configuration.md#graphicalinterface) shows
+whether the kernel supports what the sandbox needs.
 
 Reboot to apply the module and sysctl configuration of the packages, then start
 the services, **without enabling them yet**:

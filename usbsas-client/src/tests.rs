@@ -1526,6 +1526,38 @@ fn health_lockdown() {
 }
 
 #[test]
+fn health_landlock() {
+    let root = tempfile::TempDir::new().unwrap();
+    let problems = |supported: Result<(), String>| {
+        let mut config = conf_parse("").unwrap();
+        config.health = Some(usbsas_config::Health {
+            danger: Some(vec![HealthCheck::Landlock]),
+            warning: None,
+        });
+        let supported = std::cell::RefCell::new(Some(supported));
+        let landlock = || supported.borrow_mut().take().expect("probed once");
+        let probes = health::Probes {
+            addresses: &|_| panic!("no address needed"),
+            space: &|_| panic!("no space needed"),
+            landlock: &landlock,
+        };
+        let checks = health::checks_with(&config, root.path(), &probes).unwrap();
+        assert_eq!(checks.len(), 1);
+        let check = &checks[0];
+        let failed = check.level != health::Level::Ok;
+        assert_eq!(failed, check.level == health::Level::Danger);
+        failed.then(|| check.details.clone())
+    };
+    assert_eq!(problems(Ok(())), None);
+    assert_eq!(
+        problems(Err("fully incompatible access-rights: ConnectTcp".into())),
+        Some(vec![
+            "landlock not fully supported: fully incompatible access-rights: ConnectTcp".into()
+        ])
+    );
+}
+
+#[test]
 fn health_hid_ports() {
     for (config, restricted) in [
         ("", false),
@@ -1873,6 +1905,7 @@ fn health_net() {
         let probes = health::Probes {
             addresses: &addresses,
             space: &|_| panic!("no space needed"),
+            landlock: &|| panic!("no landlock needed"),
         };
         let checks = health::checks_with(&config, root.path(), &probes).unwrap();
         assert_eq!(checks.len(), 1);
@@ -1992,6 +2025,7 @@ fn health_free_space() {
         let probes = health::Probes {
             addresses: &|_| panic!("no address needed"),
             space: &space,
+            landlock: &|| panic!("no landlock needed"),
         };
         let checks = health::checks_with(&config, root, &probes).unwrap();
         assert_eq!(checks.len(), 1);
@@ -2082,6 +2116,7 @@ fn health_refresh() {
     let probes = health::Probes {
         addresses: &|_| vec!["192.168.1.10".parse().unwrap()],
         space: &space,
+        landlock: &|| panic!("no landlock needed"),
     };
     let levels =
         |checks: &[health::Check]| -> Vec<_> { checks.iter().map(|check| check.level).collect() };
