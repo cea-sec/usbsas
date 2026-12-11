@@ -74,26 +74,48 @@ fn io_err(err: impl std::fmt::Display) -> io::Error {
     io::Error::other(err.to_string())
 }
 
+/// Most bytes read from the device per path component when looking up or
+/// listing a directory. A FAT directory has at most 65536 entries (2 MiB),
+/// read through a 512 bytes buffer with the FAT between its clusters (at most
+/// twice as much): `fatfs` doesn't detect cluster chains that loop, a
+/// directory whose chain does would be read forever.
+const DIR_READ_LIMIT: u64 = 8 * 1024 * 1024;
+
 /// `fatfs::FileSystem<T>` requires `T: Read + Write + Seek` even when only
 /// reading, and takes full ownership of `T` without ever giving it back. Both
 /// wrappers below route IO through a `Rc<RefCell<Option<T>>>` so the inner
 /// reader/writer can be reclaimed on `unmount_fs`, once the filesystem itself
 /// has been dropped (same trick as `ext4fs.rs`).
-struct SharedReadIo<T>(Rc<RefCell<Option<T>>>);
+/// The reader also counts down the bytes it may still read in `read_left`,
+/// when set, and fails once it's 0 (see [`DIR_READ_LIMIT`]).
+struct SharedReadIo<T> {
+    inner: Rc<RefCell<Option<T>>>,
+    read_left: Rc<Cell<Option<u64>>>,
+}
 
 impl<T: Read> Read for SharedReadIo<T> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.0
+        let read_left = self.read_left.get();
+        if read_left == Some(0) {
+            return Err(io_err("directory too large, or looping"));
+        }
+        let len = self
+            .inner
             .borrow_mut()
             .as_mut()
             .ok_or_else(|| io_err("inner reader gone"))?
-            .read(buf)
+            .read(buf)?;
+        if let Some(read_left) = read_left {
+            self.read_left
+                .set(Some(read_left.saturating_sub(len as u64)));
+        }
+        Ok(len)
     }
 }
 
 impl<T: Seek> Seek for SharedReadIo<T> {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        self.0
+        self.inner
             .borrow_mut()
             .as_mut()
             .ok_or_else(|| io_err("inner reader gone"))?
@@ -196,6 +218,20 @@ fn attr_of(entry: &fatfs::DirEntry<impl fatfs::ReadWriteSeek>) -> (FileType, u64
 pub struct FatReader<T: Read + Seek> {
     fs: fatfs::FileSystem<BufStream<SharedReadIo<T>>>,
     inner: Rc<RefCell<Option<T>>>,
+    read_left: Rc<Cell<Option<u64>>>,
+}
+
+impl<T: Read + Seek> FatReader<T> {
+    /// Run `f`, a lookup of `path` or a listing of its entries, with the read
+    /// limit of `path`'s depth.
+    fn with_dir_read_limit<R>(&self, path: &str, f: impl FnOnce() -> R) -> R {
+        let depth = path.split('/').filter(|c| !c.is_empty()).count() as u64;
+        self.read_left
+            .set(Some(DIR_READ_LIMIT.saturating_mul(depth.saturating_add(1))));
+        let ret = f();
+        self.read_left.set(None);
+        ret
+    }
 }
 
 impl<T: Read + Seek> FSRead<T> for FatReader<T> {
@@ -204,10 +240,18 @@ impl<T: Read + Seek> FSRead<T> for FatReader<T> {
             .seek(SeekFrom::Start(0))
             .map_err(|err| Error::FSError(format!("fatfs: couldn't seek to 0: {err}")))?;
         let inner = Rc::new(RefCell::new(Some(reader)));
-        let io = SharedReadIo(Rc::clone(&inner));
+        let read_left = Rc::new(Cell::new(None));
+        let io = SharedReadIo {
+            inner: Rc::clone(&inner),
+            read_left: Rc::clone(&read_left),
+        };
         let fs = fatfs::FileSystem::new(BufStream::new(io), fatfs::FsOptions::new())
             .map_err(|err| Error::FSError(format!("fatfs: couldn't mount: {err}")))?;
-        Ok(FatReader { fs, inner })
+        Ok(FatReader {
+            fs,
+            inner,
+            read_left,
+        })
     }
 
     fn get_attr(&mut self, path: &str) -> Result<(FileType, u64, i64)> {
@@ -224,37 +268,38 @@ impl<T: Read + Seek> FSRead<T> for FatReader<T> {
             None => ("", trimmed),
         };
 
-        let dir = resolve_dir(&self.fs, parent)
-            .map_err(|err| Error::FSError(format!("fatfs: couldn't get attr for {path}: {err}")))?;
-        let entry = find_entry(&dir, name)
-            .map_err(|err| Error::FSError(format!("fatfs: couldn't get attr for {path}: {err}")))?;
-        Ok(attr_of(&entry))
+        self.with_dir_read_limit(path, || {
+            let dir = resolve_dir(&self.fs, parent)?;
+            find_entry(&dir, name).map(|entry| attr_of(&entry))
+        })
+        .map_err(|err| Error::FSError(format!("fatfs: couldn't get attr for {path}: {err}")))
     }
 
     fn read_dir(&mut self, path: &str) -> Result<Vec<FileInfo>> {
         log::trace!("readdir {path}");
-        let dir = resolve_dir(&self.fs, path)
-            .map_err(|err| Error::FSError(format!("fatfs: couldn't read dir {path}: {err}")))?;
-        let mut files_info = vec![];
-        for entry in dir.iter() {
-            let entry = entry
-                .map_err(|err| Error::FSError(format!("fatfs: couldn't read dir {path}: {err}")))?;
-            let name = entry.file_name();
-            if name == "." || name == ".." {
-                continue;
+        self.with_dir_read_limit(path, || {
+            let dir = resolve_dir(&self.fs, path)?;
+            let mut files_info = vec![];
+            for entry in dir.iter() {
+                let entry = entry?;
+                let name = entry.file_name();
+                if name == "." || name == ".." {
+                    continue;
+                }
+                let Some(entry_path) = crate::child_path(path, &name) else {
+                    continue;
+                };
+                let (ftype, size, timestamp) = attr_of(&entry);
+                files_info.push(FileInfo {
+                    path: entry_path,
+                    size,
+                    timestamp,
+                    ftype: ftype.into(),
+                });
             }
-            let Some(entry_path) = crate::child_path(path, &name) else {
-                continue;
-            };
-            let (ftype, size, timestamp) = attr_of(&entry);
-            files_info.push(FileInfo {
-                path: entry_path,
-                size,
-                timestamp,
-                ftype: ftype.into(),
-            });
-        }
-        Ok(files_info)
+            Ok(files_info)
+        })
+        .map_err(|err: io::Error| Error::FSError(format!("fatfs: couldn't read dir {path}: {err}")))
     }
 
     fn read_file(
@@ -266,9 +311,7 @@ impl<T: Read + Seek> FSRead<T> for FatReader<T> {
     ) -> Result<u64> {
         log::trace!("read_file {path}");
         let mut file = self
-            .fs
-            .root_dir()
-            .open_file(path)
+            .with_dir_read_limit(path, || self.fs.root_dir().open_file(path))
             .map_err(|err| Error::FSError(format!("fatfs: couldn't open {path}: {err}")))?;
         let size = file
             .seek(SeekFrom::End(0))
@@ -436,6 +479,102 @@ mod tests {
         assert_eq!(listed(&mut reader, "/"), ["/evil", "/normal.txt"]);
         assert_eq!(listed(&mut reader, "/evil"), ["/evil/name.txt"]);
         assert_eq!(content(&mut reader, "/evil/name.txt"), b"real nested file");
+    }
+
+    /// Layout of a FAT12/16 image (the 16 MiB test images are FAT16), from
+    /// its boot sector: (bytes per cluster, offset of the first FAT, size of a
+    /// FAT, number of FATs).
+    fn layout(disk: &[u8]) -> (usize, usize, usize, usize) {
+        let u16_at = |off: usize| usize::from(u16::from_le_bytes([disk[off], disk[off + 1]]));
+        let bytes_per_sector = u16_at(11);
+        let cluster_size = bytes_per_sector * usize::from(disk[13]);
+        let fat_offset = u16_at(14) * bytes_per_sector;
+        let fat_count = usize::from(disk[16]);
+        let fat_size = u16_at(22) * bytes_per_sector;
+        assert_ne!(fat_size, 0, "FAT32 isn't handled");
+        (cluster_size, fat_offset, fat_size, fat_count)
+    }
+
+    /// Offset of the short name entry of the directory `sfn` (11 bytes, space
+    /// padded), which must be unique in `disk`.
+    fn dir_entry(disk: &[u8], sfn: &[u8; 11]) -> usize {
+        let offsets: Vec<usize> = (0..disk.len() - 32)
+            .step_by(32)
+            .filter(|&off| disk[off..off + 11] == *sfn && disk[off + 11] & 0x10 != 0)
+            .collect();
+        assert_eq!(offsets.len(), 1, "{:?}", String::from_utf8_lossy(sfn));
+        offsets[0]
+    }
+
+    /// First cluster of the directory entry at `off` (FAT12/16).
+    fn first_cluster(disk: &[u8], off: usize) -> u16 {
+        u16::from_le_bytes([disk[off + 26], disk[off + 27]])
+    }
+
+    /// A directory with a subdirectory that is itself: its entry points to
+    /// the cluster of its parent. The reader lists it, as deep as asked, and
+    /// each call returns (walking the tree is bounded by the caller's max
+    /// depth).
+    #[test]
+    fn dir_containing_itself() {
+        use crate::test_utils::{content, listed};
+        let mut writer = mkfs();
+        writer.newdir("/LOOP", 0).unwrap();
+        writer.newdir("/LOOP/SELF", 0).unwrap();
+        writer
+            .newfile("/LOOP/FILE.TXT", 0)
+            .unwrap()
+            .write_all(b"in the loop")
+            .unwrap();
+        let mut disk = Box::new(writer).unmount_fs().unwrap().into_inner();
+        let loop_cluster = first_cluster(&disk, dir_entry(&disk, b"LOOP       "));
+        let self_entry = dir_entry(&disk, b"SELF       ");
+        disk[self_entry + 26..self_entry + 28].copy_from_slice(&loop_cluster.to_le_bytes());
+
+        let mut reader = FatReader::new(Cursor::new(disk), 512).unwrap();
+        assert_eq!(listed(&mut reader, "/"), ["/LOOP"]);
+        assert_eq!(
+            listed(&mut reader, "/LOOP"),
+            ["/LOOP/FILE.TXT", "/LOOP/SELF"]
+        );
+        let deep = "/LOOP/SELF".to_owned() + &"/SELF".repeat(50);
+        assert_eq!(
+            listed(&mut reader, &deep),
+            [format!("{deep}/FILE.TXT"), format!("{deep}/SELF")]
+        );
+        assert_eq!(reader.get_attr(&deep).unwrap().0, FileType::Directory);
+        assert_eq!(
+            content(&mut reader, &format!("{deep}/FILE.TXT")),
+            b"in the loop"
+        );
+    }
+
+    /// A directory whose cluster chain loops: its first cluster, full of
+    /// entries (no end of directory marker), is followed by itself. Listing
+    /// it, or looking up a name in it, fails instead of reading the same
+    /// entries forever.
+    #[test]
+    fn dir_cluster_chain_loop() {
+        const FILES: usize = 100;
+        let mut writer = mkfs();
+        writer.newdir("/CYCLE", 0).unwrap();
+        // More 8.3 entries than a cluster holds: the first one is full
+        for i in 0..FILES {
+            writer.newfile(&format!("/CYCLE/F{i:04}.TXT"), 0).unwrap();
+        }
+        let mut disk = Box::new(writer).unmount_fs().unwrap().into_inner();
+        let (cluster_size, fat_offset, fat_size, fat_count) = layout(&disk);
+        assert!(FILES * 32 > cluster_size);
+        let cluster = first_cluster(&disk, dir_entry(&disk, b"CYCLE      "));
+        for fat in 0..fat_count {
+            let entry = fat_offset + fat * fat_size + usize::from(cluster) * 2;
+            disk[entry..entry + 2].copy_from_slice(&cluster.to_le_bytes());
+        }
+
+        let mut reader = FatReader::new(Cursor::new(disk), 512).unwrap();
+        let err = reader.read_dir("/CYCLE").unwrap_err().to_string();
+        assert!(err.contains("looping"), "{err}");
+        assert!(reader.get_attr("/CYCLE/NOPE").is_err());
     }
 
     #[test]

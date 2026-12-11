@@ -1,6 +1,7 @@
 use crate::{Error, Result};
 use crate::{FSRead, FSWrite, WriteSeek};
 use std::{
+    collections::HashSet,
     convert::TryFrom,
     io::{Read, Seek, Write},
 };
@@ -36,11 +37,21 @@ impl<T: Read + Seek> FSRead<T> for ExFatFsReader<T> {
 
     fn read_dir(&mut self, path: &str) -> Result<Vec<FileInfo>> {
         log::trace!("readdir {path}");
+        // A directory whose cluster chain loops returns the same entries again
+        // (up to its size, or 256 MiB for the root directory)
+        let mut names = HashSet::new();
         Ok(self
             .fs
             .read_dir(path)
             .map_err(|err| Error::FSError(format!("Couldn't read dir {path}: {err}")))?
             .iter()
+            .filter(|x| {
+                let new = names.insert(x.name.as_str());
+                if !new {
+                    log::warn!("skipping duplicate name in '{path}': {:?}", x.name);
+                }
+                new
+            })
             .filter_map(|x| {
                 Some(FileInfo {
                     path: crate::child_path(path, &x.name)?,
@@ -302,6 +313,90 @@ mod tests {
         let mut reader = ExFatFsReader::new(disk, SS as u32).unwrap();
         assert_eq!(reader.read_dir("/").unwrap().len(), 1);
         assert_eq!(reader.get_attr("/a.txt").unwrap().1, 5);
+    }
+
+    /// Offset of the directory entry set (file, stream extension, names) of
+    /// the directory `name` (at most 15 characters), which must be unique.
+    fn entry_set(disk: &[u8], name: &str) -> usize {
+        let name = crate::test_utils::utf16(name, false);
+        let offsets: Vec<usize> = (64..disk.len() - 32)
+            .step_by(32)
+            .filter(|&off| {
+                disk[off] == 0xc1
+                    && disk[off + 2..off + 2 + name.len()] == *name
+                    && disk[off - 64] == 0x85
+                    && disk[off - 64 + 4] & 0x10 != 0
+            })
+            .map(|off| off - 64)
+            .collect();
+        assert_eq!(offsets.len(), 1);
+        offsets[0]
+    }
+
+    /// Update the checksum of the entry set at `off`, checked by ff.
+    fn update_set_checksum(disk: &mut [u8], off: usize) {
+        let len = (usize::from(disk[off + 1]) + 1) * 32;
+        let mut sum: u16 = 0;
+        for (i, &b) in disk[off..off + len].iter().enumerate() {
+            if i != 2 && i != 3 {
+                sum = sum.rotate_right(1).wrapping_add(u16::from(b));
+            }
+        }
+        disk[off + 2..off + 4].copy_from_slice(&sum.to_le_bytes());
+    }
+
+    /// A directory whose cluster chain loops: its first cluster, full of
+    /// entries, is followed by itself. Listing it, or looking up a name in it,
+    /// stops at the size of the directory, not at the maximum size of an exFAT
+    /// directory (256 MiB, 2M entries), and its entries are listed once.
+    #[test]
+    fn dir_cluster_chain_loop() {
+        const FILES: usize = 100;
+        let _l = lock();
+        let mut writer = mkfs();
+        writer.newdir("/CYCLE", 0).unwrap();
+        for i in 0..FILES {
+            writer
+                .newfile(&format!("/CYCLE/file_number_{i:04}.txt"), 0)
+                .unwrap();
+        }
+        let mut disk = Box::new(writer).unmount_fs().unwrap().into_inner();
+        let u32_at = |disk: &[u8], off: usize| {
+            u32::from_le_bytes(disk[off..off + 4].try_into().unwrap()) as usize
+        };
+        let sector_size = 1 << disk[108];
+        let cluster_size = sector_size << disk[109];
+        // Each file takes 4 entries (2 for its name): the first cluster is
+        // full, its last entry set ends with it (a set split by the loop would
+        // be invalid, its checksum wrong)
+        assert!(FILES * 4 * 32 > cluster_size, "{cluster_size}");
+        assert_eq!(cluster_size % (4 * 32), 0);
+        let fat_offset = u32_at(&disk, 80) * sector_size;
+        let set = entry_set(&disk, "CYCLE");
+        let stream = set + 32;
+        assert_eq!(disk[stream], 0xc0);
+        let cluster = u32_at(&disk, stream + 20);
+        assert_eq!(u32_at(&disk, stream + 24), 4 * cluster_size);
+        // Clear NoFatChain: the FAT gives the next cluster, itself
+        disk[stream + 1] &= !2;
+        update_set_checksum(&mut disk, set);
+        let entry = fat_offset + cluster * 4;
+        disk[entry..entry + 4].copy_from_slice(&(cluster as u32).to_le_bytes());
+
+        let mut reader = ExFatFsReader::new(Cursor::new(disk), SS as u32).unwrap();
+        // ff stops at the size of the directory (4 clusters): the first
+        // cluster is read 4 times, its entries are listed once
+        let files: Vec<String> = reader
+            .read_dir("/CYCLE")
+            .unwrap()
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        let first_cluster: Vec<String> = (0..cluster_size / (4 * 32))
+            .map(|i| format!("/CYCLE/file_number_{i:04}.txt"))
+            .collect();
+        assert_eq!(files, first_cluster);
+        assert!(reader.get_attr("/CYCLE/nope").is_err());
     }
 
     #[test]

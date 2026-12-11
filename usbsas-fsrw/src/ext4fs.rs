@@ -328,6 +328,29 @@ mod tests {
         }
     }
 
+    /// A directory containing itself (`ext4_loop.img`): `/loop/self` is a
+    /// hard link to `/loop`. The reader lists it, as deep as asked, and each
+    /// call returns (walking the tree is bounded by the caller's max depth).
+    #[test]
+    fn dir_containing_itself() {
+        use crate::test_utils::{content, listed};
+        let mut fs = Ext4::new(image("ext4_loop.img"), 512).unwrap();
+        assert_eq!(listed(&mut fs, "/loop"), ["/loop/file.txt", "/loop/self"]);
+        let deep = "/loop/self".to_owned() + &"/self".repeat(50);
+        assert_eq!(
+            listed(&mut fs, &deep),
+            [format!("{deep}/file.txt"), format!("{deep}/self")]
+        );
+        assert_eq!(fs.get_attr(&deep).unwrap().0, FileType::Directory);
+        assert_eq!(
+            content(&mut fs, &format!("{deep}/file.txt")),
+            b"in the loop\n"
+        );
+        // ext4-view limits paths to 4096 bytes
+        let too_deep = "/loop".to_owned() + &"/self".repeat(1000);
+        assert!(fs.read_dir(&too_deep).is_err());
+    }
+
     #[test]
     fn read_file_errors() {
         let mut fs = mount();
