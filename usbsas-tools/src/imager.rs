@@ -3,7 +3,7 @@
 use clap::{Arg, Command};
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     os::unix::{fs::OpenOptionsExt, io::AsRawFd},
     path::{self, PathBuf},
 };
@@ -214,7 +214,7 @@ fn cli() -> Command {
             Arg::new("stdout")
                 .short('O')
                 .long("stdout")
-                .help("Output to stdout")
+                .help("Output to stdout (not a terminal)")
                 .conflicts_with("output")
                 .action(clap::ArgAction::SetTrue),
         )
@@ -242,6 +242,11 @@ fn main() -> Result<()> {
             }
         }
     } else if matches.get_flag("stdout") {
+        if io::stdout().is_terminal() {
+            return Err(Error::Arg(
+                "stdout is a terminal, redirect it to write the image".to_string(),
+            ));
+        }
         (None, None)
     } else {
         let config = conf_parse(&conf_read(config_path)?)?;
