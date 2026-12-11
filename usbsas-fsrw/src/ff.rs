@@ -1,6 +1,7 @@
 use crate::{Error, Result};
 use crate::{FSRead, FSWrite, WriteSeek};
 use std::{
+    collections::HashSet,
     convert::TryFrom,
     io::{Read, Seek, Write},
 };
@@ -36,11 +37,21 @@ impl<T: Read + Seek> FSRead<T> for ExFatFsReader<T> {
 
     fn read_dir(&mut self, path: &str) -> Result<Vec<FileInfo>> {
         log::trace!("readdir {path}");
+        // A directory whose cluster chain loops returns the same entries again
+        // (up to its size, or 256 MiB for the root directory)
+        let mut names = HashSet::new();
         Ok(self
             .fs
             .read_dir(path)
             .map_err(|err| Error::FSError(format!("Couldn't read dir {path}: {err}")))?
             .iter()
+            .filter(|x| {
+                let new = names.insert(x.name.as_str());
+                if !new {
+                    log::warn!("skipping duplicate name in '{path}': {:?}", x.name);
+                }
+                new
+            })
             .filter_map(|x| {
                 Some(FileInfo {
                     path: crate::child_path(path, &x.name)?,
@@ -337,7 +348,7 @@ mod tests {
     /// A directory whose cluster chain loops: its first cluster, full of
     /// entries, is followed by itself. Listing it, or looking up a name in it,
     /// stops at the size of the directory, not at the maximum size of an exFAT
-    /// directory (256 MiB, 2M entries).
+    /// directory (256 MiB, 2M entries), and its entries are listed once.
     #[test]
     fn dir_cluster_chain_loop() {
         const FILES: usize = 100;
@@ -374,9 +385,17 @@ mod tests {
 
         let mut reader = ExFatFsReader::new(Cursor::new(disk), SS as u32).unwrap();
         // ff stops at the size of the directory (4 clusters): the first
-        // cluster is read 4 times
-        let files = reader.read_dir("/CYCLE").unwrap();
-        assert_eq!(files.len(), 4 * cluster_size / (4 * 32));
+        // cluster is read 4 times, its entries are listed once
+        let files: Vec<String> = reader
+            .read_dir("/CYCLE")
+            .unwrap()
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        let first_cluster: Vec<String> = (0..cluster_size / (4 * 32))
+            .map(|i| format!("/CYCLE/file_number_{i:04}.txt"))
+            .collect();
+        assert_eq!(files, first_cluster);
         assert!(reader.get_attr("/CYCLE/nope").is_err());
     }
 
