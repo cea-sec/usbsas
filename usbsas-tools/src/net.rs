@@ -173,9 +173,8 @@ fn download(config_path: &str, bundle_path: &str, id: &str, pin: &str) -> Result
     Ok(())
 }
 
-fn main() -> Result<()> {
-    env_logger::init_from_env(env_logger::Env::default().filter_or("RUST_LOG", "info"));
-    let command = Command::new("usbsas-net")
+fn cli() -> Command {
+    Command::new("usbsas-net")
         .about("Test uploading, downloading or analyzing a usbsas bundle")
         .version("1.0")
         .arg(
@@ -191,7 +190,8 @@ fn main() -> Result<()> {
             Arg::new("action")
                 .value_name("ACTION")
                 .index(1)
-                .help("Action to perform: upload, analyze or download")
+                .help("Action to perform")
+                .value_parser(["upload", "analyze", "download"])
                 .num_args(1)
                 .required(true),
         )
@@ -216,9 +216,12 @@ fn main() -> Result<()> {
                 .help("PIN of the archive to download (download only)")
                 .num_args(1)
                 .required_if_eq("action", "download"),
-        );
+        )
+}
 
-    let matches = command.get_matches();
+fn main() -> Result<()> {
+    env_logger::init_from_env(env_logger::Env::default().filter_or("RUST_LOG", "info"));
+    let matches = cli().get_matches();
     let config_path = matches.get_one::<String>("config").unwrap();
 
     match (
@@ -266,6 +269,42 @@ mod tests {
 
     fn choose(count: usize, answers: &str) -> Result<usize> {
         choose_network(&networks(count), &mut io::Cursor::new(answers))
+    }
+
+    #[test]
+    fn cli_valid() {
+        cli().debug_assert();
+        for args in [
+            &["usbsas-net", "upload", "b.tar", "user"][..],
+            &["usbsas-net", "analyze", "b.tar", "user"],
+            &[
+                "usbsas-net",
+                "-c",
+                "c.toml",
+                "download",
+                "b.tar",
+                "user",
+                "1234",
+            ],
+        ] {
+            let matches = cli().try_get_matches_from(args).unwrap();
+            assert_eq!(
+                matches.get_one::<String>("ID").map(String::as_str),
+                Some("user")
+            );
+        }
+    }
+
+    #[test]
+    fn cli_invalid() {
+        for args in [
+            &["usbsas-net", "uplaod", "b.tar", "user"][..],
+            &["usbsas-net", "upload", "b.tar"],
+            // PIN required to download
+            &["usbsas-net", "download", "b.tar", "user"],
+        ] {
+            assert!(cli().try_get_matches_from(args).is_err(), "{args:?}");
+        }
     }
 
     #[test]
