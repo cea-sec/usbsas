@@ -340,8 +340,7 @@ fn main() -> Result<()> {
         fuse_mt::FuseMT::new(usbsas_fs, 0),
         mountpoint,
         &fuse_options,
-    )
-    .unwrap();
+    )?;
 
     Ok(())
 }
