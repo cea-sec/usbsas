@@ -2,9 +2,10 @@
 
 use clap::{Arg, Command};
 use std::{
-    fs::File,
-    io::{SeekFrom, prelude::*},
+    fs::{self, File},
+    io::{self, SeekFrom, prelude::*},
     os::unix::io::AsRawFd,
+    path::Path,
 };
 use thiserror::Error;
 use usbsas_comm::{ComRqFs2Dev, ProtoReqFs2Dev, SendRecv, ToFd};
@@ -26,6 +27,8 @@ enum Error {
     Process(#[from] usbsas_process::Error),
     #[error("Bad Request")]
     BadRequest,
+    #[error("aborted, nothing was written")]
+    Aborted,
     #[error("progress error: {0}")]
     Progress(#[from] indicatif::style::TemplateError),
 }
@@ -34,16 +37,31 @@ type Result<T> = std::result::Result<T, Error>;
 /// Bytes of bit vector sent to fs2dev in one message (10 Mi sectors).
 const BITVEC_CHUNK_SIZE: usize = 10 * 1024 * 1024 / 8;
 
+/// USB devices in sysfs.
+const SYSFS_USB_DEVICES: &str = "/sys/bus/usb/devices";
+
 /// fs2dev and the image to write.
 struct FsWriter {
     fs2dev: UsbsasChild<ComRqFs2Dev>,
     fs: File,
+    fs_path: String,
+    busnum: u32,
+    devnum: u32,
+    /// Description of the device to show before writing, `None` to write
+    /// without asking
+    confirm_with: Option<String>,
 }
 
 impl FsWriter {
     /// Spawn fs2dev, sandbox the tool and unlock fs2dev with the device.
-    fn new(fs_path: String, busnum: u32, devnum: u32) -> Result<Self> {
+    /// Unless `yes`, ask for confirmation before writing.
+    fn new(fs_path: String, busnum: u32, devnum: u32, yes: bool) -> Result<Self> {
         let fs = File::open(&fs_path)?;
+        // Read before the sandbox
+        let confirm_with = (!yes).then(|| {
+            device_description(Path::new(SYSFS_USB_DEVICES), busnum, devnum)
+                .unwrap_or_else(|| "unknown device".to_string())
+        });
         let mut fs2dev = UsbsasChildSpawner::new("usbsas-fs2dev")
             .arg(&fs_path)
             .wait_on_startup()
@@ -58,9 +76,14 @@ impl FsWriter {
         // unlock fs2dev with busnum / devnum
         fs2dev.unlock_with((u64::from(devnum) << 32) | u64::from(busnum))?;
 
-        eprintln!("Writing fs '{fs_path}' on device BUS {busnum} DEV {devnum}");
-
-        Ok(Self { fs2dev, fs })
+        Ok(Self {
+            fs2dev,
+            fs,
+            fs_path,
+            busnum,
+            devnum,
+            confirm_with,
+        })
     }
 
     /// Check the image fits on the device and write all its sectors.
@@ -74,6 +97,26 @@ impl FsWriter {
             .devsize(proto::fs2dev::RequestDevSize {})?
             .size;
         check_sizes(fs_size, dev_size)?;
+        if let Some(description) = &self.confirm_with {
+            eprintln!(
+                "Device {}-{}: {description}, {}",
+                self.busnum,
+                self.devnum,
+                indicatif::HumanBytes(dev_size)
+            );
+            let question = format!(
+                "All the data on this device will be lost. Write '{}' ({}) on it?",
+                self.fs_path,
+                indicatif::HumanBytes(fs_size)
+            );
+            if !confirm(&mut io::stdin().lock(), &question)? {
+                return Err(Error::Aborted);
+            }
+        }
+        eprintln!(
+            "Writing fs '{}' on device BUS {} DEV {}",
+            self.fs_path, self.busnum, self.devnum
+        );
 
         // Send 'full' bitvec to write the whole filesystem
         let bitvec = full_bitvec(fs_size / SECTOR_SIZE);
@@ -157,6 +200,55 @@ fn full_bitvec(sectors: u64) -> Vec<u8> {
     bytes
 }
 
+/// `s` without control characters, which could fool the terminal: device
+/// strings are chosen by the device.
+fn printable(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
+/// Description of the USB device `busnum`-`devnum` from its sysfs directory in
+/// `sysfs` (manufacturer, product, IDs and serial), `None` if not found.
+fn device_description(sysfs: &Path, busnum: u32, devnum: u32) -> Option<String> {
+    let attr = |dir: &Path, name: &str| {
+        fs::read_to_string(dir.join(name))
+            .ok()
+            .map(|value| printable(value.trim_end_matches('\n')))
+    };
+    let number = |dir: &Path, name: &str| attr(dir, name)?.parse::<u32>().ok();
+    let dir = fs::read_dir(sysfs)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|dir| {
+            number(dir, "busnum") == Some(busnum) && number(dir, "devnum") == Some(devnum)
+        })?;
+    let mut name: Vec<String> = ["manufacturer", "product"]
+        .iter()
+        .filter_map(|a| attr(&dir, a))
+        .collect();
+    if name.is_empty() {
+        name.push("unknown".to_string());
+    }
+    let id = |a| attr(&dir, a).unwrap_or_else(|| "????".to_string());
+    Some(format!(
+        "{} ({}:{}), serial: {}",
+        name.join(" "),
+        id("idVendor"),
+        id("idProduct"),
+        attr(&dir, "serial").unwrap_or_else(|| "none".to_string())
+    ))
+}
+
+/// Ask `question` on stderr, true if the answer read from `input` is yes.
+fn confirm(input: &mut impl BufRead, question: &str) -> Result<bool> {
+    eprint!("{question} [y/N] ");
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
+}
+
 fn cli() -> Command {
     Command::new("usbsas-fswriter")
         .about("Write a filesystem (from file) on a USB device (Mass Storage) with usbsas")
@@ -189,6 +281,13 @@ fn cli() -> Command {
                 .num_args(1)
                 .required(true),
         )
+        .arg(
+            Arg::new("yes")
+                .short('y')
+                .long("yes")
+                .help("Write without asking for confirmation")
+                .action(clap::ArgAction::SetTrue),
+        )
 }
 
 fn main() -> Result<()> {
@@ -204,7 +303,12 @@ fn main() -> Result<()> {
         _ => return Err(Error::Arg("missing arg".to_string())),
     };
 
-    let mut fswriter = FsWriter::new(fs_path.to_owned(), busnum.to_owned(), devnum.to_owned())?;
+    let mut fswriter = FsWriter::new(
+        fs_path.to_owned(),
+        busnum.to_owned(),
+        devnum.to_owned(),
+        matches.get_flag("yes"),
+    )?;
     fswriter.write_fs()?;
 
     Ok(())
@@ -255,6 +359,84 @@ mod tests {
     }
 
     #[test]
+    fn printable_strings() {
+        assert_eq!(printable("SanDisk Ultra é"), "SanDisk Ultra é");
+        assert_eq!(printable("a\x1b[2Jb\r\n\u{9b}c\0"), "a?[2Jb???c?");
+    }
+
+    /// Fake sysfs with a root hub, a USB key and its interface.
+    fn sysfs() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, attrs) in [
+            (
+                "usb1",
+                &[
+                    ("busnum", "1"),
+                    ("devnum", "1"),
+                    ("product", "xHCI Host Controller"),
+                ][..],
+            ),
+            (
+                "1-2",
+                &[
+                    ("busnum", "1"),
+                    ("devnum", "12"),
+                    ("manufacturer", "Kingston"),
+                    ("product", "DataTraveler\x1b[2J 3.0"),
+                    ("idVendor", "0951"),
+                    ("idProduct", "1666"),
+                    ("serial", "60A44C42"),
+                ],
+            ),
+            ("1-2:1.0", &[("bInterfaceClass", "08")]),
+            ("1-3", &[("busnum", "1"), ("devnum", "13")]),
+        ] {
+            let dev = dir.path().join(name);
+            fs::create_dir(&dev).unwrap();
+            for (attr, value) in attrs {
+                fs::write(dev.join(attr), format!("{value}\n")).unwrap();
+            }
+        }
+        dir
+    }
+
+    #[test]
+    fn description() {
+        let sysfs = sysfs();
+        assert_eq!(
+            device_description(sysfs.path(), 1, 12).as_deref(),
+            Some("Kingston DataTraveler?[2J 3.0 (0951:1666), serial: 60A44C42")
+        );
+        assert_eq!(
+            device_description(sysfs.path(), 1, 13).as_deref(),
+            Some("unknown (????:????), serial: none")
+        );
+        assert_eq!(device_description(sysfs.path(), 1, 14), None);
+        assert_eq!(device_description(sysfs.path(), 2, 12), None);
+        assert_eq!(device_description(&sysfs.path().join("nope"), 1, 12), None);
+    }
+
+    #[test]
+    fn confirmation() {
+        for (answer, yes) in [
+            ("y\n", true),
+            ("yes\n", true),
+            ("Y\n", true),
+            (" YES \n", true),
+            ("y", true),
+            ("\n", false),
+            ("", false),
+            ("n\n", false),
+            ("no\n", false),
+            ("yess\n", false),
+            ("o\n", false),
+        ] {
+            let mut input = io::Cursor::new(answer);
+            assert_eq!(confirm(&mut input, "Write?").unwrap(), yes, "{answer:?}");
+        }
+    }
+
+    #[test]
     fn cli_valid() {
         cli().debug_assert();
         let matches = cli()
@@ -266,6 +448,13 @@ mod tests {
         );
         assert_eq!(matches.get_one::<u32>("busnum"), Some(&3));
         assert_eq!(matches.get_one::<u32>("devnum"), Some(&12));
+        assert!(!matches.get_flag("yes"));
+        for yes in ["-y", "--yes"] {
+            let matches = cli()
+                .try_get_matches_from(["usbsas-fswriter", yes, "fs.img", "3", "12"])
+                .unwrap();
+            assert!(matches.get_flag("yes"));
+        }
     }
 
     #[test]

@@ -638,8 +638,12 @@ Examples:
 
 ```shell
 $ usbsas-imager -o /tmp/device.img 1 12
+$ usbsas-fswriter /tmp/fs.img 1 12
 $ usbsas-fuse-mount -n 1 1 12 /mnt
 ```
+
+`usbsas-fswriter` shows the device (manufacturer, product, serial and size)
+and asks for confirmation before erasing it, unless `--yes` is given.
 
 Disk images made from the interface (Tools menu) are saved in `out_directory`
 as `usbsas_imgdisk_<session id>.img`. The image is as large as the whole
