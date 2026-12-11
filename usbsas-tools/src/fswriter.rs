@@ -58,10 +58,7 @@ impl FsWriter {
         // unlock fs2dev with busnum / devnum
         fs2dev.unlock_with((u64::from(devnum) << 32) | u64::from(busnum))?;
 
-        log::info!(
-            "Writing fs '{}' on device BUS {busnum} DEV {devnum}",
-            fs_path,
-        );
+        eprintln!("Writing fs '{fs_path}' on device BUS {busnum} DEV {devnum}");
 
         Ok(Self { fs2dev, fs })
     }
@@ -114,7 +111,7 @@ impl FsWriter {
             }
         }
 
-        log::info!("Filesystem written successfully");
+        eprintln!("Filesystem written successfully");
 
         Ok(())
     }
