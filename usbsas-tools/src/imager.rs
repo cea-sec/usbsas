@@ -23,7 +23,7 @@ enum Error {
     #[error("{0}")]
     Arg(String),
     #[error("{0}")]
-    OpenDevice(String),
+    Device(String),
     #[error("persist error: {0}")]
     Persist(#[from] tempfile::PersistError),
     #[error("sandbox: {0}")]
@@ -86,49 +86,30 @@ impl Imager {
             if let Some(proto::scsi::response::Msg::OpenDevice(rep)) = rep.msg {
                 (rep.dev_size, rep.block_size)
             } else {
-                return Err(Error::OpenDevice("Couldn't open device".to_string()));
+                return Err(Error::Device("Couldn't open device".to_string()));
             };
-
-        let mut todo = dev_size;
-        let mut sector_count: u64 = READ_FILE_MAX_SIZE / block_size;
-        let mut offset: u64 = 0;
 
         // Shiny progress bar
         let pb = indicatif::ProgressBar::new(dev_size);
         pb.set_style(
             indicatif::ProgressStyle::default_bar()
                 .template("[{wide_bar}] {bytes}/{total_bytes} ({eta})")?
-                // .map_err(|err| Error::Progress(format!("progress bar err: {err}")))?
                 .progress_chars("#>-"),
         );
 
-        while todo != 0 {
-            if todo < READ_FILE_MAX_SIZE {
-                sector_count = todo / block_size;
-            }
-            let rep = self
-                .dev2scsi
-                .comm
-                .readsectors(proto::scsi::RequestReadSectors {
-                    offset,
-                    count: sector_count,
-                })?;
-
-            self.writer.write_all(&rep.data)?;
-            self.writer.flush()?;
-
-            offset += sector_count;
-            todo -= sector_count * block_size;
-
-            pb.set_position(offset * block_size);
-
-            // log::debug!(
-            //     "{: >3}% ({: >11} B / {: >11} B)",
-            //     (offset * block_size) as u64 * 100 / dev_size,
-            //     (offset * block_size) as u64,
-            //     dev_size
-            // );
-        }
+        let dev2scsi = &mut self.dev2scsi;
+        copy_device(
+            dev_size,
+            block_size,
+            |offset, count| {
+                Ok(dev2scsi
+                    .comm
+                    .readsectors(proto::scsi::RequestReadSectors { offset, count })?
+                    .data)
+            },
+            &mut self.writer,
+            |pos| pb.set_position(pos),
+        )?;
         drop(pb);
 
         Ok(())
@@ -141,6 +122,39 @@ impl Drop for Imager {
         log::debug!("End children");
         self.dev2scsi.end().expect("Couldn't end dev2scsi");
     }
+}
+
+/// Copy a device of `dev_size` bytes to `writer`, `READ_FILE_MAX_SIZE` bytes
+/// at most at a time. `read_sectors(offset, count)` reads `count` sectors of
+/// `block_size` bytes at sector `offset`, `progress` gets the number of bytes
+/// copied so far.
+///
+/// The geometry comes from dev2scsi, which talks to the device: it is checked
+/// so that a wrong answer stops the copy instead of looping forever.
+fn copy_device(
+    dev_size: u64,
+    block_size: u64,
+    mut read_sectors: impl FnMut(u64, u64) -> Result<Vec<u8>>,
+    writer: &mut impl Write,
+    mut progress: impl FnMut(u64),
+) -> Result<()> {
+    if block_size == 0 || block_size > READ_FILE_MAX_SIZE || !dev_size.is_multiple_of(block_size) {
+        return Err(Error::Device(format!(
+            "invalid device geometry: {dev_size} bytes, blocks of {block_size} bytes"
+        )));
+    }
+    let sectors = dev_size / block_size;
+    let max_count = READ_FILE_MAX_SIZE / block_size;
+    let mut offset = 0;
+    while offset < sectors {
+        let count = max_count.min(sectors - offset);
+        let data = read_sectors(offset, count)?;
+        writer.write_all(&data)?;
+        writer.flush()?;
+        offset += count;
+        progress(offset * block_size);
+    }
+    Ok(())
 }
 
 fn cli() -> Command {
@@ -255,6 +269,129 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Device of `sectors` sectors of `block_size` bytes, each byte being its
+    /// sector number (mod 256), with the reads it got.
+    struct FakeDevice {
+        block_size: u64,
+        sectors: u64,
+        reads: Vec<(u64, u64)>,
+    }
+
+    impl FakeDevice {
+        fn new(block_size: u64, sectors: u64) -> Self {
+            FakeDevice {
+                block_size,
+                sectors,
+                reads: vec![],
+            }
+        }
+
+        fn image(&self) -> Vec<u8> {
+            (0..self.sectors)
+                .flat_map(|sector| vec![sector as u8; self.block_size as usize])
+                .collect()
+        }
+
+        fn read(&mut self, offset: u64, count: u64) -> Result<Vec<u8>> {
+            self.reads.push((offset, count));
+            assert!(offset + count <= self.sectors, "read out of device");
+            Ok((offset..offset + count)
+                .flat_map(|sector| vec![sector as u8; self.block_size as usize])
+                .collect())
+        }
+    }
+
+    /// Copy `dev`, returns the image and the progress positions.
+    fn copy(dev: &mut FakeDevice) -> Result<(Vec<u8>, Vec<u64>)> {
+        let (dev_size, block_size) = (dev.sectors * dev.block_size, dev.block_size);
+        let mut out = vec![];
+        let mut positions = vec![];
+        copy_device(
+            dev_size,
+            block_size,
+            |offset, count| dev.read(offset, count),
+            &mut out,
+            |pos| positions.push(pos),
+        )?;
+        Ok((out, positions))
+    }
+
+    #[test]
+    fn copy_small() {
+        let mut dev = FakeDevice::new(512, 10);
+        let (out, positions) = copy(&mut dev).unwrap();
+        assert_eq!(out, dev.image());
+        assert_eq!(dev.reads, [(0, 10)]);
+        assert_eq!(positions, [5120]);
+    }
+
+    #[test]
+    fn copy_chunks() {
+        for block_size in [512, 4096] {
+            let max = READ_FILE_MAX_SIZE / block_size;
+            // Exactly 2 chunks, then 2 chunks and one sector
+            for sectors in [2 * max, 2 * max + 1] {
+                let mut dev = FakeDevice::new(block_size, sectors);
+                let (out, positions) = copy(&mut dev).unwrap();
+                assert!(out == dev.image(), "{block_size} {sectors}");
+                let mut expected = vec![(0, max), (max, max)];
+                if sectors > 2 * max {
+                    expected.push((2 * max, 1));
+                }
+                assert_eq!(dev.reads, expected);
+                assert_eq!(positions.last(), Some(&(sectors * block_size)));
+            }
+        }
+    }
+
+    #[test]
+    fn copy_empty() {
+        let mut dev = FakeDevice::new(512, 0);
+        let (out, positions) = copy(&mut dev).unwrap();
+        assert!(out.is_empty() && positions.is_empty() && dev.reads.is_empty());
+    }
+
+    #[test]
+    fn invalid_geometry() {
+        for (dev_size, block_size) in [
+            (5120, 0),
+            (0, 0),
+            // Not a whole number of sectors: used to loop forever
+            (5121, 512),
+            (100, 512),
+            // Larger than a read: used to loop forever
+            (2 * (READ_FILE_MAX_SIZE + 1), READ_FILE_MAX_SIZE + 1),
+        ] {
+            let mut out = vec![];
+            let err = copy_device(
+                dev_size,
+                block_size,
+                |_, _| panic!("no read expected"),
+                &mut out,
+                |_| (),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(err, Error::Device(_)),
+                "{dev_size} {block_size}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn read_error() {
+        let mut out = vec![];
+        let err = copy_device(
+            5120,
+            512,
+            |_, _| Err(io::Error::other("usb error").into()),
+            &mut out,
+            |_| (),
+        )
+        .unwrap_err();
+        assert!(matches!(err, Error::IO(_)));
+    }
 
     #[test]
     fn cli_valid() {
