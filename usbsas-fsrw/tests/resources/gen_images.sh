@@ -19,6 +19,10 @@
 # ext4_loop.img, a directory containing itself:
 #   /loop/file.txt          "in the loop\n"
 #   /loop/self              hard link to /loop
+#
+# iso9660_ce.iso, Rock Ridge, for a test that patches its continuation areas:
+#   /many/f00 ... /many/f31 empty
+#   /area.bin               1 MiB of zeros
 
 set -eu
 
@@ -84,3 +88,12 @@ for variant in joliet plain rockridge; do
         -o "$TMP/$variant.iso" "$TMP/iso"
     gzip -n -9 -c "$TMP/$variant.iso" > "$OUT/iso9660_$variant.iso.gz"
 done
+
+mkdir -p "$TMP/iso_ce/many"
+for i in $(seq -w 0 31); do
+    : > "$TMP/iso_ce/many/f$i"
+done
+head -c 1048576 /dev/zero > "$TMP/iso_ce/area.bin"
+touch -d @1700000000 "$TMP/iso_ce/many"/* "$TMP/iso_ce/many" "$TMP/iso_ce/area.bin" "$TMP/iso_ce"
+xorriso -report_about SORRY -as mkisofs -V USBSAS -o "$TMP/ce.iso" "$TMP/iso_ce"
+gzip -n -9 -c "$TMP/ce.iso" > "$OUT/iso9660_ce.iso.gz"

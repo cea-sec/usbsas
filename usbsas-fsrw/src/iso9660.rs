@@ -3,15 +3,77 @@ use crate::{FSRead, check_read_offset};
 use hadris_iso::directory::DirectoryRecordHeader;
 use hadris_iso::file::EntryType;
 use hadris_iso::read::{DirEntry, IsoImage};
-use std::io::{Read, Seek};
+use std::cell::Cell;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::rc::Rc;
 use usbsas_proto::common::{FileInfo, FileType};
+
+/// Most bytes read from the device per path component when looking up or
+/// listing a directory. With Rock Ridge, hadris-iso follows the continuation
+/// areas (CE) of each record of a directory, up to 16 of up to 1 MiB each,
+/// which may all be the same: a directory of a few KiB could make it read
+/// GiBs. 16 MiB is a directory of more than 60000 entries.
+const DIR_READ_LIMIT: u64 = 16 * 1024 * 1024;
+
+/// The device, counting down the bytes it may still read in `read_left`, when
+/// set: reads fail once it's 0 (see [`DIR_READ_LIMIT`]).
+struct LimitedReader<T> {
+    inner: T,
+    read_left: Rc<Cell<Option<u64>>>,
+}
+
+impl<T: Read> Read for LimitedReader<T> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read_left = self.read_left.get();
+        if read_left == Some(0) {
+            return Err(io::Error::other("directory too large, or looping"));
+        }
+        let len = self.inner.read(buf)?;
+        if let Some(read_left) = read_left {
+            self.read_left
+                .set(Some(read_left.saturating_sub(len as u64)));
+        }
+        Ok(len)
+    }
+}
+
+impl<T: Seek> Seek for LimitedReader<T> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
 
 /// ISO9660 reader.
 pub struct Iso9660<T: Read + Seek> {
-    fs: IsoImage<T>,
+    fs: IsoImage<LimitedReader<T>>,
+    read_left: Rc<Cell<Option<u64>>>,
     // Joliet names are UTF-16BE and need decoding differently from the other
     // (ASCII-based) interchange levels.
     joliet: bool,
+}
+
+impl<T: Read + Seek> Iso9660<T> {
+    /// Run `f`, a lookup of `path` or a listing of its entries, with the read
+    /// limit of `path`'s depth. hadris-iso doesn't keep the messages of
+    /// IO errors: reaching the limit is reported here.
+    fn with_dir_read_limit<R>(
+        &self,
+        path: &str,
+        f: impl FnOnce(&IsoImage<LimitedReader<T>>) -> Result<R>,
+    ) -> Result<R> {
+        let depth = path.split('/').filter(|c| !c.is_empty()).count() as u64;
+        self.read_left
+            .set(Some(DIR_READ_LIMIT.saturating_mul(depth.saturating_add(1))));
+        let ret = f(&self.fs);
+        let reached = self.read_left.get() == Some(0);
+        self.read_left.set(None);
+        match ret {
+            Err(_) if reached => Err(Error::FSError(format!(
+                "{path}: directory too large, or looping"
+            ))),
+            ret => ret,
+        }
+    }
 }
 
 fn find_entry<T: Read + Seek>(fs: &IsoImage<T>, path: &str) -> Result<DirEntry> {
@@ -65,9 +127,17 @@ fn record_timestamp(header: &DirectoryRecordHeader) -> i64 {
 
 impl<T: Read + Seek> FSRead<T> for Iso9660<T> {
     fn new(reader: T, _sector_size: u32) -> Result<Self> {
-        let fs = IsoImage::open(reader)?;
+        let read_left = Rc::new(Cell::new(None));
+        let fs = IsoImage::open(LimitedReader {
+            inner: reader,
+            read_left: Rc::clone(&read_left),
+        })?;
         let joliet = matches!(fs.root_dir().entry_type(), EntryType::Joliet { .. });
-        Ok(Iso9660 { fs, joliet })
+        Ok(Iso9660 {
+            fs,
+            read_left,
+            joliet,
+        })
     }
 
     fn get_attr(&mut self, path: &str) -> Result<(FileType, u64, i64)> {
@@ -80,7 +150,7 @@ impl<T: Read + Seek> FSRead<T> for Iso9660<T> {
                 record_timestamp(&pvd.dir_record.header),
             ));
         }
-        let entry = find_entry(&self.fs, path)?;
+        let entry = self.with_dir_read_limit(path, |fs| find_entry(fs, path))?;
         let ts = record_timestamp(entry.header());
         let (ftype, size) = if entry.is_directory() {
             (FileType::Directory, 0)
@@ -92,18 +162,21 @@ impl<T: Read + Seek> FSRead<T> for Iso9660<T> {
 
     fn read_dir(&mut self, path: &str) -> Result<Vec<FileInfo>> {
         log::trace!("read_dir: '{path}'");
-        let dir_ref = if path.trim_matches('/').is_empty() {
-            self.fs.root_dir().dir_ref()
-        } else {
-            let entry = find_entry(&self.fs, path)?;
-            if !entry.is_directory() {
-                return Err(Error::Error(format!("{path} is not a directory")));
-            }
-            entry.as_dir_ref(&self.fs)?
-        };
+        let dir_entries = self.with_dir_read_limit(path, |fs| {
+            let dir_ref = if path.trim_matches('/').is_empty() {
+                fs.root_dir().dir_ref()
+            } else {
+                let entry = find_entry(fs, path)?;
+                if !entry.is_directory() {
+                    return Err(Error::Error(format!("{path} is not a directory")));
+                }
+                entry.as_dir_ref(fs)?
+            };
+            Ok(fs.open_dir(dir_ref).read_entries()?)
+        })?;
 
         let mut entries: Vec<FileInfo> = Vec::new();
-        for entry in self.fs.open_dir(dir_ref).read_entries()? {
+        for entry in dir_entries {
             if entry.is_special() {
                 continue;
             }
@@ -135,7 +208,7 @@ impl<T: Read + Seek> FSRead<T> for Iso9660<T> {
         bytes_to_read: u64,
     ) -> Result<u64> {
         log::trace!("read_file: '{path}'");
-        let entry = find_entry(&self.fs, path)?;
+        let entry = self.with_dir_read_limit(path, |fs| find_entry(fs, path))?;
         let total = entry.total_size();
         check_read_offset(path, offset, total)?;
         let to_read = bytes_to_read.min(total - offset).min(buf.len() as u64) as usize;
@@ -167,7 +240,7 @@ impl<T: Read + Seek> FSRead<T> for Iso9660<T> {
     }
 
     fn unmount_fs(self: Box<Self>) -> Result<T> {
-        Ok(self.fs.into_inner())
+        Ok(self.fs.into_inner().inner)
     }
 }
 
@@ -361,6 +434,87 @@ mod tests {
         );
         assert_eq!(fs.get_attr(&deep).unwrap().0, FileType::Directory);
         assert_eq!(content(&mut fs, &format!("{deep}/BIG.BIN")), big_bin());
+    }
+
+    /// A Rock Ridge continuation area (CE) entry: the area is `len` bytes
+    /// at the start of `sector`.
+    fn ce_entry(sector: u32, len: u32) -> Vec<u8> {
+        let both = |v: u32| [v.to_le_bytes(), v.to_be_bytes()].concat();
+        [b"CE\x1c\x01".to_vec(), both(sector), both(0), both(len)].concat()
+    }
+
+    /// The records of /many (`iso9660_ce.iso`) continue their system use
+    /// areas in /area.bin, whose 1 MiB continue in itself: hadris-iso would
+    /// read 16 MiB for each record (it follows 16 continuation areas), 512 MiB
+    /// for each listing and lookup. The reads are bounded.
+    #[test]
+    fn rockridge_continuation_loop() {
+        const LEN: u32 = 1024 * 1024;
+        let fs = mount("iso9660_ce.iso");
+        let area = find_entry(&fs.fs, "/area.bin").unwrap();
+        let area = area.extents().next().unwrap().sector.0;
+        let many = find_entry(&fs.fs, "/many")
+            .unwrap()
+            .as_dir_ref(&fs.fs)
+            .unwrap();
+        let mut disk = Box::new(fs).unmount_fs().unwrap().into_inner();
+
+        let sector = u32::try_from(area).unwrap();
+        let mut ce_area = ce_entry(sector, LEN);
+        // Padding (PD) entries of at most 255 bytes (4 bytes entries would be
+        // as many fields to parse for hadris-iso: slow, but bounded too)
+        let mut rest = LEN as usize - ce_area.len();
+        while rest > 0 {
+            let len = if rest > 255 { 255.min(rest - 4) } else { rest };
+            ce_area.extend([b'P', b'D', len as u8, 1]);
+            ce_area.resize(ce_area.len() + len - 4, 0);
+            rest -= len;
+        }
+        disk[area * 2048..area * 2048 + LEN as usize].copy_from_slice(&ce_area);
+        // In the system use area of each file record (after its name), the
+        // POSIX attributes (PX) become a CE and padding (PD)
+        let start = many.extent.0 * 2048;
+        let mut off = start;
+        let mut patched = 0;
+        while off < start + many.size {
+            let len = usize::from(disk[off]);
+            if len == 0 {
+                // Records don't cross sectors: the rest of this one is empty
+                off = (off / 2048 + 1) * 2048;
+                continue;
+            }
+            let name_len = usize::from(disk[off + 32]);
+            let mut su = off + 33 + name_len + (1 - name_len % 2);
+            while name_len > 1 && su + 4 <= off + len && disk[su + 2] != 0 {
+                let entry_len = usize::from(disk[su + 2]);
+                if disk[su..su + 2] == *b"PX" {
+                    let mut entry = ce_entry(sector, LEN);
+                    entry.extend([b'P', b'D', (entry_len - 28) as u8, 1]);
+                    entry.resize(entry_len, 0);
+                    disk[su..su + entry_len].copy_from_slice(&entry);
+                    patched += 1;
+                    break;
+                }
+                su += entry_len;
+            }
+            off += len;
+        }
+        assert_eq!(patched, 32);
+
+        let mut fs = Iso9660::new(Cursor::new(disk), 2048).unwrap();
+        let err = fs.read_dir("/many").unwrap_err().to_string();
+        assert!(err.contains("looping"), "{err}");
+        let err = fs.get_attr("/many/f00").unwrap_err().to_string();
+        assert!(err.contains("looping"), "{err}");
+        // The limit is only for lookups and listings
+        assert_eq!(fs.get_attr("/area.bin").unwrap().1, u64::from(LEN));
+        let mut buf = vec![0; LEN as usize];
+        assert_eq!(
+            fs.read_file("/area.bin", &mut buf, 0, u64::from(LEN))
+                .unwrap(),
+            u64::from(LEN)
+        );
+        assert_eq!(buf, ce_area);
     }
 
     #[test]
