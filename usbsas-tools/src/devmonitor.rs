@@ -18,20 +18,24 @@ enum Error {
 }
 type Result<T> = std::result::Result<T, Error>;
 
-/// Kind of a device, from its `ID_USB_INTERFACES` property
-/// (`:CCSSPP:CCSSPP:`).
-fn device_kind(interfaces: &str) -> &'static str {
-    let has_class = |class| {
-        interfaces
+/// Kinds of a device, from the interface classes of its `ID_USB_INTERFACES`
+/// property (`:CCSSPP:CCSSPP:`). All of them are listed: a composite device
+/// (for instance a USB key that is also a keyboard) must not look like a plain
+/// mass storage device.
+fn device_kinds(interfaces: &str) -> String {
+    let mut kinds = Vec::new();
+    for (class, kind) in [("08", "Mass Storage"), ("03", "HID")] {
+        if interfaces
             .split(':')
             .any(|iface| iface.get(0..2) == Some(class))
-    };
-    if has_class("08") {
-        "Mass Storage"
-    } else if has_class("03") {
-        "HID"
+        {
+            kinds.push(kind);
+        }
+    }
+    if kinds.is_empty() {
+        "unknown".into()
     } else {
-        "unknown"
+        kinds.join(" + ")
     }
 }
 
@@ -69,13 +73,13 @@ fn describe_event(
             let Some(interfaces) = prop("ID_USB_INTERFACES") else {
                 return Ok(None);
             };
-            let kind = device_kind(&interfaces);
+            let kinds = device_kinds(&interfaces);
             let path = port_path(
                 busnum,
                 &prop("DEVPATH").ok_or(Error::NoValue("no devpath"))?,
             )?;
             Some(format!(
-                "Add {kind} device ({busnum}, {devnum}), on USB port: {path:?}"
+                "Add {kinds} device ({busnum}, {devnum}), on USB port: {path:?}"
             ))
         }
         udev::EventType::Remove => Some(format!("Remove device ({busnum}, {devnum})")),
@@ -157,17 +161,20 @@ mod tests {
     }
 
     #[test]
-    fn kind() {
-        assert_eq!(device_kind(":080650:"), "Mass Storage");
+    fn kinds() {
+        assert_eq!(device_kinds(":080650:"), "Mass Storage");
         // UAS and optical drives are mass storage too
-        assert_eq!(device_kind(":080662:"), "Mass Storage");
-        assert_eq!(device_kind(":080250:"), "Mass Storage");
-        assert_eq!(device_kind(":030101:030102:"), "HID");
-        assert_eq!(device_kind(":0e0100:0e0200:"), "unknown");
-        assert_eq!(device_kind(""), "unknown");
-        assert_eq!(device_kind(":0:"), "unknown");
+        assert_eq!(device_kinds(":080662:"), "Mass Storage");
+        assert_eq!(device_kinds(":080250:"), "Mass Storage");
+        assert_eq!(device_kinds(":030101:030102:"), "HID");
+        // Composite: both are reported, whatever the order
+        assert_eq!(device_kinds(":030101:080650:"), "Mass Storage + HID");
+        assert_eq!(device_kinds(":080650:030101:"), "Mass Storage + HID");
+        assert_eq!(device_kinds(":0e0100:0e0200:"), "unknown");
+        assert_eq!(device_kinds(""), "unknown");
+        assert_eq!(device_kinds(":0:"), "unknown");
         // "08" or "03" elsewhere than in the class isn't a match
-        assert_eq!(device_kind(":ff0803:ff0308:"), "unknown");
+        assert_eq!(device_kinds(":ff0803:ff0308:"), "unknown");
     }
 
     #[test]
@@ -204,9 +211,13 @@ mod tests {
             ))
         );
         assert_eq!(
-            describe(EventType::Add, &[("ID_USB_INTERFACES", ":030101:")], &[]),
+            describe(
+                EventType::Add,
+                &[("ID_USB_INTERFACES", ":080650:030101:")],
+                &[]
+            ),
             Ok(Some(
-                "Add HID device (1, 21), on USB port: [1, 1, 2]".into()
+                "Add Mass Storage + HID device (1, 21), on USB port: [1, 1, 2]".into()
             ))
         );
         // Skipped without interfaces
