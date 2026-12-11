@@ -75,7 +75,8 @@ struct UsbsasFS {
 }
 
 impl UsbsasFS {
-    /// Spawn scsi2files, open the device and mount the partition `partnum`.
+    /// Spawn scsi2files, open the device and mount the partition of index
+    /// `partnum` (from 0).
     fn new(busnum: u32, devnum: u32, partnum: u32) -> Result<Self> {
         log::debug!("Opening device {busnum} {devnum}");
         let mut scsi2files = UsbsasChildSpawner::new("usbsas-scsi2files").spawn::<ComRqFiles>()?;
@@ -86,16 +87,20 @@ impl UsbsasFS {
             .comm
             .partitions(proto::files::RequestPartitions {})?;
         if partnum as usize >= parts.partitions.len() {
-            log::error!("Couldn't open part number {partnum}");
-            return Err(Error::Partition("Partition not found".into()));
+            return Err(Error::Partition(format!(
+                "partition {} not found, the device has {}",
+                partnum + 1,
+                parts.partitions.len()
+            )));
         }
-        log::debug!("Opening partition {partnum}");
+        log::debug!("Opening partition {}", partnum + 1);
         if let Err(err) = scsi2files
             .comm
             .openpartition(proto::files::RequestOpenPartition { index: partnum })
         {
             return Err(Error::Partition(format!(
-                "Couldn't open part number {partnum} ({err})"
+                "couldn't open partition {} ({err})",
+                partnum + 1
             )));
         }
         Ok(Self {
