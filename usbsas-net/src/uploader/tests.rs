@@ -116,6 +116,16 @@ fn upload_bad_requests() {
 }
 
 #[test]
+fn upload_checks_url() {
+    // The requested URL is checked as the configured ones (https only, http
+    // being allowed in tests)
+    let mut up = Running::new(b"data");
+    let err = up.upload(Some("127.0.0.1:8042/up"), "user").unwrap_err();
+    assert!(err.to_string().starts_with("url parse error"), "{err}");
+    up.end();
+}
+
+#[test]
 fn end_without_upload() {
     let up = Running::new(b"data");
     up.end();
