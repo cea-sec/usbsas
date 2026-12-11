@@ -31,6 +31,7 @@ type Result<T> = std::result::Result<T, Error>;
 fn upload(config_path: &str, bundle_path: &str, id: &str) -> Result<()> {
     let mut uploader = UsbsasChildSpawner::new("usbsas-uploader")
         .arg(bundle_path)
+        .args(&["-c", config_path])
         .wait_on_startup()
         .spawn::<ComRqUploader>()?;
 
