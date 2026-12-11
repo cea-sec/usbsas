@@ -160,17 +160,31 @@ impl fuse_mt::FilesystemMT for UsbsasFS {
         callback: impl FnOnce(ResultSlice<'_>) -> CallbackResult,
     ) -> CallbackResult {
         log::debug!("read: {:?} ({offset}/{size})", path);
+        let path = path.to_string_lossy().to_string();
+        let mut scsi2files = self.scsi2files.write().unwrap();
 
-        match self
-            .scsi2files
-            .write()
-            .unwrap()
+        // The kernel asks for whole pages, scsi2files refuses to read past the
+        // end of the file
+        let file_size = match scsi2files
             .comm
-            .readfile(proto::files::RequestReadFile {
-                path: path.to_string_lossy().to_string(),
-                size: size as u64,
-                offset,
-            }) {
+            .getattr(proto::files::RequestGetAttr { path: path.clone() })
+        {
+            Ok(rep) => rep.size,
+            Err(err) => {
+                log::error!("read error {path:?}: {err}");
+                return callback(Err(libc::EIO));
+            }
+        };
+        let size = read_len(file_size, offset, size);
+        if size == 0 {
+            return callback(Ok(&[]));
+        }
+
+        match scsi2files.comm.readfile(proto::files::RequestReadFile {
+            path: path.clone(),
+            size,
+            offset,
+        }) {
             Ok(rep) => callback(Ok(&rep.data)),
             Err(err) => {
                 log::error!("read error {:?} ({offset}/{size}): {:?}", path, err);
@@ -231,6 +245,12 @@ impl fuse_mt::FilesystemMT for UsbsasFS {
         log::trace!("releasedir: {:?}", path);
         Ok(())
     }
+}
+
+/// Bytes to read from scsi2files for a read of `size` bytes at `offset` in a
+/// file of `file_size` bytes: no more than what is left in the file.
+fn read_len(file_size: u64, offset: u64, size: u32) -> u64 {
+    file_size.saturating_sub(offset).min(u64::from(size))
 }
 
 fn main() -> Result<()> {
@@ -306,4 +326,24 @@ fn main() -> Result<()> {
     .unwrap();
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_lengths() {
+        // The kernel reads whole pages: used to fail on every small file
+        assert_eq!(read_len(6, 0, 4096), 6);
+        assert_eq!(read_len(10_000, 8192, 4096), 1808);
+        assert_eq!(read_len(10_000, 0, 4096), 4096);
+        assert_eq!(read_len(8192, 4096, 4096), 4096);
+        // At or past the end
+        assert_eq!(read_len(6, 6, 4096), 0);
+        assert_eq!(read_len(6, 100, 4096), 0);
+        assert_eq!(read_len(0, 0, 4096), 0);
+        assert_eq!(read_len(u64::MAX, u64::MAX - 1, u32::MAX), 1);
+        assert_eq!(read_len(10, 0, 0), 0);
+    }
 }
