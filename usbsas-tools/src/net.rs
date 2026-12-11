@@ -56,12 +56,6 @@ fn choose_network(networks: &[usbsas_config::Network], input: &mut impl BufRead)
 /// Upload `bundle_path` to a configured network (asks which one if there are
 /// several).
 fn upload(config_path: &str, bundle_path: &str, id: &str) -> Result<()> {
-    let mut uploader = UsbsasChildSpawner::new("usbsas-uploader")
-        .arg(bundle_path)
-        .args(&["-c", config_path])
-        .wait_on_startup()
-        .spawn::<ComRqUploader>()?;
-
     let config = conf_parse(&conf_read(config_path)?)?;
 
     let networks = &config
@@ -69,6 +63,12 @@ fn upload(config_path: &str, bundle_path: &str, id: &str) -> Result<()> {
         .ok_or_else(|| Error::ArgConf("No networks".into()))?;
 
     let network = &networks[choose_network(networks, &mut io::stdin().lock())?];
+
+    let mut uploader = UsbsasChildSpawner::new("usbsas-uploader")
+        .arg(bundle_path)
+        .args(&["-c", config_path])
+        .wait_on_startup()
+        .spawn::<ComRqUploader>()?;
 
     uploader.unlock_with(1)?;
     log::info!("Uploading bundle");
