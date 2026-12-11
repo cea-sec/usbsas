@@ -15,6 +15,22 @@ enum Error {
 }
 type Result<T> = std::result::Result<T, Error>;
 
+/// Port path of a device: its bus number followed by the ports of the last
+/// component of its `DEVPATH` (e.g. `.../usb1/1-2/1-2.3` -> `[bus, 2, 3]`).
+/// Same as usbsas-usbdev.
+fn port_path(busnum: u8, devpath: &str) -> Result<Vec<u8>> {
+    let (_, ports) = devpath
+        .rsplit('/')
+        .next()
+        .and_then(|name| name.split_once('-'))
+        .ok_or(Error::NoValue("no port in devpath (root hub?)".to_string()))?;
+    let mut path = vec![busnum];
+    for port in ports.split('.') {
+        path.push(port.parse::<u8>()?);
+    }
+    Ok(path)
+}
+
 fn main() -> Result<()> {
     env_logger::init_from_env(env_logger::Env::default().filter_or("RUST_LOG", "info"));
 
@@ -65,17 +81,13 @@ fn main() -> Result<()> {
                             } else {
                                 continue;
                             };
-                            let mut devpath = Vec::new();
-                            devpath.push(busnum);
-                            for port in ev
-                                .device()
-                                .attribute_value("devpath")
-                                .ok_or(Error::NoValue("no devpath".to_string()))?
-                                .to_string_lossy()
-                                .split('.')
-                            {
-                                devpath.push(port.parse::<u8>()?)
-                            }
+                            let devpath = port_path(
+                                busnum,
+                                &ev.device()
+                                    .property_value("DEVPATH")
+                                    .ok_or(Error::NoValue("no devpath".to_string()))?
+                                    .to_string_lossy(),
+                            )?;
 
                             log::info!(
                                 "Add {dtype} device ({busnum}, {devnum}), on USB port: {devpath:?}"
