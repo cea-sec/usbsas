@@ -322,6 +322,47 @@ mod tests {
         assert_eq!(&buf[..13], b"hello usbsas\n");
     }
 
+    /// A directory containing itself: the record of `/DIR/NESTED` has the
+    /// extent and size of `/DIR`. The reader lists it, as deep as asked, and
+    /// each call returns (walking the tree is bounded by the caller's max
+    /// depth).
+    #[test]
+    fn dir_containing_itself() {
+        use crate::test_utils::{content, listed};
+        let fs = mount("iso9660_plain.iso");
+        let dir = find_entry(&fs.fs, "/DIR")
+            .unwrap()
+            .as_dir_ref(&fs.fs)
+            .unwrap();
+        let mut disk = Box::new(fs).unmount_fs().unwrap().into_inner();
+        // The record of NESTED in /DIR: its length, extent (both endian, at
+        // 2), data length (at 10), name length (at 32) and name (at 33)
+        let start = dir.extent.0 * 2048;
+        let mut off = start;
+        let mut nested = None;
+        while off < start + dir.size && disk[off] != 0 {
+            let name_len = usize::from(disk[off + 32]);
+            if disk[off + 33..off + 33 + name_len] == *b"NESTED" {
+                nested = Some(off);
+            }
+            off += usize::from(disk[off]);
+        }
+        let nested = nested.unwrap();
+        // /DIR's own record ".", the first one, has its extent and size
+        let own = disk[start + 2..start + 18].to_vec();
+        disk[nested + 2..nested + 18].copy_from_slice(&own);
+
+        let mut fs = Iso9660::new(Cursor::new(disk), 2048).unwrap();
+        assert_eq!(listed(&mut fs, "/DIR"), ["/DIR/BIG.BIN", "/DIR/NESTED"]);
+        let deep = "/DIR/NESTED".to_owned() + &"/NESTED".repeat(50);
+        assert_eq!(
+            listed(&mut fs, &deep),
+            [format!("{deep}/BIG.BIN"), format!("{deep}/NESTED")]
+        );
+        assert_eq!(fs.get_attr(&deep).unwrap().0, FileType::Directory);
+        assert_eq!(content(&mut fs, &format!("{deep}/BIG.BIN")), big_bin());
+    }
+
     #[test]
     fn rockridge_read_dir() {
         let mut fs = mount("iso9660_rockridge.iso");
