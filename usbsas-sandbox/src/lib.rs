@@ -119,9 +119,10 @@ pub fn landlock_supported() -> Result<()> {
 /// - `paths_rm`: create and remove regular files,
 /// - `connect_ports`: allowed TCP ports for `connect()`.
 ///
-/// Everything else is denied. Unless the `landlock-enforce` feature is
-/// enabled, rules are applied as much as the kernel supports (best effort) and
-/// a warning is logged if they can't be fully enforced.
+/// Everything else is denied. If the kernel can't enforce every rule, it's an
+/// error, unless the `landlock-best-effort` feature is enabled: rules are then
+/// applied as much as the kernel supports (best effort) and a warning is
+/// logged if they can't be fully enforced.
 pub fn landlock(
     paths_ro: Option<&[&str]>,
     paths_rw: Option<&[&str]>,
@@ -129,10 +130,10 @@ pub fn landlock(
     paths_rm: Option<&[&str]>,
     connect_ports: Option<&[u16]>,
 ) -> Result<()> {
-    #[cfg(not(feature = "landlock-enforce"))]
+    #[cfg(feature = "landlock-best-effort")]
     let mut ruleset = ruleset(CompatLevel::BestEffort)?;
 
-    #[cfg(feature = "landlock-enforce")]
+    #[cfg(not(feature = "landlock-best-effort"))]
     let mut ruleset = ruleset(CompatLevel::HardRequirement)?;
 
     if let Some(paths) = paths_ro {

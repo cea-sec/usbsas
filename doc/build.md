@@ -100,7 +100,7 @@ $ USBSAS_BIN_PATH=/usr/libexec USBSAS_CONFIG=/etc/usbsas/config.toml cargo build
 | `authkrb` | `usbsas-net` | no | Kerberos authentication with remote servers |
 | `native-tls` | `usbsas-net` | yes | Use the system TLS library |
 | `rustls` | `usbsas-net` | no | Use rustls instead of the system TLS library (the default `native-tls` feature must be disabled) |
-| `landlock-enforce` | `usbsas-sandbox` | no | Fail if landlock rules can't be enforced by the kernel, instead of a best effort. Recommended for a kiosk station whose kernel is known. |
+| `landlock-best-effort` | `usbsas-sandbox` | no | Apply landlock rules as much as the kernel supports (a warning is logged) instead of failing when they can't all be enforced. Only for kernels without landlock ABI 4 (Linux 6.7), it weakens the sandbox. |
 | `log-json` | `usbsas-utils` | no | Write logs as JSON objects (one per line), with the session id |
 | `mock` | several | no | Replace real USB devices with files, see [Tests](#tests) |
 | `integration-tests` | `usbsas` | no | Deterministic reports (fixed date and hostname) for the integration tests |
@@ -109,7 +109,7 @@ $ USBSAS_BIN_PATH=/usr/libexec USBSAS_CONFIG=/etc/usbsas/config.toml cargo build
 Features of a dependency crate are enabled with its name, for example:
 
 ```shell
-$ cargo build --release --all --features usbsas-sandbox/landlock-enforce,usbsas-utils/log-json
+$ cargo build --release --all --features usbsas-utils/log-json
 ```
 
 `mock`, `integration-tests` and `allow-http` are for tests only and must never be enabled in
