@@ -10,4 +10,4 @@ time = "0.3"
 
 [build-dependencies]
 bindgen = { version = "0.73", default-features = false, features = ["runtime"] }
-cc = "1.11"
+cc = "1.14"
