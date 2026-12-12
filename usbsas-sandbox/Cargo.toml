@@ -17,7 +17,7 @@ syscallz = "0.17"
 thiserror = "2.0"
 
 [features]
-landlock-enforce = []
+landlock-best-effort = []
 
 [dev-dependencies]
 tempfile = "3.27"

@@ -702,12 +702,12 @@ attention to:
 - **Commands**: the `[command]` and `[post_copy]` commands aren't sandboxed,
   only use trusted programs that handle untrusted files safely.
 
-For a station whose kernel is known to support landlock (check that `landlock`
-is listed in `/sys/kernel/security/lsm`), consider building usbsas with the
-`usbsas-sandbox/landlock-enforce` feature, so that a process fails instead of
-running without its landlock rules (see [build options](./build.md#options)). The
-`landlock` check of the [health indicator](./configuration.md#graphicalinterface) shows
-whether the kernel supports what the sandbox needs.
+usbsas processes fail instead of running without their landlock rules: the
+kernel must support landlock ABI 4 (Linux 6.7, the trixie kernel does) and
+have it enabled (check that `landlock` is listed in
+`/sys/kernel/security/lsm`). The `landlock` check of the [health
+indicator](./configuration.md#graphicalinterface) shows whether the kernel
+supports what the sandbox needs.
 
 Reboot to apply the module and sysctl configuration of the packages, then start
 the services, **without enabling them yet**:

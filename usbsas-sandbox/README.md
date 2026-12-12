@@ -35,9 +35,10 @@ advance:
 - network processes: only connecting to the configured ports,
 - the client: only the paths it needs (GPU, socket, reports...).
 
-By default, landlock is applied in best effort mode: on a kernel without (full)
-landlock support, a warning is logged and the process continues. With the
-`landlock-enforce` feature, an unsupported rule is an error.
+By default, a rule the kernel can't enforce is an error: the process fails
+instead of running without its landlock rules. With the `landlock-best-effort`
+feature, landlock is applied in best effort mode: on a kernel without (full)
+landlock support, a warning is logged and the process continues.
 
 ## Tests
 

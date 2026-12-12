@@ -244,8 +244,8 @@ Then each process gets what it strictly needs:
 
 ### landlock
 
-landlock needs a recent kernel. By default it's applied in best effort mode:
-on a kernel without (full) landlock support, a warning is logged and the
-process continues with the rules the kernel supports. Build with the
-`landlock-enforce` feature to make missing landlock support a fatal error
-(recommended for a kiosk station whose kernel is known).
+landlock needs a recent kernel (ABI 4, Linux 6.7). By default, missing
+landlock support is a fatal error: a process fails instead of running without
+its rules. Build with the `landlock-best-effort` feature to apply them in best
+effort mode instead: on a kernel without (full) landlock support, a warning is
+logged and the process continues with the rules the kernel supports.
