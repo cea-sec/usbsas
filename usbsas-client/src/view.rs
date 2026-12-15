@@ -1410,6 +1410,7 @@ impl GUI {
         let lang = match self.lang {
             LANG::EN => "en",
             LANG::FR => "fr",
+            LANG::SL => "sl",
         };
         FAQ.iter()
             .filter(|id| match **id {

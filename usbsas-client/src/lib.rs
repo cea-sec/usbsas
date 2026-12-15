@@ -63,11 +63,13 @@ fn devices_from_proto(mut devs_proto: Vec<proto::common::Device>) -> Devices {
 pub enum LANG {
     EN,
     FR,
+    SL,
 }
 /// Languages proposed in the language selector.
-static LANGS: &[LANG] = &[LANG::EN, LANG::FR];
+static LANGS: &[LANG] = &[LANG::EN, LANG::FR, LANG::SL];
 const LANG_FR_DATA: &str = include_str!("../resources/i18n/fr.json");
 const LANG_EN_DATA: &str = include_str!("../resources/i18n/en.json");
+const LANG_SL_DATA: &str = include_str!("../resources/i18n/sl.json");
 
 /// Displayed as a flag in the language selector.
 impl std::fmt::Display for LANG {
@@ -75,6 +77,7 @@ impl std::fmt::Display for LANG {
         match self {
             LANG::EN => write!(f, "🇬🇧"),
             LANG::FR => write!(f, "🇫🇷"),
+            LANG::SL => write!(f, "🇸🇮"),
         }
     }
 }
@@ -434,6 +437,7 @@ impl GUI {
             Some(ref opt) => match opt.as_str() {
                 "en" => LANG::EN,
                 "fr" => LANG::FR,
+                "sl" => LANG::FR,
                 _ => panic!("Unsupported lang: {opt}"),
             },
             None => LANG::EN,
@@ -462,6 +466,9 @@ impl GUI {
         let fr: HashMap<String, String> =
             serde_json::from_str(LANG_FR_DATA).expect("can't parse lang json");
         i18n.insert(LANG::FR, fr);
+        let sl: HashMap<String, String> =
+            serde_json::from_str(LANG_SL_DATA).expect("can't parse lang json");
+        i18n.insert(LANG::SL, sl);
 
         let health = health::checks(&config, std::path::Path::new("/"));
 
