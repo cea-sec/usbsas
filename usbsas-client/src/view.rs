@@ -588,7 +588,7 @@ impl GUI {
                         .push(
                             Row::new()
                                 .push(
-                                    text("Source")
+                                    text(self.i18n_txt("source"))
                                         .size(HEADER_SIZE)
                                         .width(Length::Fill)
                                         .align_x(Alignment::Center),
@@ -599,7 +599,7 @@ impl GUI {
                                         .height(Length::Shrink),
                                 )
                                 .push(
-                                    text("Destination")
+                                    text(self.i18n_txt("destination"))
                                         .size(HEADER_SIZE)
                                         .width(Length::Fill)
                                         .align_x(Alignment::Center),
@@ -1266,7 +1266,7 @@ impl GUI {
         let mut footer = Row::new()
             .height(30)
             .push(Space::new().width(Length::Fill).height(Length::Shrink))
-            .push(text(format!("Version: {}", self.version)).size(FOOT_SIZE));
+            .push(text(format!("{}: {}", self.i18n_txt("version"), self.version)).size(FOOT_SIZE));
         if let Some(health) = &self.health {
             footer = footer.push(Space::new().width(Length::Fixed(10.0))).push(
                 button(
