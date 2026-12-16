@@ -941,24 +941,13 @@ impl GUI {
                     )
                     .push(Space::new().width(Length::Fill).height(Length::Fixed(10.0)));
                 let mut col_messages = Column::new();
-                let messages = &mut self.seen_status.iter().peekable();
-                while let Some(message) = messages.next() {
-                    let mut row = Row::new();
-                    if messages.peek().is_none() {
-                        row = row.push(
-                            text("⏳")
-                                .size(TXT_SIZE)
-                                .shaping(text::Shaping::Advanced)
-                                .align_y(Alignment::Center),
-                        )
-                    } else {
-                        row = row.push(
-                            text("✅")
-                                .size(TXT_SIZE)
-                                .shaping(text::Shaping::Advanced)
-                                .align_y(Alignment::Center),
-                        )
-                    }
+                for step in &self.steps {
+                    let mut row = Row::new().push(
+                        text(if step.done { "✅" } else { "⏳" })
+                            .size(TXT_SIZE)
+                            .shaping(text::Shaping::Advanced)
+                            .align_y(Alignment::Center),
+                    );
                     row = row
                         .push(
                             Space::new()
@@ -966,12 +955,14 @@ impl GUI {
                                 .height(Length::Shrink),
                         )
                         .push(
-                            text(self.i18n_txt(message.as_str_name()))
+                            text(self.i18n_txt(step.status.as_str_name()))
                                 .size(TXT_SIZE)
                                 .align_y(Alignment::Center),
                         );
-                    if messages.peek().is_none()
+                    // The progress received is the one of the current step
+                    if !step.done
                         && let Status::Progress(progress) = status
+                        && progress.status == i32::from(step.status)
                         && progress.total != 0
                     {
                         row = row
@@ -1012,9 +1003,9 @@ impl GUI {
                     .push(Space::new().width(Length::Fill).height(Length::Fixed(10.0)));
 
                 let mut col_mess = Column::new();
-                for mess in &self.seen_status {
+                for step in &self.steps {
                     let row = Row::new().push(
-                        text(format!("✅ {}", self.i18n_txt(mess.as_str_name())))
+                        text(format!("✅ {}", self.i18n_txt(step.status.as_str_name())))
                             .size(TXT_SIZE)
                             .shaping(text::Shaping::Advanced),
                     );

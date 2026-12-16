@@ -64,6 +64,12 @@ fn upload() {
     let statuses = up
         .upload(Some(&format!("{}/up/", server.url)), "user")
         .unwrap();
+    // the step is announced before the upload
+    let first = &statuses[0];
+    assert_eq!(
+        (first.current, first.total, first.done, first.status),
+        (0, data.len() as u64, false, Status::UploadDst as i32)
+    );
     let last = statuses.last().unwrap();
     assert!(last.done);
     assert_eq!(last.status, Status::UploadDst as i32);

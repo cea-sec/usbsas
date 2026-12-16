@@ -100,6 +100,12 @@ fn analyze() {
     let report = report.unwrap();
     assert_eq!(report.status, "scanned");
     assert_eq!(report.files["dirty.exe"].status, "DIRTY");
+    // the step is announced before the upload
+    let first = &statuses[0];
+    assert_eq!(
+        (first.current, first.total, first.done, first.status),
+        (0, data.len() as u64, false, Status::UploadAv as i32)
+    );
     let last = statuses.last().unwrap();
     assert!(last.done);
     assert_eq!(last.status, Status::UploadAv as i32);

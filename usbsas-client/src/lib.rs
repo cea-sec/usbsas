@@ -19,7 +19,7 @@
 use iced::{Task, futures::FutureExt as _, time::Instant};
 use smol::{Async, Timer, future::FutureExt as _, lock::Mutex};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     os::unix::net::UnixStream,
     sync::Arc,
@@ -84,6 +84,32 @@ impl std::fmt::Display for LANG {
 
 /// File systems proposed for the destination device (transfer or wipe).
 static FSTYPES: &[FsType] = &[FsType::Ntfs, FsType::Exfat, FsType::Fat];
+
+/// Step of a long running operation, displayed in the progress screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Step {
+    status: proto::common::Status,
+    done: bool,
+}
+
+/// Add `status` to `steps`: a new step is appended (the previous ones are
+/// over), a known one is marked done when `status.done` is set.
+fn update_steps(steps: &mut Vec<Step>, status: &proto::common::ResponseStatus) {
+    let step = status
+        .status
+        .try_into()
+        .unwrap_or(proto::common::Status::Unknown);
+    match steps.iter_mut().find(|known| known.status == step) {
+        Some(known) => known.done |= status.done,
+        None => {
+            steps.iter_mut().for_each(|previous| previous.done = true);
+            steps.push(Step {
+                status: step,
+                done: status.done,
+            });
+        }
+    }
+}
 
 /// Progress of a long running operation (transfer, wipe, disk image).
 #[derive(Debug, Clone)]
@@ -376,8 +402,8 @@ pub struct GUI {
     current_files: Vec<String>,
     /// Directory the user couldn't open because it's at the maximum depth
     max_depth_warning: Option<String>,
-    /// Steps already reached by the current operation, displayed as progress
-    seen_status: BTreeSet<proto::common::Status>,
+    /// Steps reached by the current operation, in the order usbsas sent them
+    steps: Vec<Step>,
     version: String,
     config: usbsas_config::Config,
     report: Option<TransferReport>,
@@ -491,7 +517,7 @@ impl GUI {
             current_files: Vec::new(),
             max_depth_warning: None,
             selected: HashSet::new(),
-            seen_status: BTreeSet::new(),
+            steps: Vec::new(),
             version: env!("CARGO_PKG_VERSION").into(),
             report: None,
             status_title: None,
@@ -650,7 +676,7 @@ impl GUI {
         self.current_files = Vec::new();
         self.max_depth_warning = None;
         self.selected = HashSet::new();
-        self.seen_status = BTreeSet::new();
+        self.steps = Vec::new();
         self.report = None;
         self.status_title = None;
         self.fstype = FsType::Ntfs;

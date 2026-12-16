@@ -225,6 +225,12 @@ fn download_plain() {
     let (dl, server, res) = download(data.len() as u64, response("200 OK", &[], &data));
     let statuses = res.unwrap();
     assert_eq!(dl.tar(), data);
+    // the step is announced before the download
+    let first = &statuses[0];
+    assert_eq!(
+        (first.current, first.total, first.done, first.status),
+        (0, data.len() as u64, false, Status::DlSrc as i32)
+    );
     let last = statuses.last().unwrap();
     assert!(last.done);
     assert_eq!(last.status, Status::DlSrc as i32);

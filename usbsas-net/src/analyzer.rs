@@ -178,6 +178,7 @@ impl RunningState {
         trace!("upload");
         let file = self.file.take().ok_or(Error::BadRequest)?;
         let filesize = file.metadata()?.len();
+        comm.status(0, filesize, false, Status::UploadAv)?;
         let filereaderprogress = FileReaderProgress {
             comm: ComRpAnalyzer::new(comm.input().try_clone()?, comm.output().try_clone()?),
             file,
