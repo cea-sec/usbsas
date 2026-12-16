@@ -8,7 +8,8 @@ use iced::futures::StreamExt;
 use iced_runtime::{Action, task::into_stream};
 use proto::{
     common::{
-        FileType, Network, PartitionInfo, Status as ProtoStatus, UsbDevice, device::Device as Dev,
+        FileType, Network, PartitionInfo, ResponseStatus, Status as ProtoStatus, UsbDevice,
+        device::Device as Dev,
     },
     usbsas::{
         ResponseInitTransfer, ResponseOpenPartition, ResponsePartitions, ResponseReadDir,
@@ -16,7 +17,7 @@ use proto::{
     },
 };
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     fs::File,
     os::{fd::OwnedFd, unix::net::UnixListener},
     path::{Path, PathBuf},
@@ -396,6 +397,19 @@ fn run_task(task: Task<Message>) -> Vec<Message> {
         .collect()
 }
 
+fn step(status: ProtoStatus, done: bool) -> Step {
+    Step { status, done }
+}
+
+fn status(status: ProtoStatus, current: u64, total: u64, done: bool) -> ResponseStatus {
+    ResponseStatus {
+        current,
+        total,
+        done,
+        status: status.into(),
+    }
+}
+
 fn selected(gui: &GUI) -> Vec<&str> {
     let mut selected: Vec<&str> = gui.selected.iter().map(String::as_str).collect();
     selected.sort();
@@ -549,11 +563,11 @@ fn usb_transfer() {
     assert!(log[1..].iter().all(|line| line.starts_with("report ")));
     assert!(log.len() > 2, "report in a single chunk: {log:?}");
     assert_eq!(
-        client.gui.seen_status.iter().copied().collect::<Vec<_>>(),
+        client.gui.steps,
         [
-            ProtoStatus::ReadSrc,
-            ProtoStatus::WriteDst,
-            ProtoStatus::AllDone
+            step(ProtoStatus::ReadSrc, true),
+            step(ProtoStatus::WriteDst, true),
+            step(ProtoStatus::AllDone, true)
         ]
     );
     assert_eq!(client.gui.report, Some(report("0123abcd")));
@@ -574,7 +588,7 @@ fn usb_transfer() {
     assert!(client.gui.selected.is_empty());
     assert!(client.gui.report.is_none());
     assert!(client.gui.userid.is_none());
-    assert!(client.gui.seen_status.is_empty());
+    assert!(client.gui.steps.is_empty());
     assert_eq!((client.gui.src_id, client.gui.dst_id), (None, None));
     client.join();
 }
@@ -648,7 +662,7 @@ fn network_source() {
     let log = client.log();
     assert_eq!(log[0], r#"inittransfer 3 2 Some(0) Some("905")"#);
     assert!(log[1..].iter().all(|line| line.starts_with("report ")));
-    assert!(client.gui.seen_status.contains(&ProtoStatus::DlSrc));
+    assert_eq!(client.gui.steps[0].status, ProtoStatus::DlSrc);
     client.reset();
     assert_eq!(client.gui.download_pin, None);
 }
@@ -745,7 +759,8 @@ fn server_gone_during_status() {
         "{:?}",
         client.gui.state
     );
-    assert!(client.gui.seen_status.contains(&ProtoStatus::ReadSrc));
+    // the step that failed is still in progress
+    assert_eq!(client.gui.steps, [step(ProtoStatus::ReadSrc, false)]);
     client.run(Message::Nok);
     assert!(matches!(client.gui.state, State::Connect));
     client.join();
@@ -757,7 +772,11 @@ fn server_gone_during_status() {
 fn wipe() {
     let mut client = Client::new(Server {
         devices: vec![usb(2, false, true)],
-        statuses: vec![ProtoStatus::Wipe, ProtoStatus::AllDone],
+        statuses: vec![
+            ProtoStatus::Wipe,
+            ProtoStatus::WriteDst,
+            ProtoStatus::AllDone,
+        ],
         report: None,
         ..server()
     });
@@ -771,6 +790,15 @@ fn wipe() {
     assert!(matches!(client.gui.state, State::Done));
     assert_eq!(client.gui.status_title.as_deref(), Some("wipe_title"));
     assert_eq!(client.log(), ["wipe 2 false Fat", "report 0"]);
+    // displayed in the order they were received, not in the enum's order
+    assert_eq!(
+        client.gui.steps,
+        [
+            step(ProtoStatus::Wipe, true),
+            step(ProtoStatus::WriteDst, true),
+            step(ProtoStatus::AllDone, true)
+        ]
+    );
     assert!(client.gui.report.is_none());
     assert_eq!(fs::read_dir(client.reports()).unwrap().count(), 0);
     client.reset();
@@ -2196,4 +2224,38 @@ fn health_popup() {
     assert!(matches!(client.gui.state, State::Init));
     client.run(Message::HealthPopup(false));
     assert!(!client.gui.health_popup);
+}
+
+// Progress steps
+
+#[test]
+fn steps_follow_statuses() {
+    let mut steps = Vec::new();
+    // a step is in progress from its first status until its final one
+    update_steps(&mut steps, &status(ProtoStatus::ReadSrc, 0, 10, false));
+    update_steps(&mut steps, &status(ProtoStatus::ReadSrc, 10, 10, false));
+    assert_eq!(steps, [step(ProtoStatus::ReadSrc, false)]);
+    update_steps(&mut steps, &status(ProtoStatus::ReadSrc, 0, 0, true));
+    assert_eq!(steps, [step(ProtoStatus::ReadSrc, true)]);
+    // the next one is appended, even if it comes first in the enum
+    update_steps(&mut steps, &status(ProtoStatus::UploadDst, 0, 20, false));
+    update_steps(&mut steps, &status(ProtoStatus::DlSrc, 0, 0, false));
+    // a new step ends the previous ones, even without their final status
+    assert_eq!(
+        steps,
+        [
+            step(ProtoStatus::ReadSrc, true),
+            step(ProtoStatus::UploadDst, true),
+            step(ProtoStatus::DlSrc, false)
+        ]
+    );
+    // unknown values are kept as such
+    update_steps(
+        &mut steps,
+        &ResponseStatus {
+            status: 1000,
+            ..Default::default()
+        },
+    );
+    assert_eq!(steps.last(), Some(&step(ProtoStatus::Unknown, false)));
 }

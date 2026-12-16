@@ -141,6 +141,7 @@ impl RunningState {
             .take()
             .ok_or_else(|| Error::Error("no file to upload".to_string()))?;
         let filesize = file.metadata()?.len();
+        comm.status(0, filesize, false, Status::UploadDst)?;
 
         let comm_progress =
             ComRpUploader::new(comm.input().try_clone()?, comm.output().try_clone()?);

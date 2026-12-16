@@ -609,13 +609,8 @@ impl GUI {
                 self.selected.remove(&self.current_dir);
             }
             Message::Status(_, status) => {
-                if let Status::Progress(status) = status {
-                    self.seen_status.insert(
-                        status
-                            .status
-                            .try_into()
-                            .unwrap_or(proto::common::Status::Unknown),
-                    );
+                if let Status::Progress(status) = &status {
+                    crate::update_steps(&mut self.steps, status);
                 };
                 self.state = State::Status(status.clone());
                 if let Status::Progress(status) = &status

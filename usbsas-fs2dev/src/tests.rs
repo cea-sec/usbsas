@@ -444,6 +444,7 @@ fn copy_sends_status() {
     assert_eq!(
         progress,
         [
+            (0, total, false, st),
             (10 * write, total, false, st),
             (20 * write, total, false, st),
             (0, 0, true, st)
@@ -581,6 +582,7 @@ fn wipe_sends_status() {
     assert_eq!(
         progress,
         [
+            (0, total, false),
             (10 * write, total, false),
             (20 * write, total, false),
             (0, 0, true)

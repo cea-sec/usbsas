@@ -238,6 +238,7 @@ impl CopyingState {
         let total_size = self.fs_bv.count_ones() as u64 * SECTOR_SIZE;
 
         trace!("state=copying: size={total_size} ");
+        comm.status(0, total_size, false, Status::WriteDst)?;
 
         let mut current_size = 0u64;
         let mut buffer = vec![0; BUFFER_MAX_WRITE_SIZE as usize];
@@ -296,6 +297,7 @@ impl WipingState {
             total_size,
             total_size / SECTOR_SIZE
         );
+        comm.status(0, total_size, false, Status::Wipe)?;
 
         while todo > 0 {
             trace!("wipe cur size: {current_size}, sector index: {sector_index}, todo: {todo}",);
