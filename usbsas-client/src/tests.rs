@@ -2070,6 +2070,77 @@ fn health_kernel_modules() {
 }
 
 #[test]
+fn health_usb_authorization() {
+    let root = tempfile::TempDir::new().unwrap();
+    let root = root.path();
+    let check = |root: &Path| health_details(root, HealthCheck::UsbAuthorization);
+    assert_eq!(
+        check(root),
+        Some(vec!["usbcore.authorized_default can't be read".to_string()])
+    );
+    // Debian's default: every device but wireless ones
+    write_sys(
+        root,
+        "sys/module/usbcore/parameters/authorized_default",
+        "-1\n",
+    );
+    assert_eq!(
+        check(root),
+        Some(vec![
+            "usbcore.authorized_default = -1 (0 expected)".to_string()
+        ])
+    );
+    write_sys(
+        root,
+        "sys/module/usbcore/parameters/authorized_default",
+        "0\n",
+    );
+    assert_eq!(check(root), None);
+    // every root hub must deny interfaces by default, devices and interfaces
+    // are ignored
+    write_sys(
+        root,
+        "sys/bus/usb/devices/usb1/interface_authorized_default",
+        "0\n",
+    );
+    write_sys(
+        root,
+        "sys/bus/usb/devices/usb2/interface_authorized_default",
+        "1\n",
+    );
+    fs::create_dir_all(root.join("sys/bus/usb/devices/usb3")).unwrap();
+    write_sys(root, "sys/bus/usb/devices/1-2/authorized", "1\n");
+    write_sys(root, "sys/bus/usb/devices/1-2:1.0/authorized", "1\n");
+    assert_eq!(
+        check(root),
+        Some(vec![
+            "usb2: interface_authorized_default = 1 (0 expected)".to_string(),
+            "usb3: interface_authorized_default can't be read".to_string()
+        ])
+    );
+    write_sys(
+        root,
+        "sys/bus/usb/devices/usb2/interface_authorized_default",
+        "0\n",
+    );
+    write_sys(
+        root,
+        "sys/bus/usb/devices/usb3/interface_authorized_default",
+        "0\n",
+    );
+    assert_eq!(check(root), None);
+    // a warning by default
+    let config = conf_parse("[health]").unwrap();
+    assert!(
+        config
+            .health
+            .unwrap()
+            .warning()
+            .contains(&HealthCheck::UsbAuthorization)
+    );
+}
+
+#[test]
 fn health_free_space() {
     let root = Path::new("/root");
     let problems = |out_directory: &str, space: std::io::Result<health::Space>| {

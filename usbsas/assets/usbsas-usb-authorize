@@ -1,0 +1,121 @@
+#!/bin/sh
+# Allow-list of the USB devices the kernel configures, enabled by
+# usbcore.authorized_default=0 on the kernel command line (see the USB
+# allow-list section of doc/kiosk.md). Without it, the kernel configures every
+# device itself and this script does nothing.
+#
+# Run by udev (70-usbsas-authorize.rules) for each USB device added, before the
+# event reaches usbsas and hid-dealer:
+# - a device is only authorized if one of its interfaces is allowed: USB mass
+#   storage (SCSI or ATAPI, bulk-only transport), HID or hub,
+# - only its allowed interfaces are authorized: the others get no kernel driver
+#   and can't be claimed through usbfs (interface_authorized_default=0 on its
+#   bus).
+#
+# Usage: usbsas-usb-authorize <kernel name> [sysfs root]
+# The interfaces of the device are read from ID_USB_INTERFACES (set by udev's
+# usb_id builtin from the descriptors read at enumeration, before the device
+# is configured), and its device number from DEVNUM, both from the udev event.
+# The sysfs root is only meant for tests.
+
+set -u
+
+name=${1:-}
+sys=${2:-/sys}
+devices=$sys/bus/usb/devices
+
+log() {
+    logger -t usbsas-usb-authorize -- "$*" 2>/dev/null || true
+}
+
+# Kernel names: root hubs (usb3) and devices (3-1, 3-1.4.2)
+case $name in
+    "" | *[!0-9a-z.-]*)
+        log "invalid device name '$name'"
+        exit 1
+        ;;
+esac
+
+[ "$(cat "$sys/module/usbcore/parameters/authorized_default" 2>/dev/null)" = 0 ] || exit 0
+
+# Interfaces of the devices of this bus start unauthorized. Done for each root
+# hub, and again below before authorizing a device in case it was missed.
+deny_interfaces() {
+    if ! echo 0 > "$devices/usb$1/interface_authorized_default"; then
+        log "couldn't deny the interfaces of bus $1 by default"
+        return 1
+    fi
+}
+
+case $name in
+    usb[0-9]*)
+        deny_interfaces "${name#usb}"
+        exit
+        ;;
+esac
+
+dev=$devices/$name
+# Already authorized (or gone)
+[ "$(cat "$dev/authorized" 2>/dev/null)" = 0 ] || exit 0
+
+interfaces=${ID_USB_INTERFACES:-}
+case $interfaces in
+    *:080[26]50:* | *:03????:* | *:09????:*) ;;
+    *)
+        log "device $name refused (interfaces: '$interfaces')"
+        exit 0
+        ;;
+esac
+
+busnum=$(cat "$dev/busnum") || exit 1
+case $busnum in
+    "" | *[!0-9]*) exit 1 ;;
+esac
+deny_interfaces "$busnum" || exit 1
+
+# The device of the event may have been unplugged and another one plugged in
+# the same port since: it would have the same kernel name, but another device
+# number (the kernel allocates them round-robin on each bus). That other device
+# has its own event.
+event_devnum=${DEVNUM:-}
+devnum=$(cat "$dev/devnum" 2>/dev/null) || exit 0
+for n in "$event_devnum" "$devnum"; do
+    case $n in
+        "" | *[!0-9]*)
+            log "device $name refused (device number '$event_devnum', now '$devnum')"
+            exit 1
+            ;;
+    esac
+done
+# DEVNUM is zero-padded (003), devnum isn't: test compares them as decimal
+# numbers (not octal, unlike $((...)))
+if [ "$event_devnum" -ne "$devnum" ]; then
+    log "device $name replaced since its event (device number $event_devnum, now $devnum)"
+    exit 0
+fi
+
+if ! echo 1 > "$dev/authorized"; then
+    log "couldn't authorize device $name"
+    exit 1
+fi
+
+for intf in "$dev/$name":*; do
+    [ -d "$intf" ] || continue
+    id=$(cat "$intf/bInterfaceClass" "$intf/bInterfaceSubClass" "$intf/bInterfaceProtocol" 2>/dev/null | tr -d '\n')
+    case $id in
+        080650 | 080250 | 03???? | 09????)
+            if echo 1 > "$intf/authorized"; then
+                # Interfaces authorized after their creation aren't probed:
+                # let the kernel bind its driver (hubs, and HID until
+                # usbsas-hid is installed). No driver is fine.
+                printf '%s' "${intf##*/}" > "$sys/bus/usb/drivers_probe" 2>/dev/null || true
+            else
+                log "couldn't authorize interface ${intf##*/}"
+            fi
+            ;;
+        *)
+            log "interface ${intf##*/} of device $name refused ($id)"
+            ;;
+    esac
+done
+log "device $name authorized (interfaces: '$interfaces')"

@@ -68,6 +68,8 @@ assets = [
   ["target/release/usbsas-usbdev", "usr/libexec/", "755"],
   ["assets/config.toml", "etc/usbsas/config.toml", "644"],
   ["assets/99-usbsas.rules", "etc/udev/rules.d/", "644"],
+  ["assets/70-usbsas-authorize.rules", "etc/udev/rules.d/", "644"],
+  ["assets/usbsas-usb-authorize", "usr/libexec/", "755"],
   ["assets/usbsas.conf", "etc/modprobe.d/", "644"],
   ["assets/90-usbsas.conf", "etc/sysctl.d/", "644"],
 ]

@@ -26,6 +26,7 @@ threat model.
     * [Updates and logs](#updates)
 * [usbsas installation](#installation)
 * [Kernel modules](#modules)
+* [USB allow-list](#usbauth)
 * [usbsas configuration](#configuration)
 * [Locking the station](#lock)
 
@@ -377,9 +378,12 @@ clear the TPM.
 
 **Warning**: once the station is [locked](#lock), keyboards don't work, so the
 passphrase can't be entered at boot. Before such an operation, put keyboards
-back: move `/etc/modprobe.d/hid.conf` to `/root` and [rebuild the
-images](#rebuilduki). Once the operation is done and the TPM enrolled again, move
-the file back, rebuild the images and reboot.
+back: move `/etc/modprobe.d/hid.conf` to `/root`, remove
+`usbcore.authorized_default=0` from `/etc/kernel/cmdline` if the [USB
+allow-list](#usbauth) is enabled (the initramfs doesn't authorize USB devices,
+keyboards included) and [rebuild the images](#rebuilduki). Once the operation is
+done and the TPM enrolled again, put the file and the option back, rebuild the
+images and reboot.
 
 If the station is already stuck at the passphrase prompt, or can't be
 administered anymore:
@@ -387,12 +391,13 @@ administered anymore:
 1. In the firmware setup (where keyboards still work), disable Secure Boot and
    allow booting from USB, then start the rescue mode of the Debian installer.
 2. Unlock the disk with the passphrase, open a shell in the root file system,
-   mount `/boot/efi` if needed, and put keyboards back as above. Without SSH
+   mount `/boot/efi` if needed, and put keyboards back as above (`hid.conf` and
+   the USB allow-list). Without SSH
    access, also get a console back: `systemctl disable usbsas-client.service` and
    `systemctl unmask getty@tty1.service autovt@tty1.service`.
 3. Restore the firmware settings (Secure Boot with your keys, no USB boot), boot
-   with the passphrase, enroll the TPM again, put `hid.conf` back, then
-   [lock the station](#lock) again.
+   with the passphrase, enroll the TPM again, put `hid.conf` and
+   `usbcore.authorized_default=0` back, then [lock the station](#lock) again.
 
 Limits to keep in mind:
 
@@ -409,7 +414,8 @@ Limits to keep in mind:
 
 - Keep the kernel up to date: its USB host controller drivers and USB core
   still handle every device plugged (see the [threat
-  model](./architecture.md#threatmodel)).
+  model](./architecture.md#threatmodel)). Once usbsas is installed, enable the
+  [USB allow-list](#usbauth).
 - **Disable module loading** after boot (`kernel.modules_disabled = 1` with
   sysctl, once every needed module is loaded, including `uinput`), or use a
   kernel without module support. Do it when [locking the station](#lock).
@@ -574,6 +580,8 @@ udev rule giving this user the ownership of USB mass storage devices, a
 modprobe configuration preventing the `usb_storage` and `uas` modules from
 loading, as well as the drivers of other USB devices a station doesn't need
 (see [Kernel modules](#modules)), and the [kernel hardening sysctls](#kernel), applied at the next boot.
+It also installs the udev rule and the script of the [USB allow-list](#usbauth),
+which do nothing until it is enabled on the kernel command line.
 
 #### <a name="debkiosk">usbsas-kiosk</a>
 
@@ -678,6 +686,80 @@ update a [unified kernel image](#secureboot).
 A **custom kernel** built without these drivers, or without loadable module
 support, is even better. Otherwise, once the system has booted, module loading
 can be disabled altogether (see [Kernel](#kernel)).
+
+## <a name="usbauth">USB allow-list</a>
+
+Blocking modules is a block-list: the kernel still configures every USB device
+plugged, and any USB driver available (built in the kernel, already loaded, or
+missing from the lists above) can bind to it. The kernel's [USB
+authorization](https://docs.kernel.org/usb/authorization.html) turns this into an
+allow-list:
+
+- with `usbcore.authorized_default=0` on the kernel command line, a device
+  plugged is enumerated (its descriptors are read) but not configured: it has
+  no interface, no driver can bind to it, nothing can use it,
+- the `usbsas-server` package installs a udev rule,
+  `/etc/udev/rules.d/70-usbsas-authorize.rules`, which runs
+  `/usr/libexec/usbsas-usb-authorize` for each device plugged. The script only
+  authorizes the devices having a USB mass storage (SCSI or ATAPI, bulk-only
+  transport), HID or hub interface, and only these interfaces: the kernel
+  creates the others unauthorized (`interface_authorized_default` is set to 0
+  on every bus), so a device which is a USB drive and a network adapter at the
+  same time only gets its USB drive enabled. It's done before usbsas and
+  `hid-dealer` are told about the device. Refused devices and interfaces are
+  logged (`journalctl -t usbsas-usb-authorize`).
+
+The allow-list doesn't reduce what the kernel parses when a device is plugged
+(its descriptors), but no class driver ever sees a device that isn't
+explicitly allowed, which also covers the drivers [module
+loading](#kernel) can't block (built in, or loaded before it's disabled).
+Internal USB devices (webcam, fingerprint reader, Bluetooth, internal keyboard
+of laptops) are refused as well, which is usually what a station wants.
+
+To enable it, once `usbsas-server` is installed, add the option to
+`/etc/kernel/cmdline`:
+
+```
+root=UUID=<uuid> ro quiet rd.shell=0 rd.emergency=reboot usbcore.authorized_default=0
+```
+
+Then [rebuild the images](#rebuilduki) and reboot. Without a unified kernel
+image, add it to the command line of the boot loader, which must then be locked
+with a password: whoever can remove the option disables the allow-list. Check
+that:
+
+- `cat /sys/module/usbcore/parameters/authorized_default` prints `0`, and
+  `cat /sys/bus/usb/devices/usb*/interface_authorized_default` only `0`,
+- a USB drive, a mouse and a keyboard work (the keyboard until `usbsas-hid` is
+  installed), through a hub too,
+- another kind of device (USB network adapter, webcam) shows `0` in the
+  `authorized` file of its directory in `/sys/bus/usb/devices` (find it with
+  `usbsas-devmonitor` or `lsusb -t`), and appears in `journalctl -t
+  usbsas-usb-authorize`.
+
+The `usb_authorization` check of the [health
+indicator](./configuration.md#graphicalinterface) verifies that it is enabled.
+
+**Restricting to ports**: devices can also be refused outside of some ports,
+before the kernel configures them. Kernel device names are the port paths of
+[`[usb_port_accesses]`](./configuration.md#usbport): `3-1` is `[3, 1]`, `5-2.3`
+is `[5, 2, 3]`. Add a `KERNEL` match to the rule (the file is kept on
+upgrades), keeping the root hubs (`usb*`) and the hubs between the ports and the
+station, internal ones included (`5-2` here):
+
+```
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", KERNEL=="usb*|3-1|5-2|5-2.3", RUN+="/usr/libexec/usbsas-usb-authorize %k"
+```
+
+Then run `udevadm control --reload`. An external hub plugged in an allowed port
+is then refused, and so are the devices behind it.
+
+**If the station needs another USB device** (a USB Ethernet adapter, a USB-C
+dock), authorize it with an additional rule, as precise as possible (port,
+vendor and product ids), doing what `usbsas-usb-authorize` does: write `1` to
+the `authorized` attribute of the device, then to the ones of the interfaces it
+needs, and write their names to `/sys/bus/usb/drivers_probe` so that the kernel
+binds their driver. Remove the driver from the [blocked modules](#modules) too.
 
 ## <a name="configuration">usbsas configuration</a>
 

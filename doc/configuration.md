@@ -70,6 +70,15 @@ command set.
 
 Running usbsas as root isn't needed and isn't recommended.
 
+### USB allow-list
+
+`/etc/udev/rules.d/70-usbsas-authorize.rules` runs
+`/usr/libexec/usbsas-usb-authorize` (`usbsas/assets/` in the repository) for
+each USB device added. When the kernel is started with
+`usbcore.authorized_default=0`, the script only authorizes the devices having a
+USB mass storage, HID or hub interface, and only these interfaces. Otherwise it
+does nothing. See [USB allow-list](./kiosk.md#usbauth).
+
 ### Kernel hardening sysctls
 
 `/etc/sysctl.d/90-usbsas.conf` sets kernel hardening sysctls, the ones the
@@ -414,6 +423,7 @@ section is present and both lists are unset, the defaults apply.
 | `lockdown` | danger | The kernel lockdown is in `integrity` or `confidentiality` mode |
 | `landlock` | danger | The kernel supports landlock ABI version 4 or later (Linux 6.7), which the sandbox of usbsas needs to restrict file system and TCP access (see [landlock](./architecture.md#landlock)). Otherwise the processes of usbsas fail, or only apply their sandbox in best effort if usbsas is built with the `landlock-best-effort` feature. landlock must be enabled in the kernel (`CONFIG_SECURITY_LANDLOCK`) and listed in the `lsm=` boot parameter if the kernel's default list doesn't include it |
 | `kernel_modules` | danger | No kernel module handles the devices usbsas handles itself: `usb_storage` and `uas` (blocked by `usbsas-server`), `hid`, `usbhid`, `hid_generic`, `hid_multitouch`, `usbmouse`, `mousedev`, `psmouse`, `atkbd` and `i8042` (blocked by `usbsas-hid`) aren't loaded (`/proc/modules`) nor built in the kernel (their driver in `/sys/bus`, the `hid` bus itself, `/sys/class/input/mice` for `mousedev`). Without `usbsas-hid`, the HID drivers are needed: leave this check out (see [Kernel modules](./kiosk.md#modules)) |
+| `usb_authorization` | warning | The kernel only configures the USB devices allowed by usbsas: `usbcore.authorized_default` is `0` (`/sys/module/usbcore/parameters/authorized_default`) and every root hub denies interfaces by default (`interface_authorized_default` of `/sys/bus/usb/devices/usb*` is `0`, set by `usbsas-usb-authorize`). See [USB allow-list](./kiosk.md#usbauth) |
 | `hid_ports` | danger | `ports_hid` is set in [`[usb_port_accesses]`](#usbport), an empty list included |
 | `usb_ports` | warning | `ports_src` and `ports_dst` are set in [`[usb_port_accesses]`](#usbport), empty lists included |
 | `disk_encryption` | danger | The root file system is on a dm-crypt device, possibly through other device mapper devices (LVM on LUKS...). A live system (root on `overlay`) fails it: leave this check out |
