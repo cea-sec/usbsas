@@ -102,6 +102,9 @@ fn check_sector_size(sector_size: u32) -> io::Result<()> {
     }
 }
 
+/// Largest volume `mkfs` creates, in sectors (32 TiB with 512 bytes sectors).
+const MAX_MKFS_SECTORS: u64 = 1 << 36;
+
 /// Set while a `FatFs` exists, ff's global volume table only has one slot.
 static MOUNTED: AtomicBool = AtomicBool::new(false);
 
@@ -380,10 +383,16 @@ impl<T: Read + Write + Seek> FatFs<T> {
     pub fn mkfs(
         inner: T,
         sector_size: u32,
-        sector_count: u32,
+        sector_count: u64,
         fstype: u8,
     ) -> Result<Self, io::Error> {
         check_sector_size(sector_size)?;
+        if sector_count > MAX_MKFS_SECTORS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("ff volume too large: {sector_count} sectors"),
+            ));
+        }
         let mut fs = Self::alloc(
             Box::new(WrapperReadWrite::new(inner, sector_size)),
             IoKind::ReadWrite,
@@ -576,7 +585,7 @@ mod tests {
     }
 
     fn make_image(content: &[u8]) -> Cursor<Vec<u8>> {
-        let mut fs = FatFs::mkfs(new_disk(), SS, COUNT, FM_EXFAT as u8).unwrap();
+        let mut fs = FatFs::mkfs(new_disk(), SS, COUNT.into(), FM_EXFAT as u8).unwrap();
         fs.new_dir("/dir").unwrap();
         let mut file = fs.new_file("/dir/file.txt").unwrap();
         file.write_all(content).unwrap();
@@ -651,8 +660,8 @@ mod tests {
     #[test]
     fn single_mount() {
         let _l = lock();
-        let fs = FatFs::mkfs(new_disk(), SS, COUNT, FM_EXFAT as u8).unwrap();
-        let err = FatFs::mkfs(new_disk(), SS, COUNT, FM_EXFAT as u8)
+        let fs = FatFs::mkfs(new_disk(), SS, COUNT.into(), FM_EXFAT as u8).unwrap();
+        let err = FatFs::mkfs(new_disk(), SS, COUNT.into(), FM_EXFAT as u8)
             .err()
             .unwrap();
         assert_eq!(err.kind(), io::ErrorKind::ResourceBusy);
@@ -660,7 +669,7 @@ mod tests {
         assert!(fs.read_dir("/").unwrap().is_empty());
         // dropping without into_inner() releases the slot
         drop(fs);
-        let fs = FatFs::mkfs(new_disk(), SS, COUNT, FM_EXFAT as u8).unwrap();
+        let fs = FatFs::mkfs(new_disk(), SS, COUNT.into(), FM_EXFAT as u8).unwrap();
         fs.into_inner().unwrap();
     }
 
@@ -673,17 +682,68 @@ mod tests {
         assert!(FatFs::new(Cursor::new(vec![0u8; 10]), SS).is_err());
         assert!(FatFs::new(new_disk(), 0).is_err());
         assert!(FatFs::new(new_disk(), 1000).is_err());
-        assert!(FatFs::mkfs(new_disk(), 8192, COUNT, FM_EXFAT as u8).is_err());
+        assert!(FatFs::mkfs(new_disk(), 8192, COUNT.into(), FM_EXFAT as u8).is_err());
         // global state is clean
         let fs = FatFs::new(make_image(b"x"), SS).unwrap();
         assert_eq!(fs.read_dir("/").unwrap().len(), 1);
+    }
+
+    /// exFAT volume of more than 2^32 sectors (2 TiB) in a sparse file, with a
+    /// file allocated past sector 2^32: needs 64-bit LBA to be created and read.
+    #[test]
+    fn volume_beyond_32_bit_lba() {
+        let _l = lock();
+        const SECTORS: u64 = (1 << 32) + (1 << 21); // 2 TiB + 1 GiB
+        let disk = tempfile::tempfile().unwrap();
+        disk.set_len(SECTORS * u64::from(SS)).unwrap();
+        let mut fs = FatFs::mkfs(disk, SS, SECTORS, FM_EXFAT as u8).unwrap();
+
+        // allocate the file in the last clusters of the volume
+        // SAFETY: fs is mounted and no ff call is running
+        let (database, csize) = unsafe {
+            let fatfs = &mut *fs.fs.as_ptr();
+            fatfs.last_clst = fatfs.n_fatent - 16;
+            (fatfs.database, u64::from(fatfs.csize))
+        };
+        let len = 2 * csize as usize * SS as usize;
+        let content: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+        let sclust = {
+            let mut file = fs.new_file("/far.bin").unwrap();
+            file.write_all(&content).unwrap();
+            file.flush().unwrap();
+            file.inner.obj.sclust
+        };
+        let sector = database + u64::from(sclust - 2) * csize;
+        assert!(sector >= 1 << 32, "file at sector {sector}");
+
+        // the data is at its 64-bit position on the disk
+        let mut disk = fs.into_inner().unwrap();
+        let mut raw = vec![0; len];
+        disk.seek(SeekFrom::Start(sector * u64::from(SS))).unwrap();
+        disk.read_exact(&mut raw).unwrap();
+        assert!(raw == content);
+
+        // and read back
+        let fs = FatFs::new(disk, SS).unwrap();
+        let mut buf = vec![0; len];
+        assert_eq!(
+            fs.read_file("/far.bin", &mut buf, 0, u64::MAX).unwrap(),
+            len as u64
+        );
+        assert!(buf == content);
     }
 
     #[test]
     fn non_static_inner() {
         let _l = lock();
         let mut backing = vec![0u8; (SS * COUNT) as usize];
-        let fs = FatFs::mkfs(Cursor::new(&mut backing[..]), SS, COUNT, FM_EXFAT as u8).unwrap();
+        let fs = FatFs::mkfs(
+            Cursor::new(&mut backing[..]),
+            SS,
+            COUNT.into(),
+            FM_EXFAT as u8,
+        )
+        .unwrap();
         fs.into_inner().unwrap();
         let fs = FatFs::new(Cursor::new(&backing[..]), SS).unwrap();
         assert!(fs.read_dir("/").unwrap().is_empty());
@@ -745,7 +805,7 @@ mod tests {
     #[test]
     fn set_timestamp_extremes() {
         let _l = lock();
-        let mut fs = FatFs::mkfs(new_disk(), SS, COUNT, FM_EXFAT as u8).unwrap();
+        let mut fs = FatFs::mkfs(new_disk(), SS, COUNT.into(), FM_EXFAT as u8).unwrap();
         fs.new_dir("/a").unwrap();
         fs.new_dir("/b").unwrap();
         fs.set_timestamp("/a", i64::MIN).unwrap();
@@ -758,7 +818,7 @@ mod tests {
     #[test]
     fn nul_in_path() {
         let _l = lock();
-        let mut fs = FatFs::mkfs(new_disk(), SS, COUNT, FM_EXFAT as u8).unwrap();
+        let mut fs = FatFs::mkfs(new_disk(), SS, COUNT.into(), FM_EXFAT as u8).unwrap();
         fs.new_dir("/a").unwrap();
         drop(fs.new_file("/f").unwrap());
         let invalid =
@@ -781,7 +841,7 @@ mod tests {
     #[test]
     fn file_seek() {
         let _l = lock();
-        let mut fs = FatFs::mkfs(new_disk(), SS, COUNT, FM_EXFAT as u8).unwrap();
+        let mut fs = FatFs::mkfs(new_disk(), SS, COUNT.into(), FM_EXFAT as u8).unwrap();
         let mut file = fs.new_file("/f").unwrap();
         file.write_all(b"0123456789").unwrap();
         assert_eq!(file.seek(SeekFrom::End(-4)).unwrap(), 6);

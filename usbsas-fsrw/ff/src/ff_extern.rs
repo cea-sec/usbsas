@@ -26,11 +26,11 @@ fn sectors_len(drive: &dyn WrapperFatFs, count: ff_c::UINT) -> Option<usize> {
         .and_then(|len| usize::try_from(len).ok())
 }
 
-fn seek_sector(drive: &mut dyn WrapperFatFs, sector: ff_c::DWORD) -> std::io::Result<u64> {
-    // u32 * u32 can't overflow u64
-    drive.seek(SeekFrom::Start(
-        u64::from(sector) * u64::from(drive.sector_size()),
-    ))
+fn seek_sector(drive: &mut dyn WrapperFatFs, sector: ff_c::LBA_t) -> std::io::Result<u64> {
+    let pos = sector
+        .checked_mul(u64::from(drive.sector_size()))
+        .ok_or_else(|| std::io::Error::other(format!("sector {sector} beyond u64")))?;
+    drive.seek(SeekFrom::Start(pos))
 }
 
 #[unsafe(no_mangle)]
@@ -50,7 +50,7 @@ pub unsafe extern "C" fn ff_disk_status(_pdrv: *mut c_void) -> ff_c::DSTATUS {
 pub unsafe extern "C" fn ff_disk_read(
     pdrv: *mut c_void,
     buff: *mut ff_c::BYTE,
-    sector: ff_c::DWORD,
+    sector: ff_c::LBA_t,
     count: ff_c::UINT,
 ) -> ff_c::DRESULT {
     let Some(drive) = (unsafe { drive(pdrv) }) else {
@@ -88,7 +88,7 @@ pub unsafe extern "C" fn ff_disk_read(
 pub unsafe extern "C" fn ff_disk_write(
     pdrv: *mut c_void,
     buff: *const ff_c::BYTE,
-    sector: ff_c::DWORD,
+    sector: ff_c::LBA_t,
     count: ff_c::UINT,
 ) -> ff_c::DRESULT {
     let Some(drive) = (unsafe { drive(pdrv) }) else {

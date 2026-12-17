@@ -101,12 +101,7 @@ impl<T: Read + Write + Seek> FSWrite<T> for ExFatFsWriter<T> {
             _ => return Err(Error::FSError("ff unsupported fstype".into())),
         };
         Ok(ExFatFsWriter {
-            fs: ff::FatFs::mkfs(
-                writer,
-                u32::try_from(sector_size)?,
-                u32::try_from(sector_count)?,
-                fstype,
-            )?,
+            fs: ff::FatFs::mkfs(writer, u32::try_from(sector_size)?, sector_count, fstype)?,
         })
     }
 
@@ -204,7 +199,7 @@ mod tests {
             let disk = Cursor::new(vec![0; (SS * COUNT) as usize]);
             assert!(ExFatFsWriter::mkfs(disk, SS, COUNT, fstype).is_err());
         }
-        // Sizes that don't fit in u32
+        // Too large
         let disk = Cursor::new(vec![0; (SS * COUNT) as usize]);
         assert!(ExFatFsWriter::mkfs(disk, SS, u64::MAX, Some(FsType::Exfat)).is_err());
     }
