@@ -602,8 +602,9 @@ When installed, it creates the `usbsas-hid` user and installs:
 - a modprobe configuration preventing the kernel HID, mouse and keyboard
   drivers from loading (`hid`, `usbhid`, `hid_generic`, `hid_multitouch`,
   `usbmouse`, `mousedev`, `psmouse`, `atkbd`, `i8042`). Debian builds `atkbd`
-  into the kernel, so it also needs `initcall_blacklist=atkbd_init` on the
-  kernel command line, see [Locking the station](#lock).
+  and `i8042` into the kernel, so they also need
+  `initcall_blacklist=atkbd_init,i8042_init` on the kernel command line, see
+  [Locking the station](#lock).
 
 Installing it is recommended. Without it, the kernel drivers handle mice and
 keyboards, so a malicious device pretending to be a keyboard could type
@@ -743,9 +744,24 @@ Then:
    $ sudo systemctl enable usbsas-server.service usbsas-client.service hid-dealer.service
    ```
 
-   Debian builds the `atkbd` keyboard driver, used by many laptop keyboards, into
-   the kernel, so modprobe can't block it: also add `initcall_blacklist=atkbd_init`
-   to the kernel command line (`/etc/kernel/cmdline`).
+   Debian builds the `atkbd` keyboard driver and the `i8042` controller driver
+   (PS/2 ports, and the keyboard and touchpad of most laptops) into the kernel,
+   so modprobe can't block them: also add
+   `initcall_blacklist=atkbd_init,i8042_init` to the kernel command line
+   (`/etc/kernel/cmdline`). On a laptop, this disables the built-in keyboard
+   and touchpad: use a USB mouse or the touch screen.
+
+   This guide is for Debian's kernel. With another kernel, check that the
+   modules the packages block (see [Kernel modules](#modules)), the USB storage
+   and HID drivers in particular, aren't built in: this must print nothing.
+
+   ```shell
+   $ grep -E 'drivers/(usb/storage|hid)/' /lib/modules/$(uname -r)/modules.builtin
+   ```
+
+   Otherwise, block them with `initcall_blacklist=` too. To find their initcall
+   names, boot once with `initcall_debug` on the kernel command line, then look
+   for them in `sudo dmesg | grep calling`.
 
 2. If the station boots a unified kernel image, [rebuild the
    images](#rebuilduki): apt only updates the initramfs of the latest kernel, the
