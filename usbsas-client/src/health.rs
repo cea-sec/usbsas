@@ -650,20 +650,21 @@ fn wireless(root: &Path) -> Vec<String> {
 
 /// Kernel modules handling the devices usbsas handles itself: USB mass storage
 /// (blocked by `usbsas-server`), HID, mice and keyboards (blocked by
-/// `usbsas-hid`), with the driver they register in `/sys/bus` if any, which
-/// also exists when they're built in the kernel.
+/// `usbsas-hid`), with what they register in `/sys` if anything: their driver,
+/// their bus (`hid`) or their device (`mousedev`), which also exists when
+/// they're built in the kernel.
 const DEVICE_MODULES: &[(&str, Option<&str>)] = &[
-    ("usb_storage", Some("usb/drivers/usb-storage")),
-    ("uas", Some("usb/drivers/uas")),
-    ("hid", None),
-    ("usbhid", Some("usb/drivers/usbhid")),
-    ("hid_generic", Some("hid/drivers/hid-generic")),
-    ("hid_multitouch", Some("hid/drivers/hid-multitouch")),
-    ("usbmouse", Some("usb/drivers/usbmouse")),
-    ("mousedev", None),
-    ("psmouse", Some("serio/drivers/psmouse")),
-    ("atkbd", Some("serio/drivers/atkbd")),
-    ("i8042", Some("platform/drivers/i8042")),
+    ("usb_storage", Some("bus/usb/drivers/usb-storage")),
+    ("uas", Some("bus/usb/drivers/uas")),
+    ("hid", Some("bus/hid")),
+    ("usbhid", Some("bus/usb/drivers/usbhid")),
+    ("hid_generic", Some("bus/hid/drivers/hid-generic")),
+    ("hid_multitouch", Some("bus/hid/drivers/hid-multitouch")),
+    ("usbmouse", Some("bus/usb/drivers/usbmouse")),
+    ("mousedev", Some("class/input/mice")),
+    ("psmouse", Some("bus/serio/drivers/psmouse")),
+    ("atkbd", Some("bus/serio/drivers/atkbd")),
+    ("i8042", Some("bus/platform/drivers/i8042")),
 ];
 
 /// Modules of `DEVICE_MODULES` loaded or built in the running kernel.
@@ -678,11 +679,11 @@ fn kernel_modules(root: &Path) -> Vec<String> {
         .collect();
     DEVICE_MODULES
         .iter()
-        .filter_map(|(module, driver)| {
+        .filter_map(|(module, sys)| {
             if loaded.contains(module) {
                 Some(format!("{module} loaded"))
-            } else if let Some(driver) = driver
-                && root.join("sys/bus").join(driver).exists()
+            } else if let Some(sys) = sys
+                && root.join("sys").join(sys).exists()
             {
                 Some(format!("{module} built in the kernel"))
             } else {
