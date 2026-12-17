@@ -737,6 +737,9 @@ that:
   `usbsas-devmonitor` or `lsusb -t`), and appears in `journalctl -t
   usbsas-usb-authorize`.
 
+The `usb_authorization` check of the [health
+indicator](./configuration.md#graphicalinterface) verifies that it is enabled.
+
 **Restricting to ports**: devices can also be refused outside of some ports,
 before the kernel configures them. Kernel device names are the port paths of
 [`[usb_port_accesses]`](./configuration.md#usbport): `3-1` is `[3, 1]`, `5-2.3`

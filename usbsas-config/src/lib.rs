@@ -116,6 +116,10 @@ pub enum HealthCheck {
     /// The kernel doesn't handle USB mass storage and HID devices itself
     /// (`usb_storage`, `uas`, HID drivers...)
     KernelModules,
+    /// The kernel only configures the USB devices allowed by usbsas
+    /// (`usbcore.authorized_default=0`, interfaces denied by default on every
+    /// bus)
+    UsbAuthorization,
     /// `usb_port_accesses.ports_hid` is set
     HidPorts,
     /// `usb_port_accesses.ports_src` and `usb_port_accesses.ports_dst` are set
@@ -164,6 +168,7 @@ impl TryFrom<String> for HealthCheck {
             "lockdown" => HealthCheck::Lockdown,
             "landlock" => HealthCheck::Landlock,
             "kernel_modules" => HealthCheck::KernelModules,
+            "usb_authorization" => HealthCheck::UsbAuthorization,
             "hid_ports" => HealthCheck::HidPorts,
             "usb_ports" => HealthCheck::UsbPorts,
             "disk_encryption" => HealthCheck::DiskEncryption,
@@ -188,6 +193,7 @@ impl HealthCheck {
         HealthCheck::Lockdown,
         HealthCheck::Landlock,
         HealthCheck::KernelModules,
+        HealthCheck::UsbAuthorization,
         HealthCheck::HidPorts,
         HealthCheck::UsbPorts,
         HealthCheck::DiskEncryption,
@@ -203,6 +209,7 @@ impl HealthCheck {
     pub const WARNING: &[HealthCheck] = &[
         HealthCheck::CustomKeys,
         HealthCheck::Uki,
+        HealthCheck::UsbAuthorization,
         HealthCheck::HidPorts,
         HealthCheck::UsbPorts,
         HealthCheck::TmpMounts,

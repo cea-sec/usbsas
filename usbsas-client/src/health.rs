@@ -83,6 +83,7 @@ pub(crate) fn id(check: &HealthCheck) -> &'static str {
         HealthCheck::Lockdown => "lockdown",
         HealthCheck::Landlock => "landlock",
         HealthCheck::KernelModules => "kernel_modules",
+        HealthCheck::UsbAuthorization => "usb_authorization",
         HealthCheck::HidPorts => "hid_ports",
         HealthCheck::UsbPorts => "usb_ports",
         HealthCheck::DiskEncryption => "disk_encryption",
@@ -281,6 +282,7 @@ fn run(check: HealthCheck, failure: Level, config: &Config, root: &Path, probes:
             (probes.landlock)().map_err(|err| vec![format!("landlock not fully supported: {err}")])
         }
         HealthCheck::KernelModules => problems(kernel_modules(root)),
+        HealthCheck::UsbAuthorization => problems(usb_authorization(root)),
         HealthCheck::HidPorts => flag(hid_ports_restricted(config)),
         HealthCheck::UsbPorts => usb_ports_restricted(config),
         HealthCheck::DiskEncryption => disk_encryption(root),
@@ -691,6 +693,46 @@ fn kernel_modules(root: &Path) -> Vec<String> {
             }
         })
         .collect()
+}
+
+/// Default authorization of new USB devices, relative to the root directory.
+const USB_AUTHORIZED_DEFAULT: &str = "sys/module/usbcore/parameters/authorized_default";
+/// USB devices, root hubs (`usb<bus>`) included, relative to the root
+/// directory.
+const USB_DEVICES: &str = "sys/bus/usb/devices";
+
+/// Why the kernel could configure USB devices that usbsas doesn't allow: new
+/// devices must stay unauthorized (`usbcore.authorized_default=0`) until
+/// `usbsas-usb-authorize` authorizes them, and their interfaces too
+/// (`interface_authorized_default` of every root hub, set by the same script).
+fn usb_authorization(root: &Path) -> Vec<String> {
+    let mut problems = Vec::new();
+    match fs::read_to_string(root.join(USB_AUTHORIZED_DEFAULT)) {
+        Ok(value) if value.trim() == "0" => (),
+        Ok(value) => problems.push(format!(
+            "usbcore.authorized_default = {} (0 expected)",
+            value.trim()
+        )),
+        Err(_) => problems.push("usbcore.authorized_default can't be read".into()),
+    }
+    let devices = root.join(USB_DEVICES);
+    for hub in dir_entries(&devices) {
+        if hub
+            .strip_prefix("usb")
+            .is_none_or(|bus| bus.is_empty() || !bus.bytes().all(|b| b.is_ascii_digit()))
+        {
+            continue;
+        }
+        match fs::read_to_string(devices.join(&hub).join("interface_authorized_default")) {
+            Ok(value) if value.trim() == "0" => (),
+            Ok(value) => problems.push(format!(
+                "{hub}: interface_authorized_default = {} (0 expected)",
+                value.trim()
+            )),
+            Err(_) => problems.push(format!("{hub}: interface_authorized_default can't be read")),
+        }
+    }
+    problems
 }
 
 /// Minimum available space in `out_directory`, in percent of its file system.
