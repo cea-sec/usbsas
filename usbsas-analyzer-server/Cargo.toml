@@ -36,4 +36,5 @@ maintainer-scripts = "debian/"
 systemd-units = { enable = false }
 assets = [
   ["target/release/usbsas-analyzer-server", "usr/bin/", "755"],
+  ["assets/apparmor-clamd", "etc/apparmor.d/abstractions/usbsas-analyzer-server-clamd", "644"],
 ]
