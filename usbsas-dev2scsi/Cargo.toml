@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-bootsector = "0.2"
+bootsector = "0.3"
 byteorder = "1.5"
 log = "0.4"
 positioned-io2 = "0.3"
