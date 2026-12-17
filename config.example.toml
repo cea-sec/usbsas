@@ -23,14 +23,14 @@ out_directory = "/tmp/usbsas"
 # GUI window title (Optional)
 #window_title = "USBSAS"
 
-# Default lang of GUI (en or fr)
+# Default lang of GUI (en, fr or sl)
 #lang = "en"
 
 # Logo/image displayed next to hostname in upper right corner of GUI
 #menu_img = "/path/to/image.png" # PNG or JPEG
 
 # Questions added at the end of the FAQ of the GUI.
-# lang (en or fr) is optional: without it, the question is displayed in every
+# lang (en, fr or sl) is optional: without it, the question is displayed in every
 # language.
 #[[faq]]
 #question = "Who should I contact?"

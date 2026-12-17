@@ -1243,6 +1243,7 @@ fn config_lang() {
         (None, LANG::EN),
         (Some("en"), LANG::EN),
         (Some("fr"), LANG::FR),
+        (Some("sl"), LANG::SL),
     ] {
         let config = lang.map_or(String::new(), |lang| format!("lang = \"{lang}\""));
         let gui = GUI::build(

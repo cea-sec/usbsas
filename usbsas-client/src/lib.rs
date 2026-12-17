@@ -463,7 +463,7 @@ impl GUI {
             Some(ref opt) => match opt.as_str() {
                 "en" => LANG::EN,
                 "fr" => LANG::FR,
-                "sl" => LANG::FR,
+                "sl" => LANG::SL,
                 _ => panic!("Unsupported lang: {opt}"),
             },
             None => LANG::EN,
