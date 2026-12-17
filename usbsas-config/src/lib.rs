@@ -392,7 +392,7 @@ pub fn conf_parse(conf_str: &str) -> io::Result<Config> {
         .iter()
         .flatten()
         .filter_map(|entry| entry.lang.as_deref())
-        .find(|lang| !matches!(*lang, "en" | "fr"))
+        .find(|lang| !matches!(*lang, "en" | "fr" | "sl"))
     {
         return Err(invalid(format!("unsupported FAQ lang: {lang}")));
     }

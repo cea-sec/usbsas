@@ -447,6 +447,11 @@ fn faq_entry() {
         "[[faq]]\nquestion = \"q\"\nanswer = \"a\"\nlang = \"de\"",
         "unsupported FAQ lang: de",
     );
+    for lang in ["en", "fr", "sl"] {
+        parse(&format!(
+            "[[faq]]\nquestion = \"q\"\nanswer = \"a\"\nlang = \"{lang}\""
+        ));
+    }
     // both are needed
     assert!(conf_parse("[[faq]]\nquestion = \"q\"").is_err());
     assert!(conf_parse("[[faq]]\nanswer = \"a\"").is_err());
