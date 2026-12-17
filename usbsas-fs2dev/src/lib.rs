@@ -63,6 +63,17 @@ pub type Result<T> = std::result::Result<T, Error>;
 const MAX_WRITE_SECTORS: usize = 240;
 const BUFFER_MAX_WRITE_SIZE: u64 = MAX_WRITE_SECTORS as u64 * SECTOR_SIZE;
 
+/// Only 512b sector size supported for now
+fn check_sector_size(mass_storage: &MassStorage) -> Result<()> {
+    if u64::from(mass_storage.block_size) != SECTOR_SIZE {
+        return Err(Error::Error(format!(
+            "unsupported sector size {} (only {SECTOR_SIZE} is supported)",
+            mass_storage.block_size
+        )));
+    }
+    Ok(())
+}
+
 /// States of the process, see the module documentation.
 enum State {
     Init(InitState),
@@ -204,6 +215,15 @@ impl InitState {
             .open(env::var("USBSAS_MOCK_OUT_DEV")?)?;
 
         let mass_storage = MassStorage::from_opened_file(device_file)?;
+
+        if let Err(err) = check_sector_size(&mass_storage) {
+            error!("{err}");
+            drop(mass_storage);
+            #[cfg(not(any(test, feature = "mock")))]
+            usbsas_sandbox::fs2dev::seccomp(comm.input_fd(), comm.output_fd(), None, None)?;
+            comm.error(err)?;
+            return Ok(State::WaitEnd(WaitEndState {}));
+        }
 
         #[cfg(not(any(test, feature = "mock")))]
         usbsas_sandbox::fs2dev::seccomp(

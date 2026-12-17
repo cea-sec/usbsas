@@ -331,6 +331,21 @@ fn unlock_opens_device() {
     assert_eq!(contents(&dev)[..4 * SECTOR], fs_image(4));
 }
 
+#[test]
+fn sector_size() {
+    let dev = device(16 * SECTOR, 0);
+    let mut mass_storage = MassStorage::from_opened_file(dev.reopen().unwrap()).unwrap();
+    check_sector_size(&mass_storage).unwrap();
+    for block_size in [1024, 2048, 4096] {
+        mass_storage.block_size = block_size;
+        let err = check_sector_size(&mass_storage).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("unsupported sector size {block_size} (only 512 is supported)")
+        );
+    }
+}
+
 // DevOpened state
 
 #[test]
