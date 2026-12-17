@@ -704,8 +704,9 @@ dependencies = [
 
 [[package]]
 name = "bootsector"
-version = "0.2.0"
-source = "git+https://github.com/losynix/bootsector?branch=fixes#e0af5342092e85a72adf91f25f152884ac251d9e"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ba2c81f9e8a9baf4aa8374f7ecc87d7816c82471d733c38d8272faa4106f0302"
 dependencies = [
  "crc",
  "positioned-io2",
