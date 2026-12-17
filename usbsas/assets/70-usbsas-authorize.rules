@@ -1,0 +1,11 @@
+# Allow-list of USB devices, enabled by usbcore.authorized_default=0 on the
+# kernel command line (see the USB allow-list section of doc/kiosk.md). Without
+# it, the kernel configures every device and this rule does nothing.
+#
+# usbsas-usb-authorize only authorizes USB mass storage, HID and hub
+# interfaces. To also restrict devices to some ports, add a KERNEL match with
+# the root hubs (usb*) and the allowed ports: kernel names are the port paths
+# of [usb_port_accesses], 3-1 is [3, 1] and 5-2.3 is [5, 2, 3]. Hubs must be
+# allowed too (5-2 here):
+#   ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", KERNEL=="usb*|3-1|5-2|5-2.3", RUN+="/usr/libexec/usbsas-usb-authorize %k"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", RUN+="/usr/libexec/usbsas-usb-authorize %k"

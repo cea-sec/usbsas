@@ -70,6 +70,15 @@ command set.
 
 Running usbsas as root isn't needed and isn't recommended.
 
+### USB allow-list
+
+`/etc/udev/rules.d/70-usbsas-authorize.rules` runs
+`/usr/libexec/usbsas-usb-authorize` (`usbsas/assets/` in the repository) for
+each USB device added. When the kernel is started with
+`usbcore.authorized_default=0`, the script only authorizes the devices having a
+USB mass storage, HID or hub interface, and only these interfaces. Otherwise it
+does nothing. See [USB allow-list](./kiosk.md#usbauth).
+
 ### Kernel hardening sysctls
 
 `/etc/sysctl.d/90-usbsas.conf` sets kernel hardening sysctls, the ones the

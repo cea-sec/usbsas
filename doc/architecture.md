@@ -178,7 +178,9 @@ servers are authenticated with TLS and optionally Kerberos.
 
 - The kernel still enumerates every USB device: the USB host controller
   drivers and the USB core (parsing of device descriptors) remain an attack
-  surface. Keep the kernel up to date and consider a hardened kernel
+  surface. Keep the kernel up to date, enable the [USB
+  allow-list](./kiosk.md#usbauth) so that the kernel only configures USB mass
+  storage, HID and hub interfaces, and consider a hardened kernel
   configuration without unneeded USB class drivers (see [kiosk
   deployment](./kiosk.md)).
 - File contents aren't sanitized: protecting the destination against malware
