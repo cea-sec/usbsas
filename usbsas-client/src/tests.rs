@@ -1807,23 +1807,42 @@ fn health_readonly_root() {
     let root = tempfile::TempDir::new().unwrap();
     let root = root.path();
     assert_eq!(check(root), Some(vec!["/ not found in the mounts".into()]));
-    write_mounts(
+    write_sys(
         root,
-        &[
-            ("/", "ro,relatime", "ext4", "/dev/sda2"),
-            ("/tmp", "rw", "tmpfs", "tmpfs"),
-        ],
+        "proc/self/mountinfo",
+        "20 1 8:2 / / ro,relatime shared:1 - ext4 /dev/sda2 ro\n\
+         21 20 0:21 / /tmp rw shared:2 - tmpfs tmpfs rw\n",
     );
     assert_eq!(check(root), None);
-    write_mounts(root, &[("/", "rw,relatime", "ext4", "/dev/sda2")]);
-    assert_eq!(check(root), Some(vec![]));
-    // mount point with a space (escaped), not the root
-    write_mounts(
+    write_sys(
         root,
-        &[
-            ("/", "ro", "ext4", "/dev/sda2"),
-            ("/my\\040dir", "rw", "ext4", "/dev/sdb1"),
-        ],
+        "proc/self/mountinfo",
+        "20 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw,errors=remount-ro\n",
+    );
+    assert_eq!(check(root), Some(vec![]));
+    // ProtectSystem=strict: the client's own view of / is a read only bind
+    // mount of a writable file system, mounted with errors=remount-ro
+    write_sys(
+        root,
+        "proc/self/mountinfo",
+        "20 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw,errors=remount-ro\n\
+         300 20 8:2 / / ro,relatime master:1 - ext4 /dev/sda2 rw,errors=remount-ro\n",
+    );
+    assert_eq!(check(root), Some(vec![]));
+    // same, file system read only
+    write_sys(
+        root,
+        "proc/self/mountinfo",
+        "20 1 8:2 / / ro,relatime shared:1 - ext4 /dev/sda2 ro,errors=remount-ro\n\
+         300 20 8:2 / / ro,relatime master:1 - ext4 /dev/sda2 ro,errors=remount-ro\n",
+    );
+    assert_eq!(check(root), None);
+    // mount point with a space (escaped), not the root
+    write_sys(
+        root,
+        "proc/self/mountinfo",
+        "20 1 8:2 / / ro shared:1 - ext4 /dev/sda2 ro\n\
+         21 20 8:17 / /my\\040dir rw shared:2 - ext4 /dev/sdb1 rw\n",
     );
     assert_eq!(check(root), None);
 }

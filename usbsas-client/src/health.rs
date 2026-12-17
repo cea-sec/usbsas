@@ -448,6 +448,8 @@ struct Mount {
     /// Options of the mount itself (not of the file system)
     options: Vec<String>,
     source: String,
+    /// Options of the file system (its superblock), shared by all its mounts
+    super_options: Vec<String>,
 }
 
 /// Mounts seen by the client, in mount order. Empty if they can't be read.
@@ -488,6 +490,7 @@ fn mounts(root: &Path) -> Vec<Mount> {
                 point: unescape(fields.get(4)?),
                 options: fields.get(5)?.split(',').map(String::from).collect(),
                 source: unescape(fields.get(sep + 2)?),
+                super_options: fields.get(sep + 3)?.split(',').map(String::from).collect(),
             })
         })
         .collect()
@@ -577,11 +580,13 @@ fn tmp_mounts(root: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Whether the root file system is mounted read only.
+/// Whether the root file system is mounted read only. The file system itself
+/// must be: the client runs with ProtectSystem=strict, so its own view of `/`
+/// is a read only bind mount even when the file system is writable.
 fn readonly_root(root: &Path) -> Result<(), Vec<String>> {
     let mounts = mounts(root);
     match mount_of(&mounts, "/") {
-        Some(mount) if mount.options.iter().any(|option| option == "ro") => Ok(()),
+        Some(mount) if mount.super_options.iter().any(|option| option == "ro") => Ok(()),
         Some(_) => Err(vec![]),
         None => Err(vec!["/ not found in the mounts".into()]),
     }
