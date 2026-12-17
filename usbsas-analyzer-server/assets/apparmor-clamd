@@ -1,0 +1,11 @@
+# AppArmor rules for the clamd instance started by usbsas-analyzer-server,
+# included in Debian's clamd profile by /etc/apparmor.d/local/usr.sbin.clamd.
+# clamd reads the configuration generated in the working directory and the
+# bundles it scans there, listens on its socket and writes its temporary files.
+# Update the paths if the service uses another --working-dir.
+
+/var/lib/usbsas-analyzer-server/ r,
+/var/lib/usbsas-analyzer-server/** r,
+/var/lib/usbsas-analyzer-server/.clamd/clamd.sock rw,
+/var/lib/usbsas-analyzer-server/.clamd/tmp/ rw,
+/var/lib/usbsas-analyzer-server/.clamd/tmp/** rwk,

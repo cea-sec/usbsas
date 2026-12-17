@@ -5,6 +5,8 @@ StartLimitIntervalSec=0
 
 [Service]
 # Bundles are stored in /var/lib/usbsas-analyzer-server/<user id>/
+# Another --working-dir must also be allowed to clamd by AppArmor, see
+# /etc/apparmor.d/abstractions/usbsas-analyzer-server-clamd
 # Add --cert FILE --key FILE to serve HTTPS (needed by usbsas, except test builds)
 ExecStart=/usr/bin/usbsas-analyzer-server --working-dir /var/lib/usbsas-analyzer-server --disable-shutdown
 StateDirectory=usbsas-analyzer-server

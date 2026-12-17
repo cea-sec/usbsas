@@ -1,0 +1,16 @@
+#! /bin/sh
+set -e
+
+profile=/etc/apparmor.d/usr.sbin.clamd
+local=/etc/apparmor.d/local/usr.sbin.clamd
+include="include <abstractions/usbsas-analyzer-server-clamd>"
+
+if [ "$1" = "remove" ] && grep -qxF "$include" "$local" 2>/dev/null; then
+    echo "removing the access of clamd to /var/lib/usbsas-analyzer-server"
+    sed -i "\|^$include\$|d" "$local"
+    if [ -e "$profile" ] && aa-enabled --quiet 2>/dev/null; then
+        apparmor_parser -r -T -W "$profile" || true
+    fi
+fi
+
+#DEBHELPER#

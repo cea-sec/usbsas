@@ -158,7 +158,7 @@ Packages are written in `target/debian`:
 | `usbsas-server` | `usbsas` | server and its processes, configuration file, systemd service, udev rule, modprobe configuration disabling `usb_storage`, `uas` and the drivers of unneeded USB devices, Wi-Fi and Bluetooth, kernel hardening sysctls |
 | `usbsas-kiosk` | `usbsas-client` | graphical client and its systemd service (in the `cage` kiosk compositor) |
 | `usbsas-hid` | `usbsas-hid` | user space HID driver, its service, udev rule, modprobe configuration disabling the kernel HID drivers |
-| `usbsas-analyzer-server` | `usbsas-analyzer-server` | demo analyzer server and its service |
+| `usbsas-analyzer-server` | `usbsas-analyzer-server` | demo analyzer server and its service, AppArmor rules letting `clamd` read its working directory |
 | `usbsas-tools` | `usbsas-tools` | standalone tools |
 
 A single package can also be built with `cargo-deb`, but make sure to set

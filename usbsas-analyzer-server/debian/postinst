@@ -1,0 +1,23 @@
+#! /bin/sh
+set -e
+
+# Let Debian's AppArmor profile of clamd access the working directory
+
+profile=/etc/apparmor.d/usr.sbin.clamd
+local=/etc/apparmor.d/local/usr.sbin.clamd
+include="include <abstractions/usbsas-analyzer-server-clamd>"
+
+if [ "$1" = "configure" ] || [ "$1" = "reconfigure" ]; then
+    if [ -e "$profile" ]; then
+        if ! grep -qxF "$include" "$local" 2>/dev/null; then
+            echo "allowing clamd to access /var/lib/usbsas-analyzer-server"
+            mkdir -p "$(dirname "$local")"
+            echo "$include" >> "$local"
+        fi
+        if aa-enabled --quiet 2>/dev/null; then
+            apparmor_parser -r -T -W "$profile" || true
+        fi
+    fi
+fi
+
+#DEBHELPER#
