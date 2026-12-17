@@ -2026,12 +2026,26 @@ fn health_kernel_modules() {
     );
     // built in the kernel: the driver is registered without the module
     write_sys(root.path(), "proc/modules", "");
+    fs::create_dir_all(root.path().join("sys/bus/usb/drivers/uas")).unwrap();
     fs::create_dir_all(root.path().join("sys/bus/hid/drivers/hid-generic")).unwrap();
     assert_eq!(
         check(root.path()),
         Some(vec![
             "usb_storage built in the kernel".to_string(),
+            "uas built in the kernel".to_string(),
+            "hid built in the kernel".to_string(),
             "hid_generic built in the kernel".to_string()
+        ])
+    );
+    // hid and mousedev register no driver: their bus and their device
+    fs::remove_dir_all(root.path().join("sys")).unwrap();
+    fs::create_dir_all(root.path().join("sys/bus/hid")).unwrap();
+    fs::create_dir_all(root.path().join("sys/class/input/mice")).unwrap();
+    assert_eq!(
+        check(root.path()),
+        Some(vec![
+            "hid built in the kernel".to_string(),
+            "mousedev built in the kernel".to_string()
         ])
     );
     // only usbsas' own modules (uinput) and others
