@@ -1,5 +1,7 @@
 //! Helpers shared by the fuzz targets of usbsas-fsrw.
 
+pub mod ntfs3g;
+
 use usbsas_fsrw::FSRead;
 use usbsas_proto::common::FileType;
 
