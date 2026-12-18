@@ -1529,6 +1529,7 @@ version = "0.3.5"
 dependencies = [
  "bindgen 0.73.2",
  "cc",
+ "tempfile",
  "time",
 ]
 
@@ -6081,6 +6082,7 @@ dependencies = [
  "byteorder",
  "flate2",
  "log",
+ "tempfile",
  "thiserror 2.0.21",
  "usbsas-comm",
  "usbsas-fsrw",
