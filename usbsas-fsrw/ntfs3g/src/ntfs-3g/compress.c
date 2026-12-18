@@ -239,7 +239,8 @@ static void ntfs_best_match(struct COMPRESS_CONTEXT *pctx, const int i,
 out:
 	/* Return the longest match we were able to find.  */
 	pctx->size = best_len;
-	pctx->rel = best_matchptr - strptr; /* given as a negative number! */
+	pctx->rel =
+		(int)(best_matchptr - strptr); /* given as a negative number! */
 }
 
 /*
@@ -442,7 +443,7 @@ static unsigned int ntfs_compress_block(const char *inbuf, const int bufsize,
 
 	/* Free the compression context and return the total number of bytes
 	 * written to 'outbuf'.  */
-	free(pctx);
+	ntfs_free(pctx);
 	return (xout);
 }
 
@@ -767,8 +768,12 @@ restart:
  */
 s64 ntfs_compressed_attr_pread(ntfs_attr *na, s64 pos, s64 count, void *b)
 {
-	s64 br, to_read, ofs, total, total2;
+	s64 total;
+	s64 total2;
+	s64 br;
 	u64 cb_size_mask;
+	s64 ofs;
+	u32 to_read;
 	VCN start_vcn, vcn, end_vcn;
 	ntfs_volume *vol;
 	runlist_element *rl;
@@ -777,20 +782,25 @@ s64 ntfs_compressed_attr_pread(ntfs_attr *na, s64 pos, s64 count, void *b)
 	int err;
 	ATTR_FLAGS data_flags;
 	FILE_ATTR_FLAGS compression;
-	unsigned int nr_cbs, cb_clusters;
+	unsigned int cb_clusters;
+	s64 nr_cbs;
 
-	ntfs_log_trace("Entering for inode 0x%llx, attr 0x%x, pos 0x%llx, count 0x%llx.\n",
-			(unsigned long long)na->ni->mft_no, le32_to_cpu(na->type),
-			(long long)pos, (long long)count);
-	data_flags = na->data_flags;
-	compression = na->ni->flags & FILE_ATTR_COMPRESSED;
+	ntfs_log_trace("Entering for inode 0x%llx, attr 0x%lx, pos 0x%llx, "
+		"count 0x%llx.\n",
+		(unsigned long long) ((na && na->ni) ? na->ni->mft_no : 0),
+		(unsigned long) (na ? le32_to_cpu(na->type) : 0),
+		(long long) pos,
+		(long long) count);
+
 	if (!na || !na->ni || !na->ni->vol || !b
-			|| ((data_flags & ATTR_COMPRESSION_MASK)
+			|| ((na->data_flags & ATTR_COMPRESSION_MASK)
 				!= ATTR_IS_COMPRESSED)
 			|| pos < 0 || count < 0) {
 		errno = EINVAL;
 		return -1;
 	}
+	data_flags = na->data_flags;
+	compression = na->ni->flags & FILE_ATTR_COMPRESSED;
 	/*
 	 * Encrypted attributes are not supported.  We return access denied,
 	 * which is what Windows NT4 does, too.
@@ -841,7 +851,7 @@ s64 ntfs_compressed_attr_pread(ntfs_attr *na, s64 pos, s64 count, void *b)
 	/* Need a temporary buffer for each uncompressed block. */
 	dest = (u8*)ntfs_malloc(cb_size);
 	if (!dest) {
-		free(cb);
+		ntfs_free(cb);
 		return -1;
 	}
 	/*
@@ -850,7 +860,7 @@ s64 ntfs_compressed_attr_pread(ntfs_attr *na, s64 pos, s64 count, void *b)
 	 */
 	start_vcn = (pos & ~cb_size_mask) >> vol->cluster_size_bits;
 	/* Offset in the uncompressed cb at which to start reading data. */
-	ofs = pos & cb_size_mask;
+	ofs = (u32)(pos & cb_size_mask);
 	/*
 	 * The first vcn in the cb after the last cb which we need to
 	 * decompress.
@@ -870,8 +880,8 @@ do_next_cb:
 	/* Check whether the compression block is sparse. */
 	rl = ntfs_attr_find_vcn(na, vcn);
 	if (!rl || rl->lcn < LCN_HOLE) {
-		free(cb);
-		free(dest);
+		ntfs_free(cb);
+		ntfs_free(dest);
 		if (total)
 			return total;
 		/* FIXME: Do we want EIO or the error code? (AIA) */
@@ -881,7 +891,7 @@ do_next_cb:
 	if (rl->lcn == LCN_HOLE) {
 		/* Sparse cb, zero out destination range overlapping the cb. */
 		ntfs_log_debug("Found sparse compression block.\n");
-		to_read = min(count, cb_size - ofs);
+		to_read = (u32)min(count, cb_size - ofs);
 		memset(b, 0, to_read);
 		ofs = 0;
 		total += to_read;
@@ -902,7 +912,7 @@ do_next_cb:
 		 * NOTE: we have to modify data_size and initialized_size
 		 * temporarily as well...
 		 */
-		to_read = min(count, cb_size - ofs);
+		to_read = (u32)min(count, cb_size - ofs);
 		ofs += vcn << vol->cluster_size_bits;
 		NAttrClearCompressed(na);
 		na->data_flags &= ~ATTR_COMPRESSION_MASK;
@@ -925,8 +935,8 @@ do_next_cb:
 				na->initialized_size = tinitialized_size;
 				na->ni->flags |= compression;
 				na->data_flags = data_flags;
-				free(cb);
-				free(dest);
+				ntfs_free(cb);
+				ntfs_free(dest);
 				if (total)
 					return total;
 				errno = err;
@@ -985,8 +995,8 @@ do_next_cb:
 				na->initialized_size = tinitialized_size;
 				na->ni->flags |= compression;
 				na->data_flags = data_flags;
-				free(cb);
-				free(dest);
+				ntfs_free(cb);
+				ntfs_free(dest);
 				if (total)
 					return total;
 				errno = err;
@@ -1004,12 +1014,13 @@ do_next_cb:
 			*(u16*)cb_pos = 0;
 		ntfs_log_debug("Successfully read the compression block.\n");
 		/* Do not decompress beyond the requested block */
-		to_read = min(count, cb_size - ofs);
-		decompsz = ((ofs + to_read - 1) | (NTFS_SB_SIZE - 1)) + 1;
+		to_read = (u32)min(count, cb_size - ofs);
+		decompsz =
+			(u32) (((ofs + to_read - 1) | (NTFS_SB_SIZE - 1)) + 1);
 		if (ntfs_decompress(dest, decompsz, cb, cb_size) < 0) {
 			err = errno;
-			free(cb);
-			free(dest);
+			ntfs_free(cb);
+			ntfs_free(dest);
 			if (total)
 				return total;
 			errno = err;
@@ -1025,8 +1036,8 @@ do_next_cb:
 	if (nr_cbs)
 		goto do_next_cb;
 	/* We no longer need the buffers. */
-	free(cb);
-	free(dest);
+	ntfs_free(cb);
+	ntfs_free(dest);
 	/* Return number of bytes read. */
 	return total + total2;
 }
@@ -1040,8 +1051,8 @@ do_next_cb:
 static u32 read_clusters(ntfs_volume *vol, const runlist_element *rl,
 			s64 offs, u32 to_read, char *inbuf)
 {
-	u32 count;
-	int xgot;
+	s64 count;
+	s64 xgot;
 	u32 got;
 	s64 xpos;
 	BOOL first;
@@ -1062,7 +1073,7 @@ static u32 read_clusters(ntfs_volume *vol, const runlist_element *rl,
 		if ((to_read - got) < count)
 			count = to_read - got;
 		xgot = ntfs_pread(vol->dev, xpos, count, xinbuf);
-		if (xgot == (int)count) {
+		if (xgot == count) {
 			got += count;
 			xpos += count;
 			xinbuf += count;
@@ -1082,9 +1093,10 @@ static u32 read_clusters(ntfs_volume *vol, const runlist_element *rl,
 static s32 write_clusters(ntfs_volume *vol, const runlist_element *rl,
 			s64 offs, s32 to_write, const char *outbuf)
 {
-	s32 count;
-	s32 put, xput;
+	s64 count;
 	s64 xpos;
+	s64 xput;
+	s32 put;
 	BOOL first;
 	const char *xoutbuf;
 	const runlist_element *xrl;
@@ -1212,7 +1224,7 @@ static s32 ntfs_comp_set(ntfs_attr *na, runlist_element *rl,
 		} else
 			if (!fail)
 				written = 0;
-		free(outbuf);
+		ntfs_free(outbuf);
 	}
 	return (written);
 }
@@ -1289,17 +1301,17 @@ static BOOL valid_compressed_run(ntfs_attr *na, runlist_element *rl,
  */
 
 static int ntfs_compress_overwr_free(ntfs_attr *na, runlist_element *rl,
-			s32 usedcnt, s32 freecnt, VCN *update_from)
+			s64 usedcnt, s64 freecnt, VCN *update_from)
 {
 	BOOL beginhole;
 	BOOL mergeholes;
-	s32 oldlength;
-	s32 freelength;
+	s64 oldlength;
+	s64 freelength;
 	s64 freelcn;
 	s64 freevcn;
 	runlist_element *freerl;
 	ntfs_volume *vol;
-	s32 carry;
+	s64 carry;
 	int res;
 
 	vol = na->ni->vol;
@@ -1323,7 +1335,7 @@ static int ntfs_compress_overwr_free(ntfs_attr *na, runlist_element *rl,
 		freerl = ++rl;
 	}
 	if (!mergeholes && (usedcnt || beginhole)) {
-		s32 freed;
+		s64 freed;
 		runlist_element *frl;
 		runlist_element *erl;
 		int holes = 0;
@@ -1406,7 +1418,8 @@ static int ntfs_compress_overwr_free(ntfs_attr *na, runlist_element *rl,
 					} while (erl-- != freerl);
 					freerl[1].lcn = freelcn + freecnt;
 					freerl[1].vcn = freevcn + freecnt;
-					freerl[1].length = oldlength - usedcnt - freecnt;
+					freerl[1].length =
+						oldlength - usedcnt - freecnt;
 				} else {
 					do {
 						erl[1] = *erl;
@@ -1447,7 +1460,7 @@ static int ntfs_compress_overwr_free(ntfs_attr *na, runlist_element *rl,
 			break;
 		}
 	} else {
-		s32 freed;
+		s64 freed;
 		runlist_element *frl;
 		runlist_element *xrl;
 
@@ -1483,7 +1496,7 @@ static int ntfs_compress_overwr_free(ntfs_attr *na, runlist_element *rl,
 			*++xrl = *frl++;
 		}
 		*++xrl = *frl; /* terminator */
-	na->compressed_size -= freed << vol->cluster_size_bits;
+		na->compressed_size -= freed << vol->cluster_size_bits;
 	}
 	return (res);
 }
@@ -1504,12 +1517,12 @@ static int ntfs_compress_free(ntfs_attr *na, runlist_element *rl,
 				s64 used, s64 reserved, BOOL appending,
 				VCN *update_from)
 {
-	s32 freecnt;
-	s32 usedcnt;
+	s64 freecnt;
+	s64 usedcnt;
 	int res;
 	s64 freelcn;
 	s64 freevcn;
-	s32 freelength;
+	s64 freelength;
 	BOOL mergeholes;
 	BOOL beginhole;
 	ntfs_volume *vol;
@@ -1549,7 +1562,7 @@ static int ntfs_compress_free(ntfs_attr *na, runlist_element *rl,
 						&& rl[0].vcn
 						&& (rl[-1].lcn == LCN_HOLE);
 				if (mergeholes) {
-					s32 carry;
+					s64 carry;
 
 				/* shorten the runs which have free space */
 					carry = freecnt;
@@ -1561,7 +1574,7 @@ static int ntfs_compress_free(ntfs_attr *na, runlist_element *rl,
 					freerl->length = carry;
 					freerl = rl;
 				} else {
-					rl->length = usedcnt; /* can be zero ? */
+					rl->length = usedcnt;/* can be zero ? */
 					freerl = ++rl;
 				}
 				if ((freelength > 0)
@@ -1668,7 +1681,7 @@ static int ntfs_read_append(ntfs_attr *na, const runlist_element *rl,
 				memcpy(&outbuf[pos],b,to_write);
 				fail = 0;
 			}
-			free(compbuf);
+			ntfs_free(compbuf);
 		}
 	}
 	return (fail);
@@ -1756,7 +1769,8 @@ s64 ntfs_compressed_pwrite(ntfs_attr *na, runlist_element *wrl, s64 wpos,
 	if ((*update_from < 0)
 	    || (compressed_part < 0)
 	    || (compressed_part > (int)na->compression_block_clusters)) {
-		ntfs_log_error("Bad update vcn or compressed_part %d for compressed write\n",
+		ntfs_log_error("Bad update vcn or compressed_part %d for "
+			"compressed write\n",
 			compressed_part);
 		errno = EIO;
 		return (-1);
@@ -1818,7 +1832,8 @@ s64 ntfs_compressed_pwrite(ntfs_attr *na, runlist_element *wrl, s64 wpos,
 		while (brl->vcn && (brl->vcn > start_vcn)) {
 			/* jumping back a hole means big trouble */
 			if (brl->lcn == (LCN)LCN_HOLE) {
-				ntfs_log_error("jump back over a hole when appending\n");
+				ntfs_log_error("jump back over a hole when "
+						"appending\n");
 				fail = TRUE;
 				errno = EIO;
 			}
@@ -1849,15 +1864,15 @@ s64 ntfs_compressed_pwrite(ntfs_attr *na, runlist_element *wrl, s64 wpos,
 			if (!ntfs_read_append(na, brl, roffs, compsz,
 					(s32)(offs - roffs), appending,
 					outbuf, to_write, b)) {
-				written = ntfs_flush(na, brl, roffs,
-					outbuf, to_flush, compress, appending,
+				written = ntfs_flush(na, brl, roffs, outbuf,
+					(s32)to_flush, compress, appending,
 					update_from);
 				if (written >= 0) {
 					written = to_write;
 					done = TRUE;
 				}
 			}
-		free(outbuf);
+			ntfs_free(outbuf);
 		}
 	} else {
 		if (compress && !fail) {
@@ -1870,13 +1885,14 @@ s64 ntfs_compressed_pwrite(ntfs_attr *na, runlist_element *wrl, s64 wpos,
 				to_read = offs - roffs;
 				if (to_read)
 					got = read_clusters(vol, brl, roffs,
-							to_read, inbuf);
+							(u32)to_read, inbuf);
 				else
 					got = 0;
 				if (got == to_read) {
 					memcpy(&inbuf[to_read],b,to_write);
 					written = ntfs_comp_set(na, brl, roffs,
-						to_read + to_write, inbuf);
+						(u32)(to_read + to_write),
+						inbuf);
 				/*
 				 * if compression was not successful,
 				 * only write the part which was requested
@@ -1892,7 +1908,7 @@ s64 ntfs_compressed_pwrite(ntfs_attr *na, runlist_element *wrl, s64 wpos,
 						written = to_write;
 					}
 				}
-				free(inbuf);
+				ntfs_free(inbuf);
 			}
 		}
 		if (!done) {
@@ -1905,7 +1921,8 @@ s64 ntfs_compressed_pwrite(ntfs_attr *na, runlist_element *wrl, s64 wpos,
 			if ((wpos + rounded)
 			    > ((wrl->lcn + wrl->length)
 				 << vol->cluster_size_bits)) {
-				ntfs_log_error("writing on unallocated clusters\n");
+				ntfs_log_error("writing on unallocated "
+						"clusters\n");
 				errno = EIO;
 			} else {
 				written = ntfs_pwrite(vol->dev, wpos,
@@ -1971,17 +1988,22 @@ int ntfs_compressed_close(ntfs_attr *na, runlist_element *wrl, s64 offs,
 		 */
 	inbuf = (char*)ntfs_malloc(na->compression_block_size);
 	if (inbuf) {
+		VCN vcn_diff;
+
 		start_vcn = (wrl->vcn + (offs >> vol->cluster_size_bits))
 				& -compression_length;
 		if (start_vcn < *update_from)
 			*update_from = start_vcn;
-		to_read = offs + ((wrl->vcn - start_vcn)
-					<< vol->cluster_size_bits);
+		vcn_diff = wrl->vcn - start_vcn;
+		to_read = offs + ((vcn_diff < 0) ?
+			-((-vcn_diff) << vol->cluster_size_bits) :
+			(vcn_diff << vol->cluster_size_bits));
 		brl = wrl;
 		fail = FALSE;
 		while (brl->vcn && (brl->vcn > start_vcn)) {
 			if (brl->lcn == (LCN)LCN_HOLE) {
-				ntfs_log_error("jump back over a hole when closing\n");
+				ntfs_log_error("jump back over a hole when "
+						"closing\n");
 				fail = TRUE;
 				errno = EIO;
 			}
@@ -1992,16 +2014,17 @@ int ntfs_compressed_close(ntfs_attr *na, runlist_element *wrl, s64 offs,
 			roffs = (start_vcn - brl->vcn)
 						<< vol->cluster_size_bits;
 			if (to_read) {
-				got = read_clusters(vol, brl, roffs, to_read,
-						 inbuf);
+				got = read_clusters(vol, brl, roffs,
+						(u32)to_read, inbuf);
 				if (got == to_read) {
 					written = ntfs_comp_set(na, brl, roffs,
-							to_read, inbuf);
+							(u32)to_read, inbuf);
 					if ((written >= 0)
 					/* free the unused clusters */
 					    && !ntfs_compress_free(na,brl,
-							written + roffs,
-							na->compression_block_size + roffs,
+							written + roffs, na->
+							compression_block_size +
+							roffs,
 							TRUE, update_from)) {
 						done = TRUE;
 					} else
@@ -2011,7 +2034,7 @@ int ntfs_compressed_close(ntfs_attr *na, runlist_element *wrl, s64 offs,
 				}
 			} else
 				done = TRUE;
-			free(inbuf);
+			ntfs_free(inbuf);
 		}
 	}
 	if (done && !valid_compressed_run(na,wrl,TRUE,"end compressed close"))

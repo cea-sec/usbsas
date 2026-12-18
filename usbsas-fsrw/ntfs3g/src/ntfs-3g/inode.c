@@ -125,9 +125,9 @@ static void __ntfs_inode_release(ntfs_inode *ni)
 		ntfs_log_error("Releasing dirty inode %lld!\n", 
 			       (long long)ni->mft_no);
 	if (NInoAttrList(ni) && ni->attr_list)
-		free(ni->attr_list);
-	free(ni->mrec);
-	free(ni);
+		ntfs_free(ni->attr_list);
+	ntfs_free(ni->mrec);
+	ntfs_free(ni);
 	return;
 }
 
@@ -237,7 +237,7 @@ static ntfs_inode *ntfs_inode_real_open(ntfs_volume *vol, const MFT_REF mref)
 				"%lld", (long long)l, (long long)MREF(mref));
 		goto put_err_out;
 	}
-	ni->attr_list_size = l;
+	ni->attr_list_size = (u32)l;
 	ni->attr_list = ntfs_malloc(ni->attr_list_size);
 	if (!ni->attr_list)
 		goto put_err_out;
@@ -251,6 +251,8 @@ static ntfs_inode *ntfs_inode_real_open(ntfs_volume *vol, const MFT_REF mref)
 				(long long)MREF(mref));
 		goto put_err_out;
 	}
+	if (ntfs_attrlist_inconsistent(ni))
+		goto put_err_out;
 get_size:
 	olderrno = errno;
 	if (ntfs_attr_lookup(AT_DATA, AT_UNNAMED, 0, 0, 0, NULL, 0, ctx)) {
@@ -369,13 +371,14 @@ int ntfs_inode_real_close(ntfs_inode *ni)
 			 */
 			if (base_ni->nr_extents) {
 				/* Resize the memory buffer. */
-				tmp_nis = realloc(tmp_nis, base_ni->nr_extents *
-						  sizeof(ntfs_inode *));
+				tmp_nis = ntfs_realloc(tmp_nis,
+						base_ni->nr_extents *
+						sizeof(ntfs_inode*));
 				/* Ignore errors, they don't really matter. */
 				if (tmp_nis)
 					base_ni->extent_nis = tmp_nis;
 			} else if (tmp_nis) {
-				free(tmp_nis);
+				ntfs_free(tmp_nis);
 				base_ni->extent_nis = (ntfs_inode**)NULL;
 			}
 			/* Allow for error checking. */
@@ -666,7 +669,7 @@ ntfs_inode *ntfs_extent_inode_open(ntfs_inode *base_ni, const leMFT_REF mref)
 		if (base_ni->nr_extents) {
 			memcpy(extent_nis, base_ni->extent_nis,
 					i - 4 * sizeof(ntfs_inode *));
-			free(base_ni->extent_nis);
+			ntfs_free(base_ni->extent_nis);
 		}
 		base_ni->extent_nis = extent_nis;
 	}
@@ -869,7 +872,8 @@ static int ntfs_inode_sync_file_name(ntfs_inode *ni, ntfs_inode *dir_ni)
 			ntfs_log_perror("Index lookup failed, inode %lld",
 					(long long)index_ni->mft_no);
 			ntfs_index_ctx_put(ictx);
-			if (ni != index_ni && ntfs_inode_close(index_ni) && !err)
+			if ((ni != index_ni) && !dir_ni
+			    && ntfs_inode_close(index_ni) && !err)
 				err = errno;
 			continue;
 		}
@@ -1143,6 +1147,7 @@ int ntfs_inode_add_attrlist(ntfs_inode *ni)
 	while (!ntfs_attr_lookup(AT_UNUSED, NULL, 0, 0, 0, NULL, 0, ctx)) {
 		
 		int ale_size;
+		size_t ale_offset;
 		
 		if (ctx->attr->type == AT_ATTRIBUTE_LIST) {
 			err = EIO;
@@ -1153,14 +1158,15 @@ int ntfs_inode_add_attrlist(ntfs_inode *ni)
 		ale_size = (sizeof(ATTR_LIST_ENTRY) + sizeof(ntfschar) *
 					ctx->attr->name_length + 7) & ~7;
 		al_len += ale_size;
-		
-		aln = realloc(al, al_len);
+		ale_offset = (u8 *)ale - al;
+
+		aln = ntfs_realloc(al, al_len);
 		if (!aln) {
 			err = errno;
 			ntfs_log_perror("Failed to realloc %d bytes", al_len);
 			goto put_err_out;
 		}
-		ale = (ATTR_LIST_ENTRY *)(aln + ((u8 *)ale - al));
+		ale = (ATTR_LIST_ENTRY *)(aln + ale_offset);
 		al = aln;
 		
 		memset(ale, 0, ale_size);
@@ -1283,7 +1289,7 @@ rollback:
 put_err_out:
 	ntfs_attr_put_search_ctx(ctx);
 err_out:
-	free(al);
+	ntfs_free(al);
 	errno = err;
 	return -1;
 }
@@ -1302,7 +1308,7 @@ int ntfs_inode_free_space(ntfs_inode *ni, int size)
 
 	if (!ni || size < 0) {
 		errno = EINVAL;
-		ntfs_log_perror("%s: ni=%p size=%d", __FUNCTION__, ni, size);
+		ntfs_log_perror("%s: size=%d", __FUNCTION__, size);
 		return -1;
 	}
 

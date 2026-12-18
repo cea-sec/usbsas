@@ -51,7 +51,9 @@
  * @ale:	entry to check
  *
  * The entry has to lie fully within the attribute list so that its fields can
- * be read, and it has to be long enough for a walk to make progress.
+ * be read, and it has to be long enough for a walk to make progress.  A name,
+ * when present, has to lie within this entry, not merely somewhere later in
+ * the containing attribute list.
  *
  * Return 0 if the entry may be used and -1 if it may not, with errno set to
  * EIO.
@@ -59,14 +61,67 @@
 int ntfs_attrlist_entry_inconsistent(const ntfs_inode *ni,
 				const ATTR_LIST_ENTRY *ale)
 {
-	u32 length = le16_to_cpu(ale->length);
+	const u8 *start, *end, *entry;
+	ptrdiff_t remaining;
+	u32 length, name_offset, name_bytes;
 
-	if ((length < sizeof(ATTR_LIST_ENTRY)) || (((const u8*)ale + length)
-			> (ni->attr_list + ni->attr_list_size))) {
+	if (!ni || !ni->attr_list || !ale)
+		goto corrupt;
+	start = ni->attr_list;
+	end = start + ni->attr_list_size;
+	entry = (const u8*)ale;
+	if ((p2n(entry) < p2n(start)) || (p2n(entry) > p2n(end)))
+		goto corrupt;
+	remaining = p2n(end) - p2n(entry);
+	/* Do not inspect an on-disk field until the fixed header is present. */
+	if (remaining < (ptrdiff_t)offsetof(ATTR_LIST_ENTRY, name))
+		goto corrupt;
+	length = le16_to_cpu(ale->length);
+	if ((length < offsetof(ATTR_LIST_ENTRY, name)) || (length & 7)
+			|| ((ptrdiff_t)length > remaining))
+		goto corrupt;
+
+	name_offset = ale->name_offset;
+	name_bytes = (u32)ale->name_length * sizeof(ntfschar);
+	/* A name must be contained in its declared entry. */
+	if (name_offset > length || (name_bytes && name_bytes > length - name_offset))
+		goto corrupt;
+	return 0;
+
+corrupt:
+	if (ni)
 		ntfs_log_error("Corrupt attribute list entry in inode %lld\n",
 				(long long)ni->mft_no);
+	errno = EIO;
+	return -1;
+}
+
+/**
+ * ntfs_attrlist_inconsistent - check a complete in-memory attribute list
+ * @ni: inode owning the attribute list
+ *
+ * Attribute list walkers follow offsets supplied by the volume.  Establish
+ * the boundaries for every entry when the list is read, rather than letting
+ * individual lookups discover malformed entries after using their fields.
+ *
+ * Return 0 on success or -1 with errno set to EIO on corrupt data.
+ */
+int ntfs_attrlist_inconsistent(const ntfs_inode *ni)
+{
+	const u8 *entry, *end;
+
+	if (!ni || !ni->attr_list || !ni->attr_list_size) {
 		errno = EIO;
 		return -1;
+	}
+	entry = ni->attr_list;
+	end = entry + ni->attr_list_size;
+	while (entry < end) {
+		const ATTR_LIST_ENTRY *ale = (const ATTR_LIST_ENTRY*)entry;
+
+		if (ntfs_attrlist_entry_inconsistent(ni, ale))
+			return -1;
+		entry += le16_to_cpu(ale->length);
 	}
 	return 0;
 }
@@ -139,11 +194,12 @@ int ntfs_attrlist_entry_add(ntfs_inode *ni, ATTR_RECORD *attr)
 	ntfs_attr *na = NULL;
 	ntfs_attr_search_ctx *ctx;
 	u8 *new_al;
-	int entry_len, entry_offset, err;
+	ssize_t entry_offset;
+	int entry_len, err;
 
-	ntfs_log_trace("Entering for inode 0x%llx, attr 0x%x.\n",
-			(long long) ni->mft_no,
-			(unsigned) le32_to_cpu(attr->type));
+	ntfs_log_trace("Entering for inode 0x%llx, attr 0x%lx.\n",
+		(long long) (ni ? ni->mft_no : 0),
+		(unsigned long) (attr ? le32_to_cpu(attr->type) : 0));
 
 	if (!ni || !attr) {
 		ntfs_log_trace("Invalid arguments.\n");
@@ -246,7 +302,7 @@ int ntfs_attrlist_entry_add(ntfs_inode *ni, ATTR_RECORD *attr)
 			entry_offset, ni->attr_list_size - entry_offset);
 
 	/* Set new runlist. */
-	free(ni->attr_list);
+	ntfs_free(ni->attr_list);
 	ni->attr_list = new_al;
 	ni->attr_list_size = ni->attr_list_size + entry_len;
 	NInoAttrListSetDirty(ni);
@@ -256,7 +312,7 @@ int ntfs_attrlist_entry_add(ntfs_inode *ni, ATTR_RECORD *attr)
 err_out:
 	if (na)
 		ntfs_attr_close(na);
-	free(new_al);
+	ntfs_free(new_al);
 	errno = err;
 	return -1;
 }
@@ -326,7 +382,7 @@ int ntfs_attrlist_entry_rm(ntfs_attr_search_ctx *ctx)
 		ale->length), new_al_len - ((u8*)ale - base_ni->attr_list));
 
 	/* Set new runlist. */
-	free(base_ni->attr_list);
+	ntfs_free(base_ni->attr_list);
 	base_ni->attr_list = new_al;
 	base_ni->attr_list_size = new_al_len;
 	NInoAttrListSetDirty(base_ni);
@@ -336,7 +392,7 @@ int ntfs_attrlist_entry_rm(ntfs_attr_search_ctx *ctx)
 err_out:
 	if (na)
 		ntfs_attr_close(na);
-	free(new_al);
+	ntfs_free(new_al);
 	errno = err;
 	return -1;
 }

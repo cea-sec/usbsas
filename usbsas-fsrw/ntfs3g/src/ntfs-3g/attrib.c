@@ -243,7 +243,7 @@ s64 ntfs_get_attribute_value(const ntfs_volume *vol,
 			intbuf = (u8*)ntfs_malloc(intlth
 						<< vol->cluster_size_bits);
 			if (!intbuf) {
-				free(rl);
+				ntfs_free(rl);
 				return 0;
 			}
 			/*
@@ -274,13 +274,13 @@ s64 ntfs_get_attribute_value(const ntfs_volume *vol,
 					errno = EIO;
 				}
 #undef ESTR
-				free(rl);
-				free(intbuf);
+				ntfs_free(rl);
+				ntfs_free(intbuf);
 				return 0;
 			}
 			memcpy(b + total, intbuf, sle64_to_cpu(a->data_size) -
 					total);
-			free(intbuf);
+			ntfs_free(intbuf);
 			total = sle64_to_cpu(a->data_size);
 			break;
 		}
@@ -309,12 +309,12 @@ s64 ntfs_get_attribute_value(const ntfs_volume *vol,
 				errno = EIO;
 			}
 #undef ESTR
-			free(rl);
+			ntfs_free(rl);
 			return 0;
 		}
 		total += r;
 	}
-	free(rl);
+	ntfs_free(rl);
 	return total;
 }
 
@@ -416,9 +416,10 @@ ntfs_attr *ntfs_attr_open(ntfs_inode *ni, const ATTR_TYPES type,
 	ATTR_RECORD *a;
 	le16 cs;
 
-	ntfs_log_enter("Entering for inode %lld, attr 0x%x.\n",
-		       (unsigned long long)ni->mft_no, le32_to_cpu(type));
-	
+	ntfs_log_enter("Entering for inode %lld, attr 0x%lx.\n",
+		(unsigned long long) (ni ? ni->mft_no : 0),
+		(unsigned long) le32_to_cpu(type));
+
 	if (!ni || !ni->vol || !ni->mrec) {
 		errno = EINVAL;
 		goto out;
@@ -575,8 +576,8 @@ out:
 put_err_out:
 	ntfs_attr_put_search_ctx(ctx);
 err_out:
-	free(newname);
-	free(na);
+	ntfs_free(newname);
+	ntfs_free(na);
 	na = NULL;
 	goto out;
 }
@@ -593,12 +594,12 @@ void ntfs_attr_close(ntfs_attr *na)
 	if (!na)
 		return;
 	if (NAttrNonResident(na) && na->rl)
-		free(na->rl);
+		ntfs_free(na->rl);
 	/* Don't release if using an internal constant. */
 	if (na->name != AT_UNNAMED && na->name != NTFS_INDEX_I30
 				&& na->name != STREAM_SDS)
-		free(na->name);
-	free(na);
+		ntfs_free(na->name);
+	ntfs_free(na);
 }
 
 /**
@@ -1223,9 +1224,8 @@ s64 ntfs_attr_pread(ntfs_attr *na, const s64 pos, s64 count, void *b)
 	
 	if (!na || !na->ni || !na->ni->vol || !b || pos < 0 || count < 0) {
 		errno = EINVAL;
-		ntfs_log_perror("%s: na=%p  b=%p  pos=%lld  count=%lld",
-				__FUNCTION__, na, b, (long long)pos,
-				(long long)count);
+		ntfs_log_perror("%s: pos=%lld  count=%lld", __FUNCTION__,
+			       (long long)pos, (long long)count);
 		return -1;
 	}
 	
@@ -1295,7 +1295,7 @@ static int ntfs_attr_fill_zero(ntfs_attr *na, s64 pos, s64 count)
 	
 	ret = 0;
 err_free:	
-	free(buf);
+	ntfs_free(buf);
 err_out:
 	return ret;	
 }
@@ -1540,8 +1540,8 @@ static int split_compressed_hole(ntfs_attr *na, runlist_element **prl,
 		 * Locate the update part relative to beginning of
 		 * current run
 		 */
-		int beginwrite = (pos >> cluster_size_bits) - rl->vcn;
-		s32 endblock = (((pos + count - 1) >> cluster_size_bits)
+		const s64 beginwrite = (pos >> cluster_size_bits) - rl->vcn;
+		const s64 endblock = (((pos + count - 1) >> cluster_size_bits)
 			| (na->compression_block_clusters - 1)) + 1 - rl->vcn;
 
 		compressed_part = na->compression_block_clusters
@@ -1554,7 +1554,6 @@ static int split_compressed_hole(ntfs_attr *na, runlist_element **prl,
 			 */
 		if (endblock < rl[0].length) {
 			runlist_element *xrl;
-			int n;
 
 			/*
 			 * we have to split into three parts if the run
@@ -1564,14 +1563,12 @@ static int split_compressed_hole(ntfs_attr *na, runlist_element **prl,
 			 */
 			if (endblock > na->compression_block_clusters) {
 				if (na->unused_runs < 2) {
-ntfs_log_error("No free run, case 1\n");
+					ntfs_log_error("No free run, case 1\n");
 				}
 				na->unused_runs -= 2;
 				xrl = rl;
-				n = 0;
 				while (xrl->length) {
 					xrl++;
-					n++;
 				}
 				do {
 					xrl[2] = *xrl;
@@ -1593,14 +1590,12 @@ ntfs_log_error("No free run, case 1\n");
 				 * first one
 				 */
 				if (!na->unused_runs) {
-ntfs_log_error("No free run, case 2\n");
+					ntfs_log_error("No free run, case 2\n");
 				}
 				na->unused_runs--;
 				xrl = rl;
-				n = 0;
 				while (xrl->length) {
 					xrl++;
-					n++;
 				}
 				do {
 					xrl[1] = *xrl;
@@ -1625,21 +1620,18 @@ ntfs_log_error("No free run, case 2\n");
 		} else {
 			if (rl[1].length) {
 				runlist_element *xrl;
-				int n;
 
 				/*
 				 * split into two parts and use the
 				 * last one
 				 */
 				if (!na->unused_runs) {
-ntfs_log_error("No free run, case 4\n");
+					ntfs_log_error("No free run, case 4\n");
 				}
 				na->unused_runs--;
 				xrl = rl;
-				n = 0;
 				while (xrl->length) {
 					xrl++;
-					n++;
 				}
 				do {
 					xrl[1] = *xrl;
@@ -1684,10 +1676,10 @@ static int borrow_from_hole(ntfs_attr *na, runlist_element **prl,
 	int compressed_part = 0;
 	int cluster_size_bits = na->ni->vol->cluster_size_bits;
 	runlist_element *rl = *prl;
-	s32 endblock;
-	long long allocated;
+	s64 endblock;
+	s64 allocated;
 	runlist_element *zrl;
-	int irl;
+	size_t irl;
 	BOOL undecided;
 	BOOL nothole;
 
@@ -1800,8 +1792,9 @@ static int borrow_from_hole(ntfs_attr *na, runlist_element **prl,
 		}
 		if (*prl) {
 			if (wasnonresident)
-				compressed_part = na->compression_block_clusters
-				   - zrl->length;
+				compressed_part =
+					(u8) (na->compression_block_clusters -
+					zrl->length);
 			xofs = 0;
 			if (ntfs_attr_fill_hole(na,
 				    zrl->length << cluster_size_bits,
@@ -2144,7 +2137,7 @@ static s64 ntfs_attr_pwrite_i(ntfs_attr *na, const s64 pos, s64 count,
 				 */
 				compressed_part
 					= na->compression_block_clusters
-					   - rl->length;
+					   - (u8) rl->length;
 			else {
 				/*
 				 * the needed block is in a hole bigger
@@ -2271,7 +2264,7 @@ retry:
 						written = to_write;
 				}
 				
-				free(cb);
+				ntfs_free(cb);
 			} else {
 				if (compressed) {
 					written = ntfs_compressed_pwrite(na,
@@ -2311,7 +2304,14 @@ done:
 		 * of the mapping list. This makes a difference only if
 		 * inode extents were needed.
 		 */
-	if (NAttrRunlistDirty(na)) {
+	/*
+	 * A resident-to-non-resident conversion writes the old resident value
+	 * through this function.  That write can change a compressed runlist,
+	 * but the attribute record named by a search context is still resident
+	 * until ntfs_attr_make_non_resident() has reformatted it below.  Defer
+	 * the mapping-pairs update until that record exists.
+	 */
+	if (NAttrRunlistDirty(na) && !NAttrBeingNonResident(na)) {
 		if (ntfs_attr_update_mapping_pairs(na,
 				(update_from < 0 ? 0 : update_from))) {
 			/*
@@ -2321,8 +2321,6 @@ done:
 			total = -1;
 			goto out;
 		}
-		if (!wasnonresident)
-			NAttrClearBeingNonResident(na);
 		NAttrClearDataAppending(na);
 	}
 out:	
@@ -2380,7 +2378,7 @@ err_out:
 	if (ctx)
 		ntfs_attr_put_search_ctx(ctx);
 	/* Update mapping pairs if needed. */
-	if (NAttrRunlistDirty(na))
+	if (NAttrRunlistDirty(na) && !NAttrBeingNonResident(na))
 		ntfs_attr_update_mapping_pairs(na, 0);
 	/* Restore original data_size if needed. */
 	if (need_to.undo_data_size
@@ -2397,10 +2395,13 @@ s64 ntfs_attr_pwrite(ntfs_attr *na, const s64 pos, s64 count, const void *b)
 	s64 total;
 	s64 written;
 
-	ntfs_log_enter("Entering for inode %lld, attr 0x%x, pos 0x%llx, count "
-		       "0x%llx.\n", (long long)na->ni->mft_no, le32_to_cpu(na->type),
-		       (long long)pos, (long long)count);
-	
+	ntfs_log_enter("Entering for inode %lld, attr 0x%lx, pos 0x%llx, count "
+		"0x%llx.\n",
+		(long long) ((na && na->ni) ? na->ni->mft_no : 0),
+		(unsigned long) (na ? le32_to_cpu(na->type) : 0),
+		(long long) pos,
+		(long long) count);
+
 	total = 0;
 	if (!na || !na->ni || !na->ni->vol || !b || pos < 0 || count < 0) {
 		errno = EINVAL;
@@ -2438,9 +2439,9 @@ int ntfs_attr_pclose(ntfs_attr *na)
 	int compressed_part;
 	BOOL compressed;
 
-	ntfs_log_enter("Entering for inode 0x%llx, attr 0x%x.\n",
-			(unsigned long long)na->ni->mft_no,
-			le32_to_cpu(na->type));
+	ntfs_log_enter("Entering for inode 0x%llx, attr 0x%lx.\n",
+		(unsigned long long) ((na && na->ni) ? na->ni->mft_no : 0),
+		(unsigned long) (na ? le32_to_cpu(na->type) : 0));
 	
 	if (!na || !na->ni || !na->ni->vol) {
 		errno = EINVAL;
@@ -2517,7 +2518,7 @@ int ntfs_attr_pclose(ntfs_attr *na)
 			if (rl->length < na->compression_block_clusters)
 				compressed_part
         	                        = na->compression_block_clusters
-                	                           - rl->length;
+                	                           - (u8) rl->length;
 			else
 				compressed_part
 					= na->compression_block_clusters;
@@ -2764,7 +2765,8 @@ s64 ntfs_attr_mst_pwrite(ntfs_attr *na, const s64 pos, s64 bk_cnt,
  * @val_len:	attribute value length
  * @ctx:	search context with mft record and attribute to search from
  *
- * You shouldn't need to call this function directly. Use lookup_attr() instead.
+ * You shouldn't need to call this function directly. Use ntfs_attr_lookup()
+ * instead.
  *
  * ntfs_attr_find() takes a search context @ctx as parameter and searches the
  * mft record specified by @ctx->mrec, beginning at @ctx->attr, for an
@@ -2970,7 +2972,7 @@ static int ntfs_attr_find(const ATTR_TYPES type, const ntfschar *name,
 void ntfs_attr_name_free(char **name)
 {
 	if (*name) {
-		free(*name);
+		ntfs_free(*name);
 		*name = NULL;
 	}
 }
@@ -3103,6 +3105,10 @@ static int ntfs_external_attr_find(ATTR_TYPES type, const ntfschar *name,
 	 * or the entry following that, if @ctx->is_first is TRUE.
 	 */
 	if (ctx->is_first) {
+		if ((u8*)ctx->al_entry == al_end)
+			goto not_found;
+		if (ntfs_attrlist_entry_inconsistent(base_ni, ctx->al_entry))
+			goto corrupt;
 		al_entry = ctx->al_entry;
 		ctx->is_first = FALSE;
 		/*
@@ -3115,21 +3121,14 @@ static int ntfs_external_attr_find(ATTR_TYPES type, const ntfschar *name,
 				le32_to_cpu(AT_ATTRIBUTE_LIST))
 			goto find_attr_list_attr;
 	} else {
-			/* Check for small entry */
-		if (((p2n(al_end) - p2n(ctx->al_entry))
-				< (long)offsetof(ATTR_LIST_ENTRY, name))
-		    || (le16_to_cpu(ctx->al_entry->length) & 7)
-		    || (le16_to_cpu(ctx->al_entry->length)
-				< offsetof(ATTR_LIST_ENTRY, name)))
+		if (ntfs_attrlist_entry_inconsistent(base_ni, ctx->al_entry))
 			goto corrupt;
 
 		al_entry = (ATTR_LIST_ENTRY*)((char*)ctx->al_entry +
 				le16_to_cpu(ctx->al_entry->length));
 		if ((u8*)al_entry == al_end)
 			goto not_found;
-			/* Preliminary check for small entry */
-		if ((p2n(al_end) - p2n(al_entry))
-				< (long)offsetof(ATTR_LIST_ENTRY, name))
+		if (ntfs_attrlist_entry_inconsistent(base_ni, al_entry))
 			goto corrupt;
 		/*
 		 * If this is an enumeration and the attribute list attribute
@@ -3194,15 +3193,7 @@ find_attr_list_attr:
 		if ((u8*)al_entry == al_end)
 			goto not_found;
 
-		if ((((u8*)al_entry + offsetof(ATTR_LIST_ENTRY, name)) > al_end)
-		    || ((u8*)al_entry + le16_to_cpu(al_entry->length) > al_end)
-		    || (le16_to_cpu(al_entry->length) & 7)
-		    || (le16_to_cpu(al_entry->length)
-				< offsetof(ATTR_LIST_ENTRY, name_length))
-		    || (al_entry->name_length
-			&& ((u8*)al_entry + al_entry->name_offset
-				+ al_entry->name_length * sizeof(ntfschar))
-				> al_end))
+		if (ntfs_attrlist_entry_inconsistent(base_ni, al_entry))
 			break; /* corrupt */
 
 		next_al_entry = (ATTR_LIST_ENTRY*)((u8*)al_entry +
@@ -3252,11 +3243,10 @@ find_attr_list_attr:
 		 * next attribute list entry still fits @lowest_vcn. Otherwise
 		 * we have reached the right one or the search has failed.
 		 */
-		if (lowest_vcn && (u8*)next_al_entry >= al_start	    &&
-				(u8*)next_al_entry + 6 < al_end	    &&
-				(u8*)next_al_entry + le16_to_cpu(
-					next_al_entry->length) <= al_end    &&
-				sle64_to_cpu(next_al_entry->lowest_vcn) <=
+		if (lowest_vcn && (u8*)next_al_entry != al_end) {
+			if (ntfs_attrlist_entry_inconsistent(base_ni, next_al_entry))
+				break; /* corrupt */
+			if (sle64_to_cpu(next_al_entry->lowest_vcn) <=
 					lowest_vcn			    &&
 				next_al_entry->type == al_entry->type	    &&
 				next_al_entry->name_length == al_name_len   &&
@@ -3266,7 +3256,8 @@ find_attr_list_attr:
 					next_al_entry->name_length,
 					al_name, al_name_len, CASE_SENSITIVE,
 					vol->upcase, vol->upcase_len))
-			continue;
+				continue;
+		}
 is_enumeration:
 		if (MREF_LE(al_entry->mft_reference) == ni->mft_no) {
 			if (MSEQNO_LE(al_entry->mft_reference) !=
@@ -3471,13 +3462,18 @@ int ntfs_attr_inconsistent(const ATTR_RECORD *a, const MFT_REF mref)
 		    || (le32_to_cpu(a->length)
 			< offsetof(ATTR_RECORD, non_resident_end))
 		    || (le16_to_cpu(a->mapping_pairs_offset)
+			< offsetof(ATTR_RECORD, non_resident_end))
+		    || (le16_to_cpu(a->mapping_pairs_offset)
 				>= le32_to_cpu(a->length))
+		    || (le16_to_cpu(a->name_offset) & 1)
 		    || (a->name_length
-			 && (((u32)le16_to_cpu(a->name_offset)
+			 && ((le16_to_cpu(a->name_offset)
+				< offsetof(ATTR_RECORD, non_resident_end))
+			    || (((u32)le16_to_cpu(a->name_offset)
 				+ a->name_length * sizeof(ntfschar))
-				> le32_to_cpu(a->length)))
-		    || (le64_to_cpu(a->highest_vcn)
-				< le64_to_cpu(a->lowest_vcn))) {
+				> le16_to_cpu(a->mapping_pairs_offset))))
+		    || (sle64_to_cpu(a->highest_vcn)
+				< sle64_to_cpu(a->lowest_vcn))) {
 			ntfs_log_error("Corrupt non resident attribute"
 				" 0x%x in MFT record %lld\n",
 				(int)le32_to_cpu(a->type),
@@ -3491,12 +3487,21 @@ int ntfs_attr_inconsistent(const ATTR_RECORD *a, const MFT_REF mref)
 		    || (le32_to_cpu(a->value_length) & 0xff000000)
 		    || (a->value_length
 			&& ((le16_to_cpu(a->value_offset)
+				< offsetof(ATTR_RECORD, resident_end))
+			    || ((le16_to_cpu(a->value_offset)
 				+ le32_to_cpu(a->value_length))
-				> le32_to_cpu(a->length)))
+				> le32_to_cpu(a->length))
+			    || (a->name_length
+				&& (le16_to_cpu(a->value_offset)
+				    < ((u32)le16_to_cpu(a->name_offset)
+					+ a->name_length
+						* sizeof(ntfschar))))))
 		    || (a->name_length
-			&& (((u32)le16_to_cpu(a->name_offset)
+			&& ((le16_to_cpu(a->name_offset)
+				< offsetof(ATTR_RECORD, resident_end))
+			    || (((u32)le16_to_cpu(a->name_offset)
 				+ a->name_length * sizeof(ntfschar))
-				> le32_to_cpu(a->length)))) {
+				> le32_to_cpu(a->length))))) {
 			ntfs_log_error("Corrupt resident attribute"
 				" 0x%x in MFT record %lld\n",
 				(int)le32_to_cpu(a->type),
@@ -3556,7 +3561,15 @@ int ntfs_attr_inconsistent(const ATTR_RECORD *a, const MFT_REF mref)
 				< le32_to_cpu(ir->index.index_length))
 			    || (le32_to_cpu(a->value_length)
 				< (le32_to_cpu(ir->index.allocated_size)
-				    + offsetof(INDEX_ROOT, reserved)))) {
+				    + offsetof(INDEX_ROOT, reserved)))
+			    || ((ir->type == AT_FILE_NAME)
+				&& (ir->collation_rule
+					!= COLLATION_FILE_NAME))
+			    || ((a->name_length == 4)
+				&& !memcmp((const u8*)a
+					+ le16_to_cpu(a->name_offset),
+					NTFS_INDEX_I30, 4*sizeof(ntfschar))
+				&& (ir->type != AT_FILE_NAME))) {
 				ntfs_log_error("Corrupt index root"
 					" in MFT record %lld.\n",
 					(long long)inum);
@@ -3848,7 +3861,7 @@ ntfs_attr_search_ctx *ntfs_attr_get_search_ctx(ntfs_inode *ni, MFT_RECORD *mrec)
 void ntfs_attr_put_search_ctx(ntfs_attr_search_ctx *ctx)
 {
 	// NOTE: save errno if it could change and function stays void!
-	free(ctx);
+	ntfs_free(ctx);
 }
 
 /**
@@ -4073,7 +4086,7 @@ int ntfs_make_room_for_attr(MFT_RECORD *m, u8 *pos, u32 size)
 	/* Rigorous consistency checks. */
 	if (!m || !pos || pos < (u8*)m) {
 		errno = EINVAL;
-		ntfs_log_perror("%s: pos=%p  m=%p", __FUNCTION__, pos, m);
+		ntfs_log_perror("%s", __FUNCTION__);
 		return -1;
 	}
 	/* The -8 is for the attribute terminator. */
@@ -4125,11 +4138,14 @@ int ntfs_resident_attr_record_add(ntfs_inode *ni, ATTR_TYPES type,
 	u32 length;
 	ATTR_RECORD *a;
 	MFT_RECORD *m;
-	int err, offset;
+	int err;
+	s32 offset;
 	ntfs_inode *base_ni;
 
-	ntfs_log_trace("Entering for inode 0x%llx, attr 0x%x, flags 0x%x.\n",
-		(long long) ni->mft_no, (unsigned) le32_to_cpu(type), (unsigned) le16_to_cpu(data_flags));
+	ntfs_log_trace("Entering for inode 0x%llx, attr 0x%lx, flags 0x%lx.\n",
+		(long long) (ni ? ni->mft_no : 0),
+		(unsigned long) le32_to_cpu(type),
+		(unsigned long) le16_to_cpu(data_flags));
 
 	if (!ni || (!name && name_len)) {
 		errno = EINVAL;
@@ -4177,7 +4193,7 @@ int ntfs_resident_attr_record_add(ntfs_inode *ni, ATTR_TYPES type,
 	}
 
 	/* Setup record fields. */
-	offset = ((u8*)a - (u8*)m);
+	offset = (s32)((u8*)a - (u8*)m);
 	a->type = type;
 	a->length = cpu_to_le32(length);
 	a->non_resident = 0;
@@ -4258,12 +4274,16 @@ int ntfs_non_resident_attr_record_add(ntfs_inode *ni, ATTR_TYPES type,
 	ATTR_RECORD *a;
 	MFT_RECORD *m;
 	ntfs_inode *base_ni;
-	int err, offset;
+	int err;
+	s32 offset;
 
 	ntfs_log_trace("Entering for inode 0x%llx, attr 0x%x, lowest_vcn %lld, "
-			"dataruns_size %d, flags 0x%x.\n",
-			(long long) ni->mft_no, (unsigned) le32_to_cpu(type),
-			(long long) lowest_vcn, dataruns_size, (unsigned) le16_to_cpu(flags));
+		"dataruns_size %d, flags 0x%x.\n",
+		(long long) (ni ? ni->mft_no : 0),
+		(unsigned) le32_to_cpu(type),
+		(long long) lowest_vcn,
+		dataruns_size,
+		(unsigned) le16_to_cpu(flags));
 
 	if (!ni || dataruns_size <= 0 || (!name && name_len)) {
 		errno = EINVAL;
@@ -4367,7 +4387,7 @@ int ntfs_non_resident_attr_record_add(ntfs_inode *ni, ATTR_TYPES type,
 		return -1;
 
 	}
-	offset = (u8*)ctx->attr - (u8*)ctx->mrec;
+	offset = (s32)((u8*)ctx->attr - (u8*)ctx->mrec);
 	ntfs_attr_put_search_ctx(ctx);
 	return offset;
 put_err_out:
@@ -4436,7 +4456,7 @@ int ntfs_attr_record_rm(ntfs_attr_search_ctx *ctx)
 	/* Post $ATTRIBUTE_LIST delete setup. */
 	if (type == AT_ATTRIBUTE_LIST) {
 		if (NInoAttrList(base_ni) && base_ni->attr_list)
-			free(base_ni->attr_list);
+			ntfs_free(base_ni->attr_list);
 		base_ni->attr_list = NULL;
 		NInoClearAttrList(base_ni);
 		NInoAttrListClearDirty(base_ni);
@@ -4489,7 +4509,7 @@ int ntfs_attr_record_rm(ntfs_attr_search_ctx *ctx)
 						"Couldn't free clusters from "
 						"attribute list runlist.\n");
 			}
-			free(al_rl);
+			ntfs_free(al_rl);
 		}
 		/* Remove attribute record itself. */
 		if (ntfs_attr_record_rm(ctx)) {
@@ -4535,7 +4555,7 @@ int ntfs_attr_record_rm(ntfs_attr_search_ctx *ctx)
 int ntfs_attr_add(ntfs_inode *ni, ATTR_TYPES type,
 		ntfschar *name, u8 name_len, const u8 *val, s64 size)
 {
-	u32 attr_rec_size;
+	s64 attr_rec_size;
 	int err, i, offset;
 	BOOL is_resident;
 	BOOL can_be_non_resident = FALSE;
@@ -4545,8 +4565,7 @@ int ntfs_attr_add(ntfs_inode *ni, ATTR_TYPES type,
 
 	if (!ni || size < 0 || type == AT_ATTRIBUTE_LIST) {
 		errno = EINVAL;
-		ntfs_log_perror("%s: ni=%p  size=%lld", __FUNCTION__, ni,
-				(long long)size);
+		ntfs_log_perror("%s: size=%lld", __FUNCTION__, (long long)size);
 		return -1;
 	}
 
@@ -4662,8 +4681,14 @@ add_attr_record:
 		data_flags = const_cpu_to_le16(0);
 	if (is_resident) {
 		/* Add resident attribute. */
-		offset = ntfs_resident_attr_record_add(attr_ni, type, name,
-				name_len, val, size, data_flags);
+		if (size > UINT32_MAX) {
+			offset = -1;
+			errno = ENOSPC;
+		} else {
+			offset = ntfs_resident_attr_record_add(attr_ni, type,
+					name, name_len, val, (u32)size,
+					data_flags);
+		}
 		if (offset < 0) {
 			if (errno == ENOSPC && can_be_non_resident)
 				goto add_non_resident;
@@ -5041,8 +5066,7 @@ int ntfs_attr_record_move_away(ntfs_attr_search_ctx *ctx, int extra)
 
 	if (!ctx || !ctx->attr || !ctx->ntfs_ino || extra < 0) {
 		errno = EINVAL;
-		ntfs_log_perror("%s: ctx=%p ctx->attr=%p extra=%d", __FUNCTION__,
-				ctx, ctx ? ctx->attr : NULL, extra);
+		ntfs_log_perror("%s: extra=%d", __FUNCTION__, extra);
 		return -1;
 	}
 
@@ -5193,6 +5217,8 @@ int ntfs_attr_make_non_resident(ntfs_attr *na,
 		/* Now copy the attribute value to the allocated cluster(s). */
 		bw = ntfs_attr_pwrite(na, 0, le32_to_cpu(a->value_length),
 				(u8*)a + le16_to_cpu(a->value_offset));
+		/* the copy may have reallocated the runlist */
+		rl = na->rl;
 		if (bw != le32_to_cpu(a->value_length)) {
 			err = errno;
 			ntfs_log_debug("Eeek!  Failed to write out attribute value "
@@ -5280,8 +5306,19 @@ int ntfs_attr_make_non_resident(ntfs_attr *na,
 				"corrupt attribute record on disk.  In memory "
 				"runlist is still intact!  Error code is %i.  "
 				"FIXME:  Need to rollback instead!\n", errno);
+		NAttrClearRunlistDirty(na);
+		NAttrClearBeingNonResident(na);
 		return -1;
 	}
+
+	/*
+	 * The mapping pairs were just built from the current runlist into
+	 * the converted record, so the record already matches @rl.  Clear
+	 * RunlistDirty so that the update deferred during the copy of the
+	 * resident value is not done again.
+	 */
+	NAttrClearRunlistDirty(na);
+	NAttrClearBeingNonResident(na);
 
 	/* Done! */
 	return 0;
@@ -5291,10 +5328,12 @@ cluster_free_err_out:
 		ntfs_log_trace("Eeek!  Failed to release allocated clusters in error "
 				"code path.  Leaving inconsistent metadata...\n");
 	NAttrClearNonResident(na);
+	NAttrClearBeingNonResident(na);
 	NAttrClearFullyMapped(na);
+	NAttrClearRunlistDirty(na);
 	na->allocated_size = na->data_size;
 	na->rl = NULL;
-	free(rl);
+	ntfs_free(rl);
 	errno = err;
 	return -1;
 }
@@ -5362,7 +5401,7 @@ static int ntfs_resident_attr_resize_i(ntfs_attr *na, const s64 newsize,
 	if ((newsize < vol->mft_record_size) && (holes != HOLES_NONRES)) {
 		/* Perform the resize of the attribute record. */
 		if (!(ret = ntfs_resident_attr_value_resize(ctx->mrec, ctx->attr,
-				newsize))) {
+				(u32)newsize))) {
 			/* Update attribute size everywhere. */
 			na->data_size = na->initialized_size = newsize;
 			na->allocated_size = (newsize + 7) & ~7;
@@ -5423,7 +5462,7 @@ static int ntfs_resident_attr_resize_i(ntfs_attr *na, const s64 newsize,
 	}
 
 	/* Try to make other attributes non-resident and retry each time. */
-	ntfs_attr_init_search_ctx(ctx, NULL, na->ni->mrec);
+	ntfs_attr_init_search_ctx(ctx, na->ni, na->ni->mrec);
 	while (!ntfs_attr_lookup(AT_UNUSED, NULL, 0, 0, 0, NULL, 0, ctx)) {
 		ntfs_attr *tna;
 		ATTR_RECORD *a;
@@ -5696,7 +5735,7 @@ static int ntfs_attr_make_resident(ntfs_attr *na, ntfs_attr_search_ctx *ctx)
 	a->name_offset = cpu_to_le16(name_ofs);
 
 	/* Resize the resident part of the attribute record. */
-	if (ntfs_attr_record_resize(ctx->mrec, a, arec_size) < 0) {
+	if (ntfs_attr_record_resize(ctx->mrec, a, (u32)arec_size) < 0) {
 		/*
 		 * Bug, because ntfs_attr_record_resize should not fail (we
 		 * already checked that attribute fits MFT record).
@@ -5773,7 +5812,7 @@ static int ntfs_attr_make_resident(ntfs_attr *na, ntfs_attr_search_ctx *ctx)
 	}
 
 	/* Throw away the now unused runlist. */
-	free(na->rl);
+	ntfs_free(na->rl);
 	na->rl = NULL;
 
 	/* Update in-memory struct ntfs_attr. */
@@ -5936,7 +5975,7 @@ static int ntfs_attr_update_mapping_pairs_i(ntfs_attr *na, VCN from_vcn,
 retry:
 	if (!na || !na->rl) {
 		errno = EINVAL;
-		ntfs_log_perror("%s: na=%p", __FUNCTION__, na);
+		ntfs_log_perror("%s", __FUNCTION__);
 		return -1;
 	}
 
@@ -6027,6 +6066,19 @@ retry:
 				CASE_SENSITIVE, from_vcn, NULL, 0, ctx)) {
 		a = ctx->attr;
 		m = ctx->mrec;
+		/*
+		 * @na describes a non-resident stream, so every record selected
+		 * for a mapping-pairs update must already be non-resident too.
+		 * In particular, never interpret resident value bytes as a
+		 * mapping_pairs_offset if a caller exposes an incomplete format
+		 * transition.
+		 */
+		if (a->non_resident != 1) {
+			errno = EIO;
+			ntfs_log_error("%s: resident attribute record during "
+				"mapping-pairs update\n", __FUNCTION__);
+			goto put_err_out;
+		}
 		if (!a->lowest_vcn)
 			first_updated = TRUE;
 		/*
@@ -6429,7 +6481,7 @@ static int ntfs_non_resident_attr_shrink(ntfs_attr *na, const s64 newsize)
 			 * Failed to truncate the runlist, so just throw it
 			 * away, it will be mapped afresh on next use.
 			 */
-			free(na->rl);
+			ntfs_free(na->rl);
 			na->rl = NULL;
 			ntfs_log_trace("Eeek! Run list truncation failed.\n");
 			return -1;
@@ -6646,7 +6698,7 @@ static int ntfs_non_resident_attr_expand_i(ntfs_attr *na, const s64 newsize,
 			err = errno;
 			ntfs_log_perror("Run list merge failed");
 			ntfs_cluster_free_from_rl(vol, rl);
-			free(rl);
+			ntfs_free(rl);
 			errno = err;
 			return -1;
 		}
@@ -6733,7 +6785,7 @@ rollback:
 		 * Failed to truncate the runlist, so just throw it away, it
 		 * will be mapped afresh on next use.
 		 */
-		free(na->rl);
+		ntfs_free(na->rl);
 		na->rl = NULL;
 		ntfs_log_perror("Couldn't truncate runlist. Rollback failed");
 	} else {
@@ -6936,7 +6988,9 @@ static int stuff_hole(ntfs_attr *na, const s64 pos)
 		else
 			buf = (char*)NULL;
 		if (buf || !size) {
-			memset(buf,0,size);
+			if (buf) {
+				memset(buf, 0, size);
+			}
 				/* stuff into current block */
 			if (begin_size
 			    && (ntfs_attr_pwrite(na,
@@ -6959,7 +7013,7 @@ static int stuff_hole(ntfs_attr *na, const s64 pos)
 				    != end_size))
 				ret = -1;
 			if (buf)
-				free(buf);
+				ntfs_free(buf);
 		} else
 			ret = -1;
 	}
@@ -7029,7 +7083,7 @@ void *ntfs_attr_readall(ntfs_inode *ni, const ATTR_TYPES type,
 	size = ntfs_attr_pread(na, 0, na->data_size, data);
 	if (size != na->data_size) {
 		ntfs_log_perror("ntfs_attr_pread failed");
-		free(data);
+		ntfs_free(data);
 		goto out;
 	}
 	ret = data;
@@ -7063,20 +7117,25 @@ int ntfs_attr_data_read(ntfs_inode *ni,
 	if ((size_t)offset < (size_t)na->data_size) {
 		if (offset + size > (size_t)na->data_size)
 			size = na->data_size - offset;
+		if (size > INT_MAX) {
+			size = INT_MAX;
+		}
 		while (size) {
-			res = ntfs_attr_pread(na, offset, size, buf + total);
-			if ((off_t)res < (off_t)size)
+			const s64 read_res =
+				ntfs_attr_pread(na, offset, size, buf + total);
+			if (read_res < (s64)size)
 				ntfs_log_perror("ntfs_attr_pread partial read "
-					"(%lld : %lld <> %d)",
+					"(%lld : %lld <> %lld)",
 					(long long)offset,
-					(long long)size, res);
-			if (res <= 0) {
+					(long long)size,
+					(long long)read_res);
+			if (read_res <= 0) {
 				res = -errno;
 				goto exit;
 			}
-			size -= res;
-			offset += res;
-			total += res;
+			size -= (unsigned int)read_res;
+			offset += (int)read_res;
+			total += (int)read_res;
 		}
 	}
 	res = total;
@@ -7104,19 +7163,24 @@ int ntfs_attr_data_write(ntfs_inode *ni, ntfschar *stream_name,
 		res = -errno;
 		goto exit;
 	}
+	if (size > INT_MAX) {
+		size = INT_MAX;
+	}
 	while (size) {
-		res = ntfs_attr_pwrite(na, offset, size, buf + total);
-		if (res < (s64)size)
+		const s64 write_res =
+			ntfs_attr_pwrite(na, offset, size, buf + total);
+		if (write_res < (s64)size)
 			ntfs_log_perror("ntfs_attr_pwrite partial write (%lld: "
-				"%lld <> %d)", (long long)offset,
-				(long long)size, res);
-		if (res <= 0) {
+				"%lld <> %lld)", (long long)offset,
+				(long long)size,
+				(long long)write_res);
+		if (write_res <= 0) {
 			res = -errno;
 			goto exit;
 		}
-		size -= res;
-		offset += res;
-		total += res;
+		size -= (unsigned int)write_res;
+		offset += (int)write_res;
+		total += (int)write_res;
 	}
 	res = total;
 exit:
@@ -7269,9 +7333,9 @@ s64 ntfs_attr_get_free_bits(ntfs_attr *na)
 			case 1:  nr_free += lut[*(buf + br - 1)];
 		}
 	}
-	free(buf);
+	ntfs_free(buf);
 out:
-	free(lut);
+	ntfs_free(lut);
 	if (!total || br < 0)
 		return -1;
 	return nr_free;

@@ -62,6 +62,7 @@
 #include "compat.h"
 #include "volume.h"
 #include "attrib.h"
+#include "attrlist.h"
 #include "mft.h"
 #include "bootsect.h"
 #include "device.h"
@@ -211,11 +212,13 @@ static int __ntfs_volume_release(ntfs_volume *v)
 	}
 
 	ntfs_free_lru_caches(v);
-	free(v->vol_name);
-	free(v->upcase);
-	if (v->locase) free(v->locase);
-	free(v->attrdef);
-	free(v);
+	ntfs_free(v->vol_name);
+	ntfs_free(v->upcase);
+	if (v->locase) {
+		ntfs_free(v->locase);
+	}
+	ntfs_free(v->attrdef);
+	ntfs_free(v);
 
 	errno = err;
 	return errno ? -1 : 0;
@@ -232,7 +235,7 @@ static int ntfs_attr_setup_flag(ntfs_inode *ni)
 	if (si) {
 		if ((u64)lth >= offsetof(STANDARD_INFORMATION, owner_id))
 			ni->flags = si->file_attributes;
-		free(si);
+		ntfs_free(si);
 		r = 0;
 	} else {
 		ntfs_log_error("Failed to get standard information of $MFT\n");
@@ -302,7 +305,7 @@ static int ntfs_mft_load(ntfs_volume *vol)
 			       (long long)l);
 		goto io_error_exit;
 	}
-	vol->mft_ni->attr_list_size = l;
+	vol->mft_ni->attr_list_size = (u32)l;
 	vol->mft_ni->attr_list = ntfs_malloc(l);
 	if (!vol->mft_ni->attr_list)
 		goto error_exit;
@@ -318,6 +321,10 @@ static int ntfs_mft_load(ntfs_volume *vol)
 				"%u or < %d).\n", (long long)l,
 				vol->mft_ni->attr_list_size,
 				(int)offsetof(ATTR_LIST_ENTRY, name));
+		goto io_error_exit;
+	}
+	if (ntfs_attrlist_inconsistent(vol->mft_ni)) {
+		ntfs_log_error("$MFT has corrupt attribute list.\n");
 		goto io_error_exit;
 	}
 
@@ -509,7 +516,7 @@ ntfs_volume *ntfs_volume_startup(struct ntfs_device *dev,
 
 	if (!dev || !dev->d_ops || !dev->d_name) {
 		errno = EINVAL;
-		ntfs_log_perror("%s: dev = %p", __FUNCTION__, dev);
+		ntfs_log_perror("%s", __FUNCTION__);
 		return NULL;
 	}
 
@@ -582,7 +589,7 @@ ntfs_volume *ntfs_volume_startup(struct ntfs_device *dev,
 	if (ntfs_boot_sector_parse(vol, bs) < 0)
 		goto error_exit;
 	
-	free(bs);
+	ntfs_free(bs);
 	bs = NULL;
 	/* Now set the device block size to the sector size. */
 	if (ntfs_device_block_size_set(vol->dev, vol->sector_size))
@@ -662,7 +669,7 @@ ntfs_volume *ntfs_volume_startup(struct ntfs_device *dev,
 	return vol;
 error_exit:
 	eo = errno;
-	free(bs);
+	ntfs_free(bs);
 	if (vol)
 		__ntfs_volume_release(vol);
 	errno = eo;
@@ -716,7 +723,7 @@ static int ntfs_volume_check_logfile(ntfs_volume *vol)
 		ntfs_log_error("Metadata kept in Windows cache, refused to mount.\n");
 		err = EPERM;
 	}
-	free(rp);
+	ntfs_free(rp);
 	ntfs_attr_close(na);
 out:	
 	if (ntfs_inode_close(ni))
@@ -778,7 +785,7 @@ out:
 		ntfs_inode_close(ni_hibr);
 		ni_hibr = NULL;
 	}
-	free(unicode);
+	ntfs_free(unicode);
 	return ni_hibr;
 }
 
@@ -797,8 +804,9 @@ int ntfs_volume_check_hiberfile(ntfs_volume *vol, int verbose)
 {
 	ntfs_inode *ni;
 	ntfs_attr *na = NULL;
-	int bytes_read, err;
+	s64 bytes_read;
 	char *buf = NULL;
+	int err;
 
 	ni = ntfs_hiberfile_open(vol);
 	if (!ni) {
@@ -841,7 +849,7 @@ int ntfs_volume_check_hiberfile(ntfs_volume *vol, int verbose)
 out:
 	if (na)
 		ntfs_attr_close(na);
-	free(buf);
+	ntfs_free(buf);
 	err = errno;
 	if (ntfs_inode_close(ni))
 		ntfs_error_set(&err);
@@ -896,7 +904,7 @@ static int fix_txf_data(ntfs_volume *vol)
 						 txf_data_size, txf_data)
 							!= txf_data_size))
 						res = -1;
-					free(txf_data);
+					ntfs_free(txf_data);
 				}
 			if (res)
 				ntfs_log_error("Failed to make $TXF_DATA resident\n");
@@ -987,7 +995,11 @@ ntfs_volume *ntfs_device_mount(struct ntfs_device *dev, ntfs_mount_flags flags)
 			ntfs_log_perror("Failed to read $MFTMirr");
 			goto error_exit;
 		}
-		vol->mftmirr_size = l;
+		/* Note: Cast to int is safe since we supplied an int to
+		 * 'ntfs_mst_attr_pread' for the parameter 'bk_cnt' and the
+		 * function will never return a higher value than 'bk_cnt', only
+		 * a lower one (if fewer records than requested were read). */
+		vol->mftmirr_size = (int)l;
 	}
 	for (i = 0; (i < l) && (i < FILE_first_user); ++i)
 		if (ntfs_mft_record_check(vol, FILE_MFT + i,
@@ -1047,8 +1059,8 @@ ntfs_volume *ntfs_device_mount(struct ntfs_device *dev, ntfs_mount_flags flags)
 		}
 	}
 
-	free(m2);
-	free(m);
+	ntfs_free(m2);
+	ntfs_free(m);
 	m = m2 = NULL;
 
 	/* Now load the bitmap from $Bitmap. */
@@ -1098,9 +1110,10 @@ ntfs_volume *ntfs_device_mount(struct ntfs_device *dev, ntfs_mount_flags flags)
 		goto bad_upcase;
 	}
 	if (vol->upcase_len != na->data_size >> 1) {
-		vol->upcase_len = na->data_size >> 1;
+		/* Note: u32 cast is safe (0x2 <= na->data_size < 0x20002). */
+		vol->upcase_len = ((u32)na->data_size) >> 1;
 		/* Throw away default table. */
-		free(vol->upcase);
+		ntfs_free(vol->upcase);
 		vol->upcase = ntfs_malloc(na->data_size);
 		if (!vol->upcase)
 			goto bad_upcase;
@@ -1255,7 +1268,7 @@ ntfs_volume *ntfs_device_mount(struct ntfs_device *dev, ntfs_mount_flags flags)
 		errno = EINVAL;
 		goto error_exit;
 	}
-	vol->attrdef_len = na->data_size;
+	vol->attrdef_len = (int)na->data_size;
 	vol->attrdef = ntfs_malloc(na->data_size);
 	if (!vol->attrdef)
 		goto error_exit;
@@ -1327,8 +1340,8 @@ error_exit:
 	eo = errno;
 	if (ctx)
 		ntfs_attr_put_search_ctx(ctx);
-	free(m);
-	free(m2);
+	ntfs_free(m);
+	ntfs_free(m2);
 	__ntfs_volume_release(vol);
 	errno = eo;
 	return NULL;
@@ -1530,8 +1543,8 @@ static int ntfs_mntent_check(const char *file, unsigned long *mnt_flags)
 		*mnt_flags |= NTFS_MF_READONLY;
 #endif
 exit:
-	free(real_file);
-	free(real_fsname);
+	ntfs_free(real_file);
+	ntfs_free(real_fsname);
 	if (err) {
 		errno = err;
 		return -1;
@@ -1581,9 +1594,9 @@ static int ntfs_mntent_check(const char *file, unsigned long *mnt_flags)
 	}
 	fclose(f);
 exit:
-	free(mnt);
-	free(real_file);
-	free(real_fsname);
+	ntfs_free(mnt);
+	ntfs_free(real_file);
+	ntfs_free(real_fsname);
 	if (err) {
 		errno = err;
 		return -1;
@@ -2001,7 +2014,7 @@ int ntfs_volume_rename(ntfs_volume *vol, const ntfschar *label, int label_len)
 
 	old_vol_name = vol->vol_name;
 	vol->vol_name = new_vol_name;
-	free(old_vol_name);
+	ntfs_free(old_vol_name);
 
 	err = 0;
 err_out:

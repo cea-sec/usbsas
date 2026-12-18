@@ -9,19 +9,19 @@ next call), leaked g_upcaseinfo and kept stale sizes and counters.
  1 file changed, 17 insertions(+)
 
 diff --git a/mkntfs.c b/mkntfs.c
-index ca79971..87350f4 100644
+index 911ff1b..0bffa8b 100644
 --- a/mkntfs.c
 +++ b/mkntfs.c
-@@ -3164,6 +3164,7 @@ static void mkntfs_cleanup(void)
- 	free(g_rl_mft);		g_rl_mft	= NULL;
- 	free(g_rl_mft_bmp);	g_rl_mft_bmp	= NULL;
- 	free(g_rl_mftmirr);	g_rl_mftmirr	= NULL;
-+	free(g_upcaseinfo);	g_upcaseinfo	= NULL;
+@@ -3191,6 +3191,7 @@ static void mkntfs_cleanup(void)
+ 	ntfs_free(g_rl_mft);            g_rl_mft        = NULL;
+ 	ntfs_free(g_rl_mft_bmp);        g_rl_mft_bmp    = NULL;
+ 	ntfs_free(g_rl_mftmirr);        g_rl_mftmirr    = NULL;
++	ntfs_free(g_upcaseinfo);        g_upcaseinfo    = NULL;
  
  	p = g_allocation;
  	while (p) {
-@@ -3171,6 +3172,22 @@ static void mkntfs_cleanup(void)
- 		free(p);
+@@ -3198,6 +3199,22 @@ static void mkntfs_cleanup(void)
+ 		ntfs_free(p);
  		p = q;
  	}
 +	g_allocation = NULL;

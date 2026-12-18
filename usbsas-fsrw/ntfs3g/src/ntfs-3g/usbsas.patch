@@ -1,39 +1,23 @@
 Subject: [PATCH] usbsas
 
 ---
- ea.c        |   2 +-
- mft.c       |   6 +-
- mkntfs.c    | 476 +++++++---------------------------------------------
- mkntfs.h    |  30 ++++
- object_id.c |   2 +-
- reparse.c   |   2 +-
- security.c  |   2 +-
- unix_io.c   | 163 ++----------------
- unix_io.h   |   8 +
- volume.c    |   4 +-
- volume.h    |   9 +-
- 11 files changed, 123 insertions(+), 581 deletions(-)
+ mft.c      |   6 +-
+ mkntfs.c   | 476 +++++++----------------------------------------------
+ mkntfs.h   |  30 ++++
+ security.c |   2 +-
+ unix_io.c  | 163 ++----------------
+ unix_io.h  |   8 +
+ volume.c   |   4 +-
+ volume.h   |   9 +-
+ 8 files changed, 120 insertions(+), 578 deletions(-)
  create mode 100644 mkntfs.h
  create mode 100644 unix_io.h
 
-diff --git a/ea.c b/ea.c
-index 05daa53..53721f6 100644
---- a/ea.c
-+++ b/ea.c
-@@ -74,7 +74,7 @@ static const char lxmod[] = "$LXMOD";
- 
- static int ntfs_need_ea(ntfs_inode *ni, ATTR_TYPES type, int size, int flags)
- {
--	u8 dummy;
-+	u8 dummy = 0;
- 	int res;
- 
- 	res = 0;
 diff --git a/mft.c b/mft.c
-index cd2b415..657408d 100644
+index 7281da7..b41378d 100644
 --- a/mft.c
 +++ b/mft.c
-@@ -1928,9 +1928,9 @@ found_free_rec:
+@@ -1935,9 +1935,9 @@ found_free_rec:
  	/* Initialize time, allocated and data size in ntfs_inode struct. */
  	ni->data_size = ni->allocated_size = 0;
  	ni->flags = const_cpu_to_le32(0);
@@ -47,10 +31,10 @@ index cd2b415..657408d 100644
  	if (!base_ni)
  		vol->mft_data_pos = bit + 1;
 diff --git a/mkntfs.c b/mkntfs.c
-index eb4363c..ca79971 100644
+index 6c6adc6..911ff1b 100644
 --- a/mkntfs.c
 +++ b/mkntfs.c
-@@ -130,7 +130,6 @@
+@@ -133,7 +133,6 @@
  #include "mft.h"
  #include "mst.h"
  #include "runlist.h"
@@ -58,7 +42,7 @@ index eb4363c..ca79971 100644
  #include "ntfstime.h"
  #include "sd.h"
  #include "boot.h"
-@@ -140,6 +139,7 @@
+@@ -143,6 +142,7 @@
  #include "support.h"
  #include "unistr.h"
  #include "misc.h"
@@ -66,7 +50,7 @@ index eb4363c..ca79971 100644
  
  #if defined(__sun) && defined (__SVR4)
  #undef basename
-@@ -157,8 +157,6 @@ switch if you want to be able to build the NTFS utilities."
+@@ -160,8 +160,6 @@ switch if you want to be able to build the NTFS utilities."
  /* Page size on ia32. Can change to 8192 on Alpha. */
  #define NTFS_PAGE_SIZE	4096
  
@@ -75,7 +59,7 @@ index eb4363c..ca79971 100644
  struct BITMAP_ALLOCATION {
  	struct BITMAP_ALLOCATION *next;
  	LCN	lcn;		/* first allocated cluster */
-@@ -206,92 +204,58 @@ static long long	  *g_bad_blocks		  = NULL;	/* Array of bad clusters */
+@@ -209,92 +207,58 @@ static long long	  *g_bad_blocks		  = NULL;	/* Array of bad clusters */
  
  static struct BITMAP_ALLOCATION *g_allocation	  = NULL;	/* Head of cluster allocations */
  
@@ -183,7 +167,7 @@ index eb4363c..ca79971 100644
 +				memcpy(*outs, tmpstr,
 +					sizeof(ntfschar)*(tmpstr_len + 1));
 +			}
-
+ 
 -/**
 - * mkntfs_version
 - */
@@ -212,7 +196,7 @@ index eb4363c..ca79971 100644
  /*
   *  crc64, adapted from http://rpm5.org/docs/api/digest_8c-source.html
   * ECMA-182 polynomial, see
-@@ -514,258 +478,6 @@ static void bitmap_build(u8 *buf, LCN lcn, s64 length)
+@@ -517,258 +481,6 @@ static void bitmap_build(u8 *buf, LCN lcn, s64 length)
  	}
  }
  
@@ -471,7 +455,7 @@ index eb4363c..ca79971 100644
  
  /**
   * mkntfs_time
-@@ -3465,18 +3177,16 @@ static void mkntfs_cleanup(void)
+@@ -3492,18 +3204,16 @@ static void mkntfs_cleanup(void)
  /**
   * mkntfs_open_partition -
   */
@@ -492,7 +476,7 @@ index eb4363c..ca79971 100644
  	if (!vol->dev) {
  		ntfs_log_perror("Could not create device");
  		goto done;
-@@ -3496,61 +3206,7 @@ static BOOL mkntfs_open_partition(ntfs_volume *vol)
+@@ -3523,61 +3233,7 @@ static BOOL mkntfs_open_partition(ntfs_volume *vol)
  			ntfs_log_perror("Could not open %s", vol->dev->d_name);
  		goto done;
  	}
@@ -554,7 +538,7 @@ index eb4363c..ca79971 100644
  	result = TRUE;
  done:
  	return result;
-@@ -4974,7 +4630,7 @@ static BOOL mkntfs_create_root_structures(void)
+@@ -5001,7 +4657,7 @@ static BOOL mkntfs_create_root_structures(void)
  /**
   * mkntfs_redirect
   */
@@ -563,7 +547,7 @@ index eb4363c..ca79971 100644
  {
  	u64 upcase_crc;
  	int result = 1;
-@@ -4984,6 +4640,14 @@ static int mkntfs_redirect(struct mkntfs_options *opts2)
+@@ -5011,6 +4667,14 @@ static int mkntfs_redirect(struct mkntfs_options *opts2)
  	MFT_RECORD *m;
  	int i, err;
  
@@ -578,7 +562,7 @@ index eb4363c..ca79971 100644
  	if (!opts2) {
  		ntfs_log_error("Internal error: invalid parameters to mkntfs_options.\n");
  		goto done;
-@@ -5033,7 +4697,7 @@ static int mkntfs_redirect(struct mkntfs_options *opts2)
+@@ -5066,7 +4730,7 @@ static int mkntfs_redirect(struct mkntfs_options *opts2)
  			sizeof(attrdef_ntfs3x_array));
  	g_vol->attrdef_len = sizeof(attrdef_ntfs3x_array);
  	/* Open the partition. */
@@ -587,7 +571,7 @@ index eb4363c..ca79971 100644
  		goto done;
  	/*
  	 * Decide on the sector size, cluster size, mft record and index record
-@@ -5177,29 +4841,3 @@ done:
+@@ -5210,29 +4874,3 @@ done:
  	return result;
  }
  
@@ -653,37 +637,11 @@ index 0000000..a2f1d93
 +extern int mkntfs(struct mkntfs_options *opts2, void *priv_data);
 +
 +#endif /* defined _NTFS_MKNTFS_H */
-diff --git a/object_id.c b/object_id.c
-index 090070f..0074a25 100644
---- a/object_id.c
-+++ b/object_id.c
-@@ -386,7 +386,7 @@ static int update_object_id(ntfs_inode *ni, ntfs_index_context *xo,
- static int add_object_id(ntfs_inode *ni, int flags)
- {
- 	int res;
--	u8 dummy;
-+	u8 dummy = 0;
- 
- 	res = -1; /* default return */
- 	if (!ntfs_attr_exist(ni,AT_OBJECT_ID, AT_UNNAMED,0)) {
-diff --git a/reparse.c b/reparse.c
-index 54858ca..ff05413 100644
---- a/reparse.c
-+++ b/reparse.c
-@@ -1200,7 +1200,7 @@ int ntfs_set_ntfs_reparse_data(ntfs_inode *ni,
- 			const char *value, size_t size, int flags)
- {
- 	int res;
--	u8 dummy;
-+	u8 dummy = 0;
- 	ntfs_inode *xrni;
- 	ntfs_index_context *xr;
- 
 diff --git a/security.c b/security.c
-index 67d3d53..1049d65 100644
+index b1aa9fa..e9d7b46 100644
 --- a/security.c
 +++ b/security.c
-@@ -5369,7 +5369,7 @@ struct SECURITY_API *ntfs_initialize_file_security(const char *device,
+@@ -5442,7 +5442,7 @@ struct SECURITY_API *ntfs_initialize_file_security(const char *device,
  	scapi = (struct SECURITY_API*)NULL;
  	mnt = ntfs_check_if_mounted(device, &mntflag);
  	if (!mnt && !(mntflag & NTFS_MF_MOUNTED) && !getuid()) {
@@ -693,7 +651,7 @@ index 67d3d53..1049d65 100644
  			scapi = (struct SECURITY_API*)
  				ntfs_malloc(sizeof(struct SECURITY_API));
 diff --git a/unix_io.c b/unix_io.c
-index 5495a6a..982276b 100644
+index 3a39537..982276b 100644
 --- a/unix_io.c
 +++ b/unix_io.c
 @@ -63,6 +63,7 @@
@@ -812,7 +770,7 @@ index 5495a6a..982276b 100644
 -	NDevSetOpen(dev);
  	return 0;
 -err_out:
--	free(dev->d_private);
+-	ntfs_free(dev->d_private);
 -	dev->d_private = NULL;
 -	errno = err;
 -	return -1;
@@ -847,7 +805,7 @@ index 5495a6a..982276b 100644
 -		return -1;
 -	}
 -	NDevClearOpen(dev);
--	free(dev->d_private);
+-	ntfs_free(dev->d_private);
 -	dev->d_private = NULL;
  	return 0;
  }
@@ -963,10 +921,10 @@ index 0000000..de7e7c7
 +
 +#endif /* UNIX_IO_H */
 diff --git a/volume.c b/volume.c
-index a6d467b..f675102 100644
+index c1c6812..f7208df 100644
 --- a/volume.c
 +++ b/volume.c
-@@ -1412,14 +1412,14 @@ int ntfs_set_ignore_case(ntfs_volume *vol)
+@@ -1425,14 +1425,14 @@ int ntfs_set_ignore_case(ntfs_volume *vol)
   * soon as the function returns.
   */
  ntfs_volume *ntfs_mount(const char *name __attribute__((unused)),

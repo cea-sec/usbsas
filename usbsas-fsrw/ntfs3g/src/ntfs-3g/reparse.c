@@ -151,6 +151,7 @@ static u64 ntfs_fix_file_name(ntfs_inode *dir_ni, ntfschar *uname,
 	if (icx) {
 		if (uname_len > NTFS_MAX_NAME_LEN)
 			uname_len = NTFS_MAX_NAME_LEN;
+		memset(&find.attr, 0, sizeof(find.attr));
 		find.attr.file_name_length = uname_len;
 		for (i=0; i<uname_len; i++) {
 			cpuchar = le16_to_cpu(uname[i]);
@@ -188,6 +189,13 @@ static u64 ntfs_fix_file_name(ntfs_inode *dir_ni, ntfschar *uname,
 				IGNORE_CASE,
 				vol->upcase, vol->upcase_len))
 					lkup = 0;
+				/*
+				 * A name equal ignoring case has the same
+				 * length, and only that many characters can
+				 * be copied back to the original name.
+				 */
+			if (found->file_name_length != uname_len)
+				lkup = -1;
 			if (!lkup) {
 				/*
 				 * name found :
@@ -273,7 +281,7 @@ static char *search_absolute(ntfs_volume *vol, ntfschar *path,
 		|| (ni->flags & FILE_ATTR_REPARSE_POINT)))
 		if (ntfs_ucstombs(path, count, &target, 0) < 0) {
 			if (target) {
-				free(target);
+				ntfs_free(target);
 				target = (char*)NULL;
 			}
 		}
@@ -384,7 +392,7 @@ static char *search_relative(ntfs_inode *ni, ntfschar *path, int count)
 	}
 
 	if (ok && (ntfs_ucstombs(path, count, &target, 0) < 0)) {
-		free(target); // needed ?
+		ntfs_free(target); // needed ?
 		target = (char*)NULL;
 	}
 	return (target);
@@ -428,7 +436,7 @@ static int ntfs_drive_letter(ntfs_volume *vol, ntfschar letter)
 			}
 	}
 	if (drive)
-		free(drive);
+		ntfs_free(drive);
 	return (ret);
 }
 
@@ -602,7 +610,7 @@ static char *ntfs_get_fulllink(ntfs_volume *vol, ntfschar *junction,
 			 * try to interpret as a target on the same volume
 			 */
 	if ((kind == DIR_JUNCTION)
-	    && (count >= 7)
+	    && (count > 7)
 	    && junction[7]
 	    && !ntfs_drive_letter(vol, junction[4])) {
 		target = search_absolute(vol,&junction[7],count - 7, isdir);
@@ -614,7 +622,7 @@ static char *ntfs_get_fulllink(ntfs_volume *vol, ntfschar *junction,
 				strcat(fulltarget,"/");
 				strcat(fulltarget,target);
 			}
-			free(target);
+			ntfs_free(target);
 		}
 	}
 			/*
@@ -648,7 +656,7 @@ static char *ntfs_get_fulllink(ntfs_volume *vol, ntfschar *junction,
 			}
 		}
 		if (target)
-			free(target);
+			ntfs_free(target);
 	}
 	return (fulltarget);
 }
@@ -692,7 +700,7 @@ char *ntfs_get_abslink(ntfs_volume *vol, ntfschar *junction, int count,
 			/*
 			 * For an absolute path we want an initial \
 			 */
-		if ((count >= 0)
+		if ((count >= 1)
 		    && (junction[0] == const_cpu_to_le16('\\')))
 			kind = ABS_PATH;
 		else
@@ -704,7 +712,7 @@ char *ntfs_get_abslink(ntfs_volume *vol, ntfschar *junction, int count,
 			 * Do the same for an abs path with no drive letter.
 			 */
 	if (((kind == FULL_PATH)
-	    && (count >= 3)
+	    && (count > 3)
 	    && junction[3]
 	    && !ntfs_drive_letter(vol, junction[0]))
 	    || (kind == ABS_PATH)) {
@@ -723,7 +731,7 @@ char *ntfs_get_abslink(ntfs_volume *vol, ntfschar *junction, int count,
 				strcat(fulltarget,"/");
 				strcat(fulltarget,target);
 			}
-			free(target);
+			ntfs_free(target);
 		}
 	}
 			/*
@@ -755,7 +763,7 @@ char *ntfs_get_abslink(ntfs_volume *vol, ntfschar *junction, int count,
 			}
 		}
 		if (target)
-			free(target);
+			ntfs_free(target);
 	}
 	return (fulltarget);
 }
@@ -833,19 +841,23 @@ char *ntfs_make_symlink(ntfs_inode *ni, const char *mnt_point)
 						reparse_attr->reparse_data;
 			offs = le16_to_cpu(symlink_data->subst_name_offset);
 			lth = le16_to_cpu(symlink_data->subst_name_length);
+			if (lth < 2)
+				break;
 			p = (ntfschar*)&symlink_data->path_buffer[offs];
 				/*
 				 * Predetermine the kind of target,
-				 * the called function has to make a full check
+				 * the called function has to make a full check.
 				 */
 			if (*p++ == const_cpu_to_le16('\\')) {
-				if ((*p == const_cpu_to_le16('?'))
-				    || (*p == const_cpu_to_le16('\\')))
+				if ((lth >= 4)
+				    && ((*p == const_cpu_to_le16('?'))
+					|| (*p == const_cpu_to_le16('\\'))))
 					kind = FULL_TARGET;
 				else
 					kind = ABS_TARGET;
 			} else
-				if (*p == const_cpu_to_le16(':'))
+				if ((lth >= 4)
+				    && (*p == const_cpu_to_le16(':')))
 					kind = ABS_TARGET;
 				else
 					kind = REL_TARGET;
@@ -900,7 +912,7 @@ char *ntfs_make_symlink(ntfs_inode *ni, const char *mnt_point)
 			}
 			break;
 		}
-		free(reparse_attr);
+		ntfs_free(reparse_attr);
 	}
 	if (bad)
 		errno = EOPNOTSUPP;
@@ -924,7 +936,8 @@ BOOL ntfs_possible_symlink(ntfs_inode *ni)
 	possible = FALSE;
 	reparse_attr = (REPARSE_POINT*)ntfs_attr_readall(ni,
 			AT_REPARSE_POINT,(ntfschar*)NULL, 0, &attr_size);
-	if (reparse_attr && attr_size) {
+	if (reparse_attr
+	    && (attr_size >= (s64)sizeof(REPARSE_POINT))) {
 		switch (reparse_attr->reparse_tag) {
 		case IO_REPARSE_TAG_MOUNT_POINT :
 		case IO_REPARSE_TAG_SYMLINK :
@@ -932,8 +945,8 @@ BOOL ntfs_possible_symlink(ntfs_inode *ni)
 			possible = TRUE;
 		default : ;
 		}
-		free(reparse_attr);
 	}
+	ntfs_free(reparse_attr);
 	return (possible);
 }
 
@@ -994,7 +1007,12 @@ static int remove_reparse_index(ntfs_attr *na, ntfs_index_context *xr,
 	le16 seqn;
 	int ret;
 
-	ret = na->data_size;
+	if (na->data_size > INT_MAX) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	ret = (int)na->data_size;
 	if (ret) {
 			/* read the existing reparse_tag */
 		size = ntfs_attr_pread(na, 0, 4, preparse_tag);
@@ -1180,7 +1198,7 @@ int ntfs_get_ntfs_reparse_data(ntfs_inode *ni, char *value, size_t size)
 					else
 						errno = EINVAL;
 				}
-				free(reparse_attr);
+				ntfs_free(reparse_attr);
 			}
 		} else
 			errno = ENODATA;
@@ -1199,8 +1217,9 @@ int ntfs_get_ntfs_reparse_data(ntfs_inode *ni, char *value, size_t size)
 int ntfs_set_ntfs_reparse_data(ntfs_inode *ni,
 			const char *value, size_t size, int flags)
 {
+	static const u8 dummy = 0;
+
 	int res;
-	u8 dummy = 0;
 	ntfs_inode *xrni;
 	ntfs_index_context *xr;
 
@@ -1358,7 +1377,7 @@ int ntfs_reparse_set_wsl_symlink(ntfs_inode *ni,
 	len = ntfs_ucstombs(target, target_len, &utarget, 0);
 	if (len > 0) {
 		reparse_len = sizeof(REPARSE_POINT) + sizeof(data->type) + len;
-		reparse = (REPARSE_POINT*)malloc(reparse_len);
+		reparse = (REPARSE_POINT*)ntfs_malloc(reparse_len);
 		if (reparse) {
 			data = (struct WSL_LINK_REPARSE_DATA*)
 					reparse->reparse_data;
@@ -1370,10 +1389,10 @@ int ntfs_reparse_set_wsl_symlink(ntfs_inode *ni,
 			memcpy(data->link, utarget, len);
 			res = ntfs_set_ntfs_reparse_data(ni,
 				(char*)reparse, reparse_len, 0);
-			free(reparse);
+			ntfs_free(reparse);
 		}
 	}
-	free(utarget);
+	ntfs_free(utarget);
 	return (res);
 }
 
@@ -1412,14 +1431,14 @@ int ntfs_reparse_set_wsl_not_symlink(ntfs_inode *ni, mode_t mode)
 	}
 	if (len >= 0) {
 		reparse_len = sizeof(REPARSE_POINT) + len;
-		reparse = (REPARSE_POINT*)malloc(reparse_len);
+		reparse = (REPARSE_POINT*)ntfs_malloc(reparse_len);
 		if (reparse) {
 			reparse->reparse_tag = reparse_tag;
 			reparse->reparse_data_length = cpu_to_le16(len);
 			reparse->reserved = const_cpu_to_le16(0);
 			res = ntfs_set_ntfs_reparse_data(ni,
 				(char*)reparse, reparse_len, 0);
-			free(reparse);
+			ntfs_free(reparse);
 		}
 	}
 	return (res);
@@ -1445,7 +1464,7 @@ REPARSE_POINT *ntfs_get_reparse_point(ntfs_inode *ni)
 			AT_REPARSE_POINT,(ntfschar*)NULL, 0, &attr_size);
 		if (reparse_attr
 		    && !valid_reparse_data(ni, reparse_attr, attr_size)) {
-			free(reparse_attr);
+			ntfs_free(reparse_attr);
 			reparse_attr = (REPARSE_POINT*)NULL;
 			errno = EINVAL;
 		}
