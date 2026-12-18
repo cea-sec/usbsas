@@ -6082,6 +6082,7 @@ dependencies = [
  "byteorder",
  "flate2",
  "log",
+ "tempfile",
  "thiserror 2.0.21",
  "usbsas-comm",
  "usbsas-fsrw",

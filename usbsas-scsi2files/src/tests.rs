@@ -1,15 +1,15 @@
 //! Unit tests: the process runs in a thread (from `ChildStarted`, the `Init`
 //! state would spawn dev2scsi and sandbox the test) and is driven over pipes
 //! as usbsas does. dev2scsi is faked by a thread serving `mock_in_dev.img` of
-//! the integration tests (MBR with NTFS, FAT12 and ext4 partitions), which can
-//! misbehave.
+//! the integration tests (MBR with NTFS, FAT12 and ext4 partitions), or a
+//! sparse file, possibly far into a larger device, and can misbehave.
 
 use super::*;
 use flate2::bufread::GzDecoder;
 use std::{
     fs::File,
-    io::{self, BufReader, Read},
-    os::fd::OwnedFd,
+    io::{self, BufReader, Read, Write},
+    os::{fd::OwnedFd, unix::fs::FileExt},
     sync::{Mutex, OnceLock, mpsc},
     thread::{self, JoinHandle},
     time::Duration,
@@ -61,10 +61,40 @@ fn mock_partitions() -> Vec<PartitionInfo> {
 
 // Fake dev2scsi
 
+/// Content of the fake device.
+#[derive(Clone)]
+enum Image {
+    Mem(&'static [u8]),
+    File(Arc<File>),
+}
+
+impl Image {
+    fn len(&self) -> u64 {
+        match self {
+            Image::Mem(data) => data.len() as u64,
+            Image::File(file) => file.metadata().unwrap().len(),
+        }
+    }
+
+    /// Bytes at `pos`, zeroes past the end.
+    fn read_at(&self, pos: u64, buf: &mut [u8]) {
+        let start = pos.min(self.len());
+        let len = (self.len() - start).min(buf.len() as u64) as usize;
+        match self {
+            Image::Mem(data) => {
+                buf[..len].copy_from_slice(&data[start as usize..start as usize + len]);
+            }
+            Image::File(file) => file.read_exact_at(&mut buf[..len], start).unwrap(),
+        }
+    }
+}
+
 /// How the fake dev2scsi behaves.
 #[derive(Clone)]
 struct Dev {
-    image: &'static [u8],
+    image: Image,
+    /// Byte position of `image` on the device, which is zeroes elsewhere
+    image_at: u64,
     block_size: u64,
     dev_size: u64,
     /// Error answered when unlocked
@@ -78,7 +108,8 @@ impl Default for Dev {
     fn default() -> Self {
         let image = mock_in_dev();
         Dev {
-            image,
+            image: Image::Mem(image),
+            image_at: 0,
             block_size: SECTOR,
             dev_size: image.len() as u64,
             open_error: None,
@@ -149,10 +180,17 @@ fn fake_dev2scsi(mut rp: ComRpScsi, dev: Dev, log: Log) {
                     .checked_mul(dev.block_size)
                     .zip(req.count.checked_mul(dev.block_size))
                     .and_then(|(start, len)| Some((start, start.checked_add(len)?)))
-                    .filter(|(_, end)| *end <= dev.image.len() as u64);
+                    .filter(|(_, end)| *end <= dev.dev_size);
                 match range {
                     Some((start, end)) => {
-                        let mut data = dev.image[start as usize..end as usize].to_vec();
+                        let mut data = vec![0; (end - start) as usize];
+                        if let Some(pos) = start.checked_sub(dev.image_at) {
+                            dev.image.read_at(pos, &mut data);
+                        } else if let Some(skip) = dev.image_at.checked_sub(start)
+                            && skip < data.len() as u64
+                        {
+                            dev.image.read_at(0, &mut data[skip as usize..]);
+                        }
                         data.resize(data.len().saturating_add_signed(dev.read_delta), 0);
                         rp.readsectors(proto::scsi::ResponseReadSectors { data })
                             .unwrap();
@@ -546,6 +584,16 @@ fn open_partition_outside_device() {
     running.end();
 }
 
+/// `(offset, count)` of the reads in a log of the fake dev2scsi.
+fn reads(log: &[String]) -> Vec<(u64, u64)> {
+    log.iter()
+        .filter_map(|entry| {
+            let mut words = entry.strip_prefix("read ")?.split(' ');
+            Some((words.next()?.parse().ok()?, words.next()?.parse().ok()?))
+        })
+        .collect()
+}
+
 #[test]
 fn file_system_larger_than_partition() {
     // The 8MiB FAT file system in a 1MiB partition: nothing is read past the
@@ -565,14 +613,7 @@ fn file_system_larger_than_partition() {
             }
         }
     }
-    let log = running.end();
-    let reads: Vec<(u64, u64)> = log
-        .iter()
-        .filter_map(|entry| {
-            let mut words = entry.strip_prefix("read ")?.split(' ');
-            Some((words.next()?.parse().ok()?, words.next()?.parse().ok()?))
-        })
-        .collect();
+    let reads = reads(&running.end());
     assert!(!reads.is_empty());
     for (offset, count) in reads {
         assert!(
@@ -639,6 +680,98 @@ fn same_files_on_all_partitions() {
     }
     assert_eq!(contents[0], contents[1]);
     assert_eq!(contents[0], contents[2]);
+}
+
+#[test]
+fn partitions_beyond_32_bit_lba() {
+    // mock_in_dev.img 2.5 TiB into a 3 TiB device: its partitions start past
+    // sector 2^32
+    let image_at: u64 = 5 << 39;
+    let shift = image_at / SECTOR;
+    let partitions = mock_partitions()
+        .into_iter()
+        .map(|part| PartitionInfo {
+            start: part.start + shift,
+            ..part
+        })
+        .collect();
+    let dev = Dev {
+        image_at,
+        dev_size: 3 << 40,
+        partitions: Ok(partitions),
+        ..Dev::default()
+    };
+    for index in 0..3 {
+        let mut near = Running::partition(index);
+        let mut far = Running::opened(dev.clone());
+        far.partitions().unwrap();
+        far.openpartition(index).unwrap();
+        assert_eq!(
+            names(&far.readdir("/").unwrap()),
+            names(&near.readdir("/").unwrap()),
+            "{index}"
+        );
+        for file in FILES {
+            let size = near.getattr(file).unwrap().size;
+            assert_eq!(far.getattr(file).unwrap().size, size, "{index}: {file}");
+            assert!(
+                far.readfile(file, 0, size).unwrap() == near.readfile(file, 0, size).unwrap(),
+                "{index}: {file}"
+            );
+        }
+        near.end();
+        let reads = reads(&far.end());
+        assert!(!reads.is_empty());
+        for (offset, count) in reads {
+            assert!(
+                offset >= shift,
+                "{index}: read of {count} sectors at {offset}"
+            );
+        }
+    }
+}
+
+#[test]
+fn exfat_beyond_32_bit_lba() {
+    // exFAT partition of more than 2^32 sectors (2 TiB), in a sparse file
+    use usbsas_fsrw::{FSWrite, ff::ExFatFsWriter};
+    let sectors: u64 = (1 << 32) + (1 << 21);
+    let file = tempfile::tempfile().unwrap();
+    file.set_len(sectors * SECTOR).unwrap();
+    let mut fs = ExFatFsWriter::mkfs(
+        file,
+        SECTOR,
+        sectors,
+        Some(usbsas_proto::common::FsType::Exfat),
+    )
+    .unwrap();
+    fs.newdir("/dir", 0).unwrap();
+    fs.newfile("/dir/far.txt", 0)
+        .unwrap()
+        .write_all(b"far away")
+        .unwrap();
+    let file = Box::new(fs).unmount_fs().unwrap();
+
+    let start = 2048;
+    let mut running = Running::opened(Dev {
+        image: Image::File(Arc::new(file)),
+        image_at: start * SECTOR,
+        dev_size: (start + sectors) * SECTOR,
+        partitions: Ok(vec![PartitionInfo {
+            ptype: 0x7,
+            start,
+            size: sectors * SECTOR,
+            name_str: "Unknown".into(),
+            type_str: "EXFAT".into(),
+        }]),
+        ..Dev::default()
+    });
+    running.partitions().unwrap();
+    running.openpartition(0).unwrap();
+    assert_eq!(names(&running.readdir("/").unwrap()), ["/dir"]);
+    assert_eq!(running.getattr("/dir/far.txt").unwrap().size, 8);
+    assert_eq!(running.readfile("/dir/far.txt", 0, 8).unwrap(), b"far away");
+    running.end();
 }
 
 #[test]
