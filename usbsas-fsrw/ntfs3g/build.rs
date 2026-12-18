@@ -49,6 +49,8 @@ fn main() {
         .flag("-Wno-unused-parameter")
         .flag("-Wno-address-of-packed-member")
         .flag("-Wno-unused-but-set-variable")
+        .flag("-Wno-sign-compare")
+        .flag("-Wno-gnu-variable-sized-type-not-at-end")
         .flag("-O2")
         .flag("-D_FORTIFY_SOURCE=2")
         .flag("-fPIC")

@@ -116,13 +116,19 @@ static int ntfs_bitmap_set_bits_in_run(ntfs_attr *na, s64 start_bit,
 				       s64 count, int value)
 {
 	s64 bufsize, br;
+	s64 lastbyte_pos;
+	s64 tmp;
 	u8 *buf, *lastbyte_buf;
-	int bit, firstbyte, lastbyte, lastbyte_pos, tmp, ret = -1;
+	int bit;
+	int firstbyte;
+	int lastbyte;
+	int ret = -1;
 
-	if (!na || start_bit < 0 || count < 0) {
+	if (!na || start_bit < 0 || count < 0 || (start_bit > (na->data_size << 3))
+			|| (count > ((na->data_size << 3) - start_bit))) {
 		errno = EINVAL;
-		ntfs_log_perror("%s: Invalid argument (%p, %lld, %lld)",
-			__FUNCTION__, na, (long long)start_bit, (long long)count);
+		ntfs_log_perror("%s: Invalid argument (%lld, %lld)", __FUNCTION__,
+			(long long)start_bit, (long long)count);
 		return -1;
 	}
 
@@ -250,7 +256,7 @@ static int ntfs_bitmap_set_bits_in_run(ntfs_attr *na, s64 start_bit,
 	ret = 0;
 	
 free_err_out:
-	free(buf);
+	ntfs_free(buf);
 	return ret;
 }
 

@@ -69,7 +69,8 @@ typedef enum {			/* ways of processing holes when expanding */
  * struct ntfs_attr_search_ctx - search context used in attribute search functions
  * @mrec:	buffer containing mft record to search
  * @attr:	attribute record in @mrec where to begin/continue search
- * @is_first:	if true lookup_attr() begins search with @attr, else after @attr
+ * @is_first:	if true ntfs_attr_lookup() begins search with @attr, else after
+ *		@attr
  *
  * Structure must be initialized to zero before the first call to one of the
  * attribute search functions. Initialize @mrec to point to the mft record to
@@ -164,7 +165,7 @@ static __inline__ int ntfs_attrs_walk(ntfs_attr_search_ctx *ctx)
  * know you shouldn't be using this structure.
  *
  * If you want to work on a resident attribute or on a specific attribute
- * extent, you should use ntfs_lookup_attr() to retrieve the attribute (extent)
+ * extent, you should use ntfs_attr_lookup() to retrieve the attribute (extent)
  * record, edit that, and then write back the mft record (or set the
  * corresponding ntfs inode dirty for delayed write back).
  *

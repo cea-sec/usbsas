@@ -95,7 +95,7 @@ int ntfs_get_efs_info(ntfs_inode *ni, char *value, size_t size)
 				free (efs_info);
 			} else {
 				if (efs_info) {
-					free(efs_info);
+					ntfs_free(efs_info);
 					ntfs_log_error("Bad efs_info for inode %lld\n",
 						(long long)ni->mft_no);
 				} else {
