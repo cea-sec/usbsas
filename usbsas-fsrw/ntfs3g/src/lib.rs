@@ -110,6 +110,12 @@ impl Inode {
         }
     }
 
+    fn is_dir(&self) -> bool {
+        // MFT record flags are little endian
+        let flags = u16::from_le(unsafe { (*(*self.0).mrec).flags });
+        flags & n3g_c::MFT_RECORD_FLAGS_MFT_RECORD_IS_DIRECTORY != 0
+    }
+
     /// Close and report errors (the inode is written back on close).
     fn close(self) -> Result<()> {
         if unsafe { n3g_c::ntfs_inode_close(self.into_raw()) } != 0 {
@@ -309,11 +315,25 @@ impl<T: Read + Write + Seek> Ntfs3g<T> {
         })
     }
 
-    /// Create a directory, its parent must exist.
+    /// Create a directory, its parent must exist. Ok if it already exists.
     pub fn new_dir(&mut self, path: &str, timestamp: i64) -> Result<()> {
         let mut dir_ni = match self.create(path, n3g_c::S_IFDIR) {
             Ok(dir_ni) => dir_ni,
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => return Ok(()),
+            // Check that it does exist (and is a directory): ntfs_create()
+            // can fail with EEXIST for a name that doesn't exist (seen when
+            // the volume is full).
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                return match self.inode_from_path(path) {
+                    Ok(ni) if ni.is_dir() => Ok(()),
+                    Ok(_) => Err(Error::new(
+                        ErrorKind::AlreadyExists,
+                        format!("ntfs3g {path:?} exists and isn't a directory"),
+                    )),
+                    Err(_) => Err(Error::other(format!(
+                        "ntfs3g couldn't create {path:?} ({err}) and it doesn't exist"
+                    ))),
+                };
+            }
             Err(err) => return Err(err),
         };
         dir_ni.set_times(timestamp);
@@ -477,6 +497,24 @@ mod tests {
         fs.remove_file("/tmp").unwrap();
         let disk = fs.into_inner().unwrap();
         assert_eq!(disk.get_ref().len(), (SS * COUNT) as usize);
+    }
+
+    /// new_dir() is Ok over a directory, not over a file.
+    #[test]
+    fn new_dir_exists() {
+        let mut fs = Ntfs3g::mkntfs(new_disk(), SS, COUNT).unwrap();
+        fs.new_dir("/dir", 0).unwrap();
+        fs.new_dir("/dir", 0).unwrap();
+        fs.new_file("/file", 0).unwrap();
+        assert_eq!(
+            fs.new_dir("/file", 0).err().unwrap().kind(),
+            ErrorKind::AlreadyExists
+        );
+        // names are case sensitive
+        fs.new_dir("/DIR", 0).unwrap();
+        fs.new_file("/dir/in_dir", 0).unwrap();
+        fs.new_file("/DIR/in_dir", 0).unwrap();
+        fs.into_inner().unwrap();
     }
 
     #[test]
