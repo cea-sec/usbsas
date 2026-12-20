@@ -1,13 +1,36 @@
 # usbsas-fsrw fuzzing
 
-Fuzz targets of the file system readers, with
-[cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer). Each
-target mounts the input as a file system and walks it like usbsas does: list
-every directory, stat every entry, read every regular file (see `src/lib.rs`).
+Fuzz targets of usbsas-fsrw, with
+[cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer).
 
-| target | reader |
-|--------|--------|
-| `ext4` | `ext4fs::Ext4` (ext4-view) |
+Reader targets mount the input as a file system and walk it like usbsas does:
+list every directory, stat every entry, read every regular file (see
+`src/lib.rs`).
+
+Writer targets create a new file system, then directories and files like
+usbsas-files2fs does, from names, timestamps and contents chosen by the
+fuzzer (they come from the source device). The result is read back and must
+contain exactly what was successfully written.
+
+| target   | kind   | code |
+|----------|--------|------|
+| `ext4`   | reader | `ext4fs::Ext4` (ext4-view) |
+| `ntfs3g` | writer | `ntfs::NTFS3G` (ntfs-3g, C), checked with `ntfs::NTFS` |
+
+Besides single directories and files, `ntfs3g` creates names differing only by
+case (non-ASCII and outside the BMP included), thousands of entries in a
+directory (index B+tree splits) and fragmented files on nearly full volumes
+(see `src/ntfs3g.rs`).
+
+## Tests
+
+The writer targets have tests checking that their operations do what they
+claim (e.g. that the fragmented file really is), and that the read-back check
+notices a mistake:
+
+```sh
+cargo test --lib
+```
 
 ## Setup
 
@@ -23,7 +46,13 @@ From this directory (or from `usbsas-fsrw` with `--fuzz-dir fuzz`):
 
 ```sh
 cargo +nightly fuzz run ext4 -- -max_len=98304 -timeout=10 -rss_limit_mb=2048
+CFLAGS="-fsanitize=fuzzer-no-link,address" \
+    cargo +nightly fuzz run ntfs3g -- -max_len=8192 -len_control=0 -rss_limit_mb=2048
 ```
+
+`cargo fuzz` only instruments Rust code: set `CFLAGS` as above for targets
+whose code is in C (ntfs-3g), or libFuzzer gets no coverage from it and ASan
+doesn't check it. clang and rustc must use the same LLVM major version.
 
 If ASan aborts with "Shadow memory range interleaves with an existing memory
 mapping" (e.g. linux-hardened loads PIE executables at 4 GiB, inside ASan's

@@ -8,9 +8,14 @@ edition = "2024"
 cargo-fuzz = true
 
 [dependencies]
+arbitrary = { version = "1", features = ["derive"] }
 libfuzzer-sys = "0.4"
 usbsas-fsrw = { path = ".." }
 usbsas-proto = { path = "../../usbsas-proto" }
+
+[dev-dependencies]
+# to look at how the file systems written by ntfs-3g are laid out
+ntfs = "0.4"
 
 # Not a member of the usbsas workspace: built with nightly and sanitizers
 [workspace]
@@ -24,6 +29,13 @@ ext4-view = { git = "https://github.com/losynix/ext4-view-rs", branch = "fixes" 
 [[bin]]
 name = "ext4"
 path = "fuzz_targets/ext4.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ntfs3g"
+path = "fuzz_targets/ntfs3g.rs"
 test = false
 doc = false
 bench = false
