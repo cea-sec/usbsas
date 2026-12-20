@@ -17,19 +17,19 @@ const DOS_EPOCH: i64 = 315_532_800;
 fn unix_ts_to_fat_datetime(ts: i64) -> fatfs::DateTime {
     let dt = time::OffsetDateTime::from_unix_timestamp(ts)
         .unwrap_or_else(|_| time::OffsetDateTime::from_unix_timestamp(DOS_EPOCH).unwrap());
-    fatfs::DateTime {
-        date: fatfs::Date {
-            year: dt.year().clamp(1980, 2107) as u16,
-            month: u16::from(u8::from(dt.month())),
-            day: u16::from(dt.day()),
-        },
-        time: fatfs::Time {
-            hour: u16::from(dt.hour()),
-            min: u16::from(dt.minute()),
-            sec: u16::from(dt.second()),
-            millis: dt.millisecond(),
-        },
-    }
+    fatfs::DateTime::new(
+        fatfs::Date::new(
+            dt.year().clamp(1980, 2107) as u16,
+            u16::from(u8::from(dt.month())),
+            u16::from(dt.day()),
+        ),
+        fatfs::Time::new(
+            u16::from(dt.hour()),
+            u16::from(dt.minute()),
+            u16::from(dt.second()),
+            dt.millisecond(),
+        ),
+    )
 }
 
 fn fat_datetime_to_unix_ts(dt: fatfs::DateTime) -> i64 {
@@ -63,8 +63,6 @@ impl fatfs::TimeProvider for FatTimeProvider {
     }
 }
 
-static TIME_PROVIDER: FatTimeProvider = FatTimeProvider;
-
 fn with_next_timestamp<R>(timestamp: i64, f: impl FnOnce() -> R) -> R {
     NEXT_TIMESTAMP.with(|c| c.set(timestamp));
     f()
@@ -76,9 +74,9 @@ fn io_err(err: impl std::fmt::Display) -> io::Error {
 
 /// Most bytes read from the device per path component when looking up or
 /// listing a directory. A FAT directory has at most 65536 entries (2 MiB),
-/// read through a 512 bytes buffer with the FAT between its clusters (at most
-/// twice as much): `fatfs` doesn't detect cluster chains that loop, a
-/// directory whose chain does would be read forever.
+/// read through a 512 bytes buffer (see [`SharedReadIo`]) with the FAT between
+/// its clusters (at most twice as much): `fatfs` doesn't detect cluster chains
+/// that loop, a directory whose chain does would be read forever.
 const DIR_READ_LIMIT: u64 = 8 * 1024 * 1024;
 
 /// `fatfs::FileSystem<T>` requires `T: Read + Write + Seek` even when only
@@ -88,38 +86,104 @@ const DIR_READ_LIMIT: u64 = 8 * 1024 * 1024;
 /// has been dropped (same trick as `ext4fs.rs`).
 /// The reader also counts down the bytes it may still read in `read_left`,
 /// when set, and fails once it's 0 (see [`DIR_READ_LIMIT`]).
+///
+/// It has its own buffer, the last sector read: `fatfs` reads directory entries
+/// field by field and seeks before each read, which empties the buffer of
+/// `BufStream`. The sector would be read again for each field.
 struct SharedReadIo<T> {
     inner: Rc<RefCell<Option<T>>>,
     read_left: Rc<Cell<Option<u64>>>,
+    pos: u64,
+    buf: [u8; READ_BUF_SIZE],
+    /// Position of `buf`, aligned on its size
+    buf_pos: u64,
+    /// Valid bytes in `buf`
+    buf_len: usize,
 }
 
-impl<T: Read> Read for SharedReadIo<T> {
+const READ_BUF_SIZE: usize = 512;
+
+impl<T> SharedReadIo<T> {
+    fn new(inner: Rc<RefCell<Option<T>>>, read_left: Rc<Cell<Option<u64>>>) -> Self {
+        SharedReadIo {
+            inner,
+            read_left,
+            pos: 0,
+            buf: [0; READ_BUF_SIZE],
+            buf_pos: 0,
+            buf_len: 0,
+        }
+    }
+}
+
+impl<T: Read + Seek> SharedReadIo<T> {
+    /// Read from the device at `pos`, until `buf` is full or the end
+    fn read_device(&self, pos: u64, buf: &mut [u8]) -> io::Result<usize> {
+        let mut inner = self.inner.borrow_mut();
+        let inner = inner.as_mut().ok_or_else(|| io_err("inner reader gone"))?;
+        inner.seek(SeekFrom::Start(pos))?;
+        let mut len = 0;
+        while len < buf.len() {
+            let read_left = self.read_left.get();
+            if read_left == Some(0) {
+                return Err(io_err("directory too large, or looping"));
+            }
+            let n = match inner.read(&mut buf[len..]) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            };
+            if let Some(read_left) = read_left {
+                self.read_left.set(Some(read_left.saturating_sub(n as u64)));
+            }
+            len += n;
+        }
+        Ok(len)
+    }
+}
+
+impl<T: Read + Seek> Read for SharedReadIo<T> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let read_left = self.read_left.get();
-        if read_left == Some(0) {
-            return Err(io_err("directory too large, or looping"));
-        }
-        let len = self
-            .inner
-            .borrow_mut()
-            .as_mut()
-            .ok_or_else(|| io_err("inner reader gone"))?
-            .read(buf)?;
-        if let Some(read_left) = read_left {
-            self.read_left
-                .set(Some(read_left.saturating_sub(len as u64)));
-        }
+        let offset = (self.pos % READ_BUF_SIZE as u64) as usize;
+        let len = if offset == 0 && buf.len() >= READ_BUF_SIZE {
+            // Whole sectors (content of files) don't need the buffer
+            let len = buf.len() - buf.len() % READ_BUF_SIZE;
+            self.read_device(self.pos, &mut buf[..len])?
+        } else {
+            let buf_pos = self.pos - offset as u64;
+            if self.buf_len == 0 || self.buf_pos != buf_pos {
+                let mut sector = [0; READ_BUF_SIZE];
+                self.buf_len = self.read_device(buf_pos, &mut sector)?;
+                self.buf = sector;
+                self.buf_pos = buf_pos;
+            }
+            let available = self.buf[..self.buf_len].get(offset..).unwrap_or_default();
+            let len = buf.len().min(available.len());
+            buf[..len].copy_from_slice(&available[..len]);
+            len
+        };
+        self.pos += len as u64;
         Ok(len)
     }
 }
 
 impl<T: Seek> Seek for SharedReadIo<T> {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        self.inner
-            .borrow_mut()
-            .as_mut()
-            .ok_or_else(|| io_err("inner reader gone"))?
-            .seek(pos)
+        self.pos = match pos {
+            SeekFrom::Start(pos) => pos,
+            SeekFrom::Current(offset) => self
+                .pos
+                .checked_add_signed(offset)
+                .ok_or(io::ErrorKind::InvalidInput)?,
+            SeekFrom::End(_) => self
+                .inner
+                .borrow_mut()
+                .as_mut()
+                .ok_or_else(|| io_err("inner reader gone"))?
+                .seek(pos)?,
+        };
+        Ok(self.pos)
     }
 }
 
@@ -172,15 +236,22 @@ impl<T: Seek> Seek for SharedWriteIo<T> {
     }
 }
 
+type FatIo<IO> = fatfs::StdIoWrapper<IO>;
+type FatFs<IO, TP = fatfs::NullTimeProvider> = fatfs::FileSystem<FatIo<IO>, TP>;
+type FatDir<'fs, IO> =
+    fatfs::Dir<'fs, FatIo<IO>, fatfs::NullTimeProvider, fatfs::LossyOemCpConverter>;
+type FatDirEntry<'fs, IO> =
+    fatfs::DirEntry<'fs, FatIo<IO>, fatfs::NullTimeProvider, fatfs::LossyOemCpConverter>;
+
 /// Returns the directory at `path`, or the root directory
-fn resolve_dir<'fs, T: fatfs::ReadWriteSeek>(
-    fs: &'fs fatfs::FileSystem<T>,
+fn resolve_dir<'fs, T: Read + Write + Seek>(
+    fs: &'fs FatFs<T>,
     path: &str,
-) -> io::Result<fatfs::Dir<'fs, T>> {
+) -> io::Result<FatDir<'fs, T>> {
     if path.trim_matches('/').is_empty() {
         Ok(fs.root_dir())
     } else {
-        fs.root_dir().open_dir(path)
+        Ok(fs.root_dir().open_dir(path)?)
     }
 }
 
@@ -188,10 +259,10 @@ fn resolve_dir<'fs, T: fatfs::ReadWriteSeek>(
 /// single entry" call, only `open_file`/`open_dir` (which require knowing
 /// the entry type upfront), so listing the parent and matching the name is
 /// the only way to get a `DirEntry` (and its size/timestamps) for `get_attr`.
-fn find_entry<'fs, T: fatfs::ReadWriteSeek>(
-    dir: &fatfs::Dir<'fs, T>,
+fn find_entry<'fs, T: Read + Write + Seek>(
+    dir: &FatDir<'fs, T>,
     name: &str,
-) -> io::Result<fatfs::DirEntry<'fs, T>> {
+) -> io::Result<FatDirEntry<'fs, T>> {
     for entry in dir.iter() {
         let entry = entry?;
         if entry.file_name().eq_ignore_ascii_case(name) {
@@ -201,7 +272,7 @@ fn find_entry<'fs, T: fatfs::ReadWriteSeek>(
     Err(io_err("no such file or directory"))
 }
 
-fn attr_of(entry: &fatfs::DirEntry<impl fatfs::ReadWriteSeek>) -> (FileType, u64, i64) {
+fn attr_of<T: Read + Write + Seek>(entry: &FatDirEntry<'_, T>) -> (FileType, u64, i64) {
     let ftype = if entry.is_dir() {
         FileType::Directory
     } else {
@@ -216,7 +287,7 @@ fn attr_of(entry: &fatfs::DirEntry<impl fatfs::ReadWriteSeek>) -> (FileType, u64
 
 /// FAT12/16/32 reader.
 pub struct FatReader<T: Read + Seek> {
-    fs: fatfs::FileSystem<BufStream<SharedReadIo<T>>>,
+    fs: FatFs<SharedReadIo<T>>,
     inner: Rc<RefCell<Option<T>>>,
     read_left: Rc<Cell<Option<u64>>>,
 }
@@ -241,11 +312,8 @@ impl<T: Read + Seek> FSRead<T> for FatReader<T> {
             .map_err(|err| Error::FSError(format!("fatfs: couldn't seek to 0: {err}")))?;
         let inner = Rc::new(RefCell::new(Some(reader)));
         let read_left = Rc::new(Cell::new(None));
-        let io = SharedReadIo {
-            inner: Rc::clone(&inner),
-            read_left: Rc::clone(&read_left),
-        };
-        let fs = fatfs::FileSystem::new(BufStream::new(io), fatfs::FsOptions::new())
+        let io = SharedReadIo::new(Rc::clone(&inner), Rc::clone(&read_left));
+        let fs = fatfs::FileSystem::new(io, fatfs::FsOptions::new())
             .map_err(|err| Error::FSError(format!("fatfs: couldn't mount: {err}")))?;
         Ok(FatReader {
             fs,
@@ -358,7 +426,7 @@ impl<T: Read + Seek> FSRead<T> for FatReader<T> {
 /// FAT writer, the FAT type (12, 16 or 32) is chosen by `fatfs` from the
 /// volume size.
 pub struct FatWriter<T: Read + Write + Seek> {
-    fs: fatfs::FileSystem<BufStream<SharedWriteIo<T>>>,
+    fs: FatFs<BufStream<SharedWriteIo<T>>, FatTimeProvider>,
     inner: Rc<RefCell<Option<T>>>,
 }
 
@@ -387,7 +455,7 @@ impl<T: Read + Write + Seek> FSWrite<T> for FatWriter<T> {
         let mut disk = BufStream::new(io);
 
         fatfs::format_volume(
-            &mut disk,
+            &mut fatfs::StdIoWrapper::new(&mut disk),
             fatfs::FormatVolumeOptions::new()
                 .bytes_per_sector(bytes_per_sector)
                 .total_sectors(total_sectors),
@@ -397,7 +465,7 @@ impl<T: Read + Write + Seek> FSWrite<T> for FatWriter<T> {
             .map_err(|err| Error::FSError(format!("fatfs: couldn't seek to 0: {err}")))?;
 
         let fs =
-            fatfs::FileSystem::new(disk, fatfs::FsOptions::new().time_provider(&TIME_PROVIDER))
+            fatfs::FileSystem::new(disk, fatfs::FsOptions::new().time_provider(FatTimeProvider))
                 .map_err(|err| Error::FSError(format!("fatfs: couldn't mount: {err}")))?;
 
         Ok(FatWriter { fs, inner })
@@ -405,6 +473,21 @@ impl<T: Read + Write + Seek> FSWrite<T> for FatWriter<T> {
 
     fn newfile(&mut self, path: &str, timestamp: i64) -> Result<Box<dyn WriteSeek + '_>> {
         log::trace!("new file {path}");
+        // create_file() opens the file if it already exists, names are compared
+        // ignoring case
+        match self.fs.root_dir().open_file(path) {
+            Err(fatfs::Error::NotFound) => {}
+            Ok(_) => {
+                return Err(Error::FSError(format!(
+                    "Couldn't create file {path}: already exists"
+                )));
+            }
+            Err(err) => {
+                return Err(Error::FSError(format!(
+                    "Couldn't create file {path}: {err}"
+                )));
+            }
+        }
         let file = with_next_timestamp(timestamp, || self.fs.root_dir().create_file(path))
             .map_err(|err| Error::FSError(format!("Couldn't create file {path}: {err}")))?;
         Ok(Box::new(file))
@@ -512,9 +595,8 @@ mod tests {
     }
 
     /// A directory with a subdirectory that is itself: its entry points to
-    /// the cluster of its parent. The reader lists it, as deep as asked, and
-    /// each call returns (walking the tree is bounded by the caller's max
-    /// depth).
+    /// the cluster of its parent. The reader lists it, but fails to open it:
+    /// the tree would be infinite.
     #[test]
     fn dir_containing_itself() {
         use crate::test_utils::{content, listed};
@@ -537,16 +619,20 @@ mod tests {
             listed(&mut reader, "/LOOP"),
             ["/LOOP/FILE.TXT", "/LOOP/SELF"]
         );
-        let deep = "/LOOP/SELF".to_owned() + &"/SELF".repeat(50);
         assert_eq!(
-            listed(&mut reader, &deep),
-            [format!("{deep}/FILE.TXT"), format!("{deep}/SELF")]
+            reader.get_attr("/LOOP/SELF").unwrap().0,
+            FileType::Directory
         );
-        assert_eq!(reader.get_attr(&deep).unwrap().0, FileType::Directory);
-        assert_eq!(
-            content(&mut reader, &format!("{deep}/FILE.TXT")),
-            b"in the loop"
+        assert!(reader.read_dir("/LOOP/SELF").is_err());
+        assert!(reader.get_attr("/LOOP/SELF/FILE.TXT").is_err());
+        let mut buf = vec![0; 16];
+        assert!(
+            reader
+                .read_file("/LOOP/SELF/FILE.TXT", &mut buf, 0, 16)
+                .is_err()
         );
+        // The rest is still readable
+        assert_eq!(content(&mut reader, "/LOOP/FILE.TXT"), b"in the loop");
     }
 
     /// A directory whose cluster chain loops: its first cluster, full of
@@ -575,6 +661,100 @@ mod tests {
         let err = reader.read_dir("/CYCLE").unwrap_err().to_string();
         assert!(err.contains("looping"), "{err}");
         assert!(reader.get_attr("/CYCLE/NOPE").is_err());
+    }
+
+    /// FAT names are case insensitive: creating a file whose name is already
+    /// used, whatever the case, must fail and leave the existing one as is.
+    #[test]
+    fn newfile_existing_name() {
+        use crate::test_utils::{content, listed};
+        let mut writer = mkfs();
+        for (path, data) in [("/a.txt", &b"first"[..]), ("/Empty é", b"")] {
+            let mut file = writer.newfile(path, 0).unwrap();
+            file.write_all(data).unwrap();
+        }
+        writer.newdir("/dir", 0).unwrap();
+        for path in ["/a.txt", "/A.TXT", "/EMPTY É", "/dir", "/DIR"] {
+            assert!(writer.newfile(path, 0).is_err(), "{path}");
+        }
+        // The name can be used again once the file is removed
+        writer.newfile("/b.txt", 0).unwrap();
+        writer.removefile("/b.txt").unwrap();
+        writer.newfile("/B.txt", 0).unwrap();
+
+        let disk = Box::new(writer).unmount_fs().unwrap();
+        let mut reader = FatReader::new(disk, 512).unwrap();
+        assert_eq!(
+            listed(&mut reader, "/"),
+            ["/B.txt", "/Empty é", "/a.txt", "/dir"]
+        );
+        assert_eq!(content(&mut reader, "/a.txt"), b"first");
+    }
+
+    /// Counts the bytes read from the device
+    struct CountReads {
+        inner: Cursor<Vec<u8>>,
+        count: Rc<Cell<u64>>,
+    }
+
+    impl Read for CountReads {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let len = self.inner.read(buf)?;
+            self.count.set(self.count.get() + len as u64);
+            Ok(len)
+        }
+    }
+
+    impl Seek for CountReads {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+
+    /// The largest directory allowed by FAT, 65536 entries, is under the read
+    /// limit: reading it isn't much more than its size.
+    #[test]
+    fn largest_dir() {
+        const ENTRIES: usize = 65536;
+        let mut writer = mkfs();
+        // Written as a file, creating that many files is slow
+        let mut entries = Vec::with_capacity(ENTRIES * 32);
+        for i in 0..ENTRIES {
+            let mut entry = [0; 32];
+            entry[..11].copy_from_slice(format!("F{i:07}TXT").as_bytes());
+            entries.extend_from_slice(&entry);
+        }
+        writer
+            .newfile("/BIG", 0)
+            .unwrap()
+            .write_all(&entries)
+            .unwrap();
+        let mut disk = Box::new(writer).unmount_fs().unwrap().into_inner();
+        let entry = (0..disk.len())
+            .step_by(32)
+            .find(|&off| disk[off..].starts_with(b"BIG        "))
+            .unwrap();
+        disk[entry + 11] = 0x10;
+        disk[entry + 28..entry + 32].fill(0);
+
+        let count = Rc::new(Cell::new(0));
+        let inner = Cursor::new(disk);
+        let mut reader = FatReader::new(
+            CountReads {
+                inner,
+                count: Rc::clone(&count),
+            },
+            512,
+        )
+        .unwrap();
+        count.set(0);
+        assert_eq!(reader.read_dir("/BIG").unwrap().len(), ENTRIES);
+        let max = 2 * entries.len() as u64 + 64 * 1024;
+        assert!(count.get() <= max, "{} bytes read", count.get());
+        assert_eq!(
+            reader.get_attr("/BIG/F0065535.TXT").unwrap().0,
+            FileType::Regular
+        );
     }
 
     #[test]
@@ -657,19 +837,12 @@ mod tests {
     }
 
     fn dt(y: u16, mo: u16, d: u16, h: u16, mi: u16, sec: u16) -> fatfs::DateTime {
-        fatfs::DateTime {
-            date: fatfs::Date {
-                year: y,
-                month: mo,
-                day: d,
-            },
-            time: fatfs::Time {
-                hour: h,
-                min: mi,
-                sec,
-                millis: 0,
-            },
-        }
+        // `new()` panics on out of range values, which are tested too
+        let mut dt =
+            fatfs::DateTime::new(fatfs::Date::new(1980, 1, 1), fatfs::Time::new(0, 0, 0, 0));
+        (dt.date.year, dt.date.month, dt.date.day) = (y, mo, d);
+        (dt.time.hour, dt.time.min, dt.time.sec) = (h, mi, sec);
+        dt
     }
 
     fn fields(dt: fatfs::DateTime) -> (u16, u16, u16, u16, u16, u16) {
