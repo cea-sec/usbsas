@@ -74,9 +74,9 @@ fn io_err(err: impl std::fmt::Display) -> io::Error {
 
 /// Most bytes read from the device per path component when looking up or
 /// listing a directory. A FAT directory has at most 65536 entries (2 MiB),
-/// read through a 512 bytes buffer with the FAT between its clusters (at most
-/// twice as much): `fatfs` doesn't detect cluster chains that loop, a
-/// directory whose chain does would be read forever.
+/// read through a 512 bytes buffer (see [`SharedReadIo`]) with the FAT between
+/// its clusters (at most twice as much): `fatfs` doesn't detect cluster chains
+/// that loop, a directory whose chain does would be read forever.
 const DIR_READ_LIMIT: u64 = 8 * 1024 * 1024;
 
 /// `fatfs::FileSystem<T>` requires `T: Read + Write + Seek` even when only
@@ -86,38 +86,104 @@ const DIR_READ_LIMIT: u64 = 8 * 1024 * 1024;
 /// has been dropped (same trick as `ext4fs.rs`).
 /// The reader also counts down the bytes it may still read in `read_left`,
 /// when set, and fails once it's 0 (see [`DIR_READ_LIMIT`]).
+///
+/// It has its own buffer, the last sector read: `fatfs` reads directory entries
+/// field by field and seeks before each read, which empties the buffer of
+/// `BufStream`. The sector would be read again for each field.
 struct SharedReadIo<T> {
     inner: Rc<RefCell<Option<T>>>,
     read_left: Rc<Cell<Option<u64>>>,
+    pos: u64,
+    buf: [u8; READ_BUF_SIZE],
+    /// Position of `buf`, aligned on its size
+    buf_pos: u64,
+    /// Valid bytes in `buf`
+    buf_len: usize,
 }
 
-impl<T: Read> Read for SharedReadIo<T> {
+const READ_BUF_SIZE: usize = 512;
+
+impl<T> SharedReadIo<T> {
+    fn new(inner: Rc<RefCell<Option<T>>>, read_left: Rc<Cell<Option<u64>>>) -> Self {
+        SharedReadIo {
+            inner,
+            read_left,
+            pos: 0,
+            buf: [0; READ_BUF_SIZE],
+            buf_pos: 0,
+            buf_len: 0,
+        }
+    }
+}
+
+impl<T: Read + Seek> SharedReadIo<T> {
+    /// Read from the device at `pos`, until `buf` is full or the end
+    fn read_device(&self, pos: u64, buf: &mut [u8]) -> io::Result<usize> {
+        let mut inner = self.inner.borrow_mut();
+        let inner = inner.as_mut().ok_or_else(|| io_err("inner reader gone"))?;
+        inner.seek(SeekFrom::Start(pos))?;
+        let mut len = 0;
+        while len < buf.len() {
+            let read_left = self.read_left.get();
+            if read_left == Some(0) {
+                return Err(io_err("directory too large, or looping"));
+            }
+            let n = match inner.read(&mut buf[len..]) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            };
+            if let Some(read_left) = read_left {
+                self.read_left.set(Some(read_left.saturating_sub(n as u64)));
+            }
+            len += n;
+        }
+        Ok(len)
+    }
+}
+
+impl<T: Read + Seek> Read for SharedReadIo<T> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let read_left = self.read_left.get();
-        if read_left == Some(0) {
-            return Err(io_err("directory too large, or looping"));
-        }
-        let len = self
-            .inner
-            .borrow_mut()
-            .as_mut()
-            .ok_or_else(|| io_err("inner reader gone"))?
-            .read(buf)?;
-        if let Some(read_left) = read_left {
-            self.read_left
-                .set(Some(read_left.saturating_sub(len as u64)));
-        }
+        let offset = (self.pos % READ_BUF_SIZE as u64) as usize;
+        let len = if offset == 0 && buf.len() >= READ_BUF_SIZE {
+            // Whole sectors (content of files) don't need the buffer
+            let len = buf.len() - buf.len() % READ_BUF_SIZE;
+            self.read_device(self.pos, &mut buf[..len])?
+        } else {
+            let buf_pos = self.pos - offset as u64;
+            if self.buf_len == 0 || self.buf_pos != buf_pos {
+                let mut sector = [0; READ_BUF_SIZE];
+                self.buf_len = self.read_device(buf_pos, &mut sector)?;
+                self.buf = sector;
+                self.buf_pos = buf_pos;
+            }
+            let available = self.buf[..self.buf_len].get(offset..).unwrap_or_default();
+            let len = buf.len().min(available.len());
+            buf[..len].copy_from_slice(&available[..len]);
+            len
+        };
+        self.pos += len as u64;
         Ok(len)
     }
 }
 
 impl<T: Seek> Seek for SharedReadIo<T> {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        self.inner
-            .borrow_mut()
-            .as_mut()
-            .ok_or_else(|| io_err("inner reader gone"))?
-            .seek(pos)
+        self.pos = match pos {
+            SeekFrom::Start(pos) => pos,
+            SeekFrom::Current(offset) => self
+                .pos
+                .checked_add_signed(offset)
+                .ok_or(io::ErrorKind::InvalidInput)?,
+            SeekFrom::End(_) => self
+                .inner
+                .borrow_mut()
+                .as_mut()
+                .ok_or_else(|| io_err("inner reader gone"))?
+                .seek(pos)?,
+        };
+        Ok(self.pos)
     }
 }
 
@@ -170,7 +236,7 @@ impl<T: Seek> Seek for SharedWriteIo<T> {
     }
 }
 
-type FatIo<IO> = fatfs::StdIoWrapper<BufStream<IO>>;
+type FatIo<IO> = fatfs::StdIoWrapper<IO>;
 type FatFs<IO, TP = fatfs::NullTimeProvider> = fatfs::FileSystem<FatIo<IO>, TP>;
 type FatDir<'fs, IO> =
     fatfs::Dir<'fs, FatIo<IO>, fatfs::NullTimeProvider, fatfs::LossyOemCpConverter>;
@@ -246,11 +312,8 @@ impl<T: Read + Seek> FSRead<T> for FatReader<T> {
             .map_err(|err| Error::FSError(format!("fatfs: couldn't seek to 0: {err}")))?;
         let inner = Rc::new(RefCell::new(Some(reader)));
         let read_left = Rc::new(Cell::new(None));
-        let io = SharedReadIo {
-            inner: Rc::clone(&inner),
-            read_left: Rc::clone(&read_left),
-        };
-        let fs = fatfs::FileSystem::new(BufStream::new(io), fatfs::FsOptions::new())
+        let io = SharedReadIo::new(Rc::clone(&inner), Rc::clone(&read_left));
+        let fs = fatfs::FileSystem::new(io, fatfs::FsOptions::new())
             .map_err(|err| Error::FSError(format!("fatfs: couldn't mount: {err}")))?;
         Ok(FatReader {
             fs,
@@ -363,7 +426,7 @@ impl<T: Read + Seek> FSRead<T> for FatReader<T> {
 /// FAT writer, the FAT type (12, 16 or 32) is chosen by `fatfs` from the
 /// volume size.
 pub struct FatWriter<T: Read + Write + Seek> {
-    fs: FatFs<SharedWriteIo<T>, FatTimeProvider>,
+    fs: FatFs<BufStream<SharedWriteIo<T>>, FatTimeProvider>,
     inner: Rc<RefCell<Option<T>>>,
 }
 
@@ -626,6 +689,72 @@ mod tests {
             ["/B.txt", "/Empty é", "/a.txt", "/dir"]
         );
         assert_eq!(content(&mut reader, "/a.txt"), b"first");
+    }
+
+    /// Counts the bytes read from the device
+    struct CountReads {
+        inner: Cursor<Vec<u8>>,
+        count: Rc<Cell<u64>>,
+    }
+
+    impl Read for CountReads {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let len = self.inner.read(buf)?;
+            self.count.set(self.count.get() + len as u64);
+            Ok(len)
+        }
+    }
+
+    impl Seek for CountReads {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+
+    /// The largest directory allowed by FAT, 65536 entries, is under the read
+    /// limit: reading it isn't much more than its size.
+    #[test]
+    fn largest_dir() {
+        const ENTRIES: usize = 65536;
+        let mut writer = mkfs();
+        // Written as a file, creating that many files is slow
+        let mut entries = Vec::with_capacity(ENTRIES * 32);
+        for i in 0..ENTRIES {
+            let mut entry = [0; 32];
+            entry[..11].copy_from_slice(format!("F{i:07}TXT").as_bytes());
+            entries.extend_from_slice(&entry);
+        }
+        writer
+            .newfile("/BIG", 0)
+            .unwrap()
+            .write_all(&entries)
+            .unwrap();
+        let mut disk = Box::new(writer).unmount_fs().unwrap().into_inner();
+        let entry = (0..disk.len())
+            .step_by(32)
+            .find(|&off| disk[off..].starts_with(b"BIG        "))
+            .unwrap();
+        disk[entry + 11] = 0x10;
+        disk[entry + 28..entry + 32].fill(0);
+
+        let count = Rc::new(Cell::new(0));
+        let inner = Cursor::new(disk);
+        let mut reader = FatReader::new(
+            CountReads {
+                inner,
+                count: Rc::clone(&count),
+            },
+            512,
+        )
+        .unwrap();
+        count.set(0);
+        assert_eq!(reader.read_dir("/BIG").unwrap().len(), ENTRIES);
+        let max = 2 * entries.len() as u64 + 64 * 1024;
+        assert!(count.get() <= max, "{} bytes read", count.get());
+        assert_eq!(
+            reader.get_attr("/BIG/F0065535.TXT").unwrap().0,
+            FileType::Regular
+        );
     }
 
     #[test]
