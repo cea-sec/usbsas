@@ -517,9 +517,8 @@ mod tests {
     }
 
     /// A directory with a subdirectory that is itself: its entry points to
-    /// the cluster of its parent. The reader lists it, as deep as asked, and
-    /// each call returns (walking the tree is bounded by the caller's max
-    /// depth).
+    /// the cluster of its parent. The reader lists it, but fails to open it:
+    /// the tree would be infinite.
     #[test]
     fn dir_containing_itself() {
         use crate::test_utils::{content, listed};
@@ -542,16 +541,20 @@ mod tests {
             listed(&mut reader, "/LOOP"),
             ["/LOOP/FILE.TXT", "/LOOP/SELF"]
         );
-        let deep = "/LOOP/SELF".to_owned() + &"/SELF".repeat(50);
         assert_eq!(
-            listed(&mut reader, &deep),
-            [format!("{deep}/FILE.TXT"), format!("{deep}/SELF")]
+            reader.get_attr("/LOOP/SELF").unwrap().0,
+            FileType::Directory
         );
-        assert_eq!(reader.get_attr(&deep).unwrap().0, FileType::Directory);
-        assert_eq!(
-            content(&mut reader, &format!("{deep}/FILE.TXT")),
-            b"in the loop"
+        assert!(reader.read_dir("/LOOP/SELF").is_err());
+        assert!(reader.get_attr("/LOOP/SELF/FILE.TXT").is_err());
+        let mut buf = vec![0; 16];
+        assert!(
+            reader
+                .read_file("/LOOP/SELF/FILE.TXT", &mut buf, 0, 16)
+                .is_err()
         );
+        // The rest is still readable
+        assert_eq!(content(&mut reader, "/LOOP/FILE.TXT"), b"in the loop");
     }
 
     /// A directory whose cluster chain loops: its first cluster, full of
