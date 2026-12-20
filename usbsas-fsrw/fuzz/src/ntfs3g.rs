@@ -35,7 +35,7 @@ const MAX_ENTRIES: usize = 8192;
 /// Entries created by an `Op::Many`
 const MAX_MANY: u16 = 4096;
 /// Size of the writes of the large file of an `Op::Fragment`
-const FRAGMENT_WRITE_SIZE: u32 = 64 * 1024;
+pub(crate) const FRAGMENT_WRITE_SIZE: u32 = 64 * 1024;
 /// Writes of a file: small writes are only for small files
 const MAX_WRITES: usize = 4096;
 
@@ -70,7 +70,7 @@ pub enum Name {
 }
 
 impl Name {
-    fn build(&self) -> String {
+    pub(crate) fn build(&self) -> String {
         match self {
             // Source readers never give names with '/' (is_valid_name)
             Name::Raw(name) => name.replace('/', "_"),
@@ -99,7 +99,7 @@ pub struct Chunk {
 
 /// Bytes that depend on their position, so that data written at the wrong
 /// place is noticed.
-fn pattern(seed: u8, start: usize, len: usize) -> Vec<u8> {
+pub(crate) fn pattern(seed: u8, start: usize, len: usize) -> Vec<u8> {
     (start..start + len)
         .map(|i| ((i as u32).wrapping_mul(2_654_435_761) >> 24) as u8 ^ seed)
         .collect()
@@ -107,7 +107,7 @@ fn pattern(seed: u8, start: usize, len: usize) -> Vec<u8> {
 
 impl Content {
     /// The writes, at most `budget` bytes in all
-    fn writes(&self, mut budget: usize) -> Vec<Vec<u8>> {
+    pub(crate) fn writes(&self, mut budget: usize) -> Vec<Vec<u8>> {
         let mut writes = Vec::new();
         match self {
             Content::Chunks(chunks) => {
@@ -203,17 +203,17 @@ enum Entry {
     Unknown,
 }
 
-fn child(dir: &str, name: &str) -> String {
+pub(crate) fn child(dir: &str, name: &str) -> String {
     format!("{}/{name}", dir.trim_end_matches('/'))
 }
 
 /// Pick the `index`th element of `items`, wrapping around
-fn pick(items: &[String], index: usize) -> Option<&String> {
+pub(crate) fn pick(items: &[String], index: usize) -> Option<&String> {
     (!items.is_empty()).then(|| &items[index % items.len()])
 }
 
 /// `name` with the case of the characters selected by `flips` changed
-fn flip_case(name: &str, flips: u64) -> String {
+pub(crate) fn flip_case(name: &str, flips: u64) -> String {
     name.chars()
         .enumerate()
         .flat_map(|(i, c)| {

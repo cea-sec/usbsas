@@ -44,6 +44,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "fat_writer"
+path = "fuzz_targets/fat_writer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ntfs"
 path = "fuzz_targets/ntfs.rs"
 test = false

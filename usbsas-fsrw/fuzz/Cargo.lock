@@ -311,7 +311,7 @@ dependencies = [
 [[package]]
 name = "fatfs"
 version = "0.4.0"
-source = "git+https://github.com/losynix/rust-fatfs?branch=fixes#61cde79b2c2047289cdd34038a68dd9b47091932"
+source = "git+https://github.com/losynix/rust-fatfs?branch=fixes#488b0f384e8fa61797eae9a32d20e56864e9df67"
 dependencies = [
  "bitflags 2.13.2",
  "log",
