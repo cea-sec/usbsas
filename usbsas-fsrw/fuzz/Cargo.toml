@@ -14,6 +14,8 @@ usbsas-fsrw = { path = ".." }
 usbsas-proto = { path = "../../usbsas-proto" }
 
 [dev-dependencies]
+# to write the seeds of the fat target
+fatfs = { version = "0.3", default-features = false, features = ["std", "alloc"] }
 # to look at how the file systems written by ntfs-3g are laid out
 ntfs = "0.4"
 
@@ -25,10 +27,25 @@ members = ["."]
 ntfs = { git = "https://github.com/losynix/ntfs", branch = "dont-panic" }
 fscommon = { git = "https://github.com/rafalh/rust-fscommon", rev = "89706258032efff88689f6083510ed34b845fe46" }
 ext4-view = { git = "https://github.com/losynix/ext4-view-rs", branch = "fixes" }
+fatfs = { git = "https://github.com/losynix/rust-fatfs", branch = "fixes" }
 
 [[bin]]
 name = "ext4"
 path = "fuzz_targets/ext4.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fat"
+path = "fuzz_targets/fat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fat_writer"
+path = "fuzz_targets/fat_writer.rs"
 test = false
 doc = false
 bench = false
