@@ -410,6 +410,21 @@ impl<T: Read + Write + Seek> FSWrite<T> for FatWriter<T> {
 
     fn newfile(&mut self, path: &str, timestamp: i64) -> Result<Box<dyn WriteSeek + '_>> {
         log::trace!("new file {path}");
+        // create_file() opens the file if it already exists, names are compared
+        // ignoring case
+        match self.fs.root_dir().open_file(path) {
+            Err(fatfs::Error::NotFound) => {}
+            Ok(_) => {
+                return Err(Error::FSError(format!(
+                    "Couldn't create file {path}: already exists"
+                )));
+            }
+            Err(err) => {
+                return Err(Error::FSError(format!(
+                    "Couldn't create file {path}: {err}"
+                )));
+            }
+        }
         let file = with_next_timestamp(timestamp, || self.fs.root_dir().create_file(path))
             .map_err(|err| Error::FSError(format!("Couldn't create file {path}: {err}")))?;
         Ok(Box::new(file))
@@ -583,6 +598,34 @@ mod tests {
         let err = reader.read_dir("/CYCLE").unwrap_err().to_string();
         assert!(err.contains("looping"), "{err}");
         assert!(reader.get_attr("/CYCLE/NOPE").is_err());
+    }
+
+    /// FAT names are case insensitive: creating a file whose name is already
+    /// used, whatever the case, must fail and leave the existing one as is.
+    #[test]
+    fn newfile_existing_name() {
+        use crate::test_utils::{content, listed};
+        let mut writer = mkfs();
+        for (path, data) in [("/a.txt", &b"first"[..]), ("/Empty é", b"")] {
+            let mut file = writer.newfile(path, 0).unwrap();
+            file.write_all(data).unwrap();
+        }
+        writer.newdir("/dir", 0).unwrap();
+        for path in ["/a.txt", "/A.TXT", "/EMPTY É", "/dir", "/DIR"] {
+            assert!(writer.newfile(path, 0).is_err(), "{path}");
+        }
+        // The name can be used again once the file is removed
+        writer.newfile("/b.txt", 0).unwrap();
+        writer.removefile("/b.txt").unwrap();
+        writer.newfile("/B.txt", 0).unwrap();
+
+        let disk = Box::new(writer).unmount_fs().unwrap();
+        let mut reader = FatReader::new(disk, 512).unwrap();
+        assert_eq!(
+            listed(&mut reader, "/"),
+            ["/B.txt", "/Empty é", "/a.txt", "/dir"]
+        );
+        assert_eq!(content(&mut reader, "/a.txt"), b"first");
     }
 
     #[test]
