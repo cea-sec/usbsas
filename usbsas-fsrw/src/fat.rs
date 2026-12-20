@@ -17,19 +17,19 @@ const DOS_EPOCH: i64 = 315_532_800;
 fn unix_ts_to_fat_datetime(ts: i64) -> fatfs::DateTime {
     let dt = time::OffsetDateTime::from_unix_timestamp(ts)
         .unwrap_or_else(|_| time::OffsetDateTime::from_unix_timestamp(DOS_EPOCH).unwrap());
-    fatfs::DateTime {
-        date: fatfs::Date {
-            year: dt.year().clamp(1980, 2107) as u16,
-            month: u16::from(u8::from(dt.month())),
-            day: u16::from(dt.day()),
-        },
-        time: fatfs::Time {
-            hour: u16::from(dt.hour()),
-            min: u16::from(dt.minute()),
-            sec: u16::from(dt.second()),
-            millis: dt.millisecond(),
-        },
-    }
+    fatfs::DateTime::new(
+        fatfs::Date::new(
+            dt.year().clamp(1980, 2107) as u16,
+            u16::from(u8::from(dt.month())),
+            u16::from(dt.day()),
+        ),
+        fatfs::Time::new(
+            u16::from(dt.hour()),
+            u16::from(dt.minute()),
+            u16::from(dt.second()),
+            dt.millisecond(),
+        ),
+    )
 }
 
 fn fat_datetime_to_unix_ts(dt: fatfs::DateTime) -> i64 {
@@ -62,8 +62,6 @@ impl fatfs::TimeProvider for FatTimeProvider {
         unix_ts_to_fat_datetime(NEXT_TIMESTAMP.with(Cell::get))
     }
 }
-
-static TIME_PROVIDER: FatTimeProvider = FatTimeProvider;
 
 fn with_next_timestamp<R>(timestamp: i64, f: impl FnOnce() -> R) -> R {
     NEXT_TIMESTAMP.with(|c| c.set(timestamp));
@@ -172,15 +170,22 @@ impl<T: Seek> Seek for SharedWriteIo<T> {
     }
 }
 
+type FatIo<IO> = fatfs::StdIoWrapper<BufStream<IO>>;
+type FatFs<IO, TP = fatfs::NullTimeProvider> = fatfs::FileSystem<FatIo<IO>, TP>;
+type FatDir<'fs, IO> =
+    fatfs::Dir<'fs, FatIo<IO>, fatfs::NullTimeProvider, fatfs::LossyOemCpConverter>;
+type FatDirEntry<'fs, IO> =
+    fatfs::DirEntry<'fs, FatIo<IO>, fatfs::NullTimeProvider, fatfs::LossyOemCpConverter>;
+
 /// Returns the directory at `path`, or the root directory
-fn resolve_dir<'fs, T: fatfs::ReadWriteSeek>(
-    fs: &'fs fatfs::FileSystem<T>,
+fn resolve_dir<'fs, T: Read + Write + Seek>(
+    fs: &'fs FatFs<T>,
     path: &str,
-) -> io::Result<fatfs::Dir<'fs, T>> {
+) -> io::Result<FatDir<'fs, T>> {
     if path.trim_matches('/').is_empty() {
         Ok(fs.root_dir())
     } else {
-        fs.root_dir().open_dir(path)
+        Ok(fs.root_dir().open_dir(path)?)
     }
 }
 
@@ -188,10 +193,10 @@ fn resolve_dir<'fs, T: fatfs::ReadWriteSeek>(
 /// single entry" call, only `open_file`/`open_dir` (which require knowing
 /// the entry type upfront), so listing the parent and matching the name is
 /// the only way to get a `DirEntry` (and its size/timestamps) for `get_attr`.
-fn find_entry<'fs, T: fatfs::ReadWriteSeek>(
-    dir: &fatfs::Dir<'fs, T>,
+fn find_entry<'fs, T: Read + Write + Seek>(
+    dir: &FatDir<'fs, T>,
     name: &str,
-) -> io::Result<fatfs::DirEntry<'fs, T>> {
+) -> io::Result<FatDirEntry<'fs, T>> {
     for entry in dir.iter() {
         let entry = entry?;
         if entry.file_name().eq_ignore_ascii_case(name) {
@@ -201,7 +206,7 @@ fn find_entry<'fs, T: fatfs::ReadWriteSeek>(
     Err(io_err("no such file or directory"))
 }
 
-fn attr_of(entry: &fatfs::DirEntry<impl fatfs::ReadWriteSeek>) -> (FileType, u64, i64) {
+fn attr_of<T: Read + Write + Seek>(entry: &FatDirEntry<'_, T>) -> (FileType, u64, i64) {
     let ftype = if entry.is_dir() {
         FileType::Directory
     } else {
@@ -216,7 +221,7 @@ fn attr_of(entry: &fatfs::DirEntry<impl fatfs::ReadWriteSeek>) -> (FileType, u64
 
 /// FAT12/16/32 reader.
 pub struct FatReader<T: Read + Seek> {
-    fs: fatfs::FileSystem<BufStream<SharedReadIo<T>>>,
+    fs: FatFs<SharedReadIo<T>>,
     inner: Rc<RefCell<Option<T>>>,
     read_left: Rc<Cell<Option<u64>>>,
 }
@@ -358,7 +363,7 @@ impl<T: Read + Seek> FSRead<T> for FatReader<T> {
 /// FAT writer, the FAT type (12, 16 or 32) is chosen by `fatfs` from the
 /// volume size.
 pub struct FatWriter<T: Read + Write + Seek> {
-    fs: fatfs::FileSystem<BufStream<SharedWriteIo<T>>>,
+    fs: FatFs<SharedWriteIo<T>, FatTimeProvider>,
     inner: Rc<RefCell<Option<T>>>,
 }
 
@@ -387,7 +392,7 @@ impl<T: Read + Write + Seek> FSWrite<T> for FatWriter<T> {
         let mut disk = BufStream::new(io);
 
         fatfs::format_volume(
-            &mut disk,
+            &mut fatfs::StdIoWrapper::new(&mut disk),
             fatfs::FormatVolumeOptions::new()
                 .bytes_per_sector(bytes_per_sector)
                 .total_sectors(total_sectors),
@@ -397,7 +402,7 @@ impl<T: Read + Write + Seek> FSWrite<T> for FatWriter<T> {
             .map_err(|err| Error::FSError(format!("fatfs: couldn't seek to 0: {err}")))?;
 
         let fs =
-            fatfs::FileSystem::new(disk, fatfs::FsOptions::new().time_provider(&TIME_PROVIDER))
+            fatfs::FileSystem::new(disk, fatfs::FsOptions::new().time_provider(FatTimeProvider))
                 .map_err(|err| Error::FSError(format!("fatfs: couldn't mount: {err}")))?;
 
         Ok(FatWriter { fs, inner })
@@ -657,19 +662,12 @@ mod tests {
     }
 
     fn dt(y: u16, mo: u16, d: u16, h: u16, mi: u16, sec: u16) -> fatfs::DateTime {
-        fatfs::DateTime {
-            date: fatfs::Date {
-                year: y,
-                month: mo,
-                day: d,
-            },
-            time: fatfs::Time {
-                hour: h,
-                min: mi,
-                sec,
-                millis: 0,
-            },
-        }
+        // `new()` panics on out of range values, which are tested too
+        let mut dt =
+            fatfs::DateTime::new(fatfs::Date::new(1980, 1, 1), fatfs::Time::new(0, 0, 0, 0));
+        (dt.date.year, dt.date.month, dt.date.day) = (y, mo, d);
+        (dt.time.hour, dt.time.min, dt.time.sec) = (h, mi, sec);
+        dt
     }
 
     fn fields(dt: fatfs::DateTime) -> (u16, u16, u16, u16, u16, u16) {
