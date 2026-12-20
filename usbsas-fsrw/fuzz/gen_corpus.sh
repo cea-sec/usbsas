@@ -8,7 +8,8 @@
 # libFuzzer mutates whole inputs, a few MiB image would mostly have its zeros
 # mutated. Most images are without metadata_csum, or almost every mutation
 # would only fail a checksum. NTFS ones are written with ntfs-3g and shrunk, see
-# examples/ntfs_corpus.rs.
+# examples/ntfs_corpus.rs. FAT ones are written with fatfs and shrunk too, see
+# examples/fat_corpus.rs.
 
 set -eu
 
@@ -66,5 +67,12 @@ ls -l "$OUT"
 OUT="$FUZZ/corpus/ntfs"
 mkdir -p "$OUT"
 (cd "$FUZZ" && cargo run --quiet --example ntfs_corpus -- "$OUT")
+
+ls -l "$OUT"
+
+## fat
+OUT="$FUZZ/corpus/fat"
+mkdir -p "$OUT"
+(cd "$FUZZ" && cargo run --quiet --example fat_corpus -- "$OUT")
 
 ls -l "$OUT"
