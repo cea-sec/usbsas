@@ -34,6 +34,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ntfs"
+path = "fuzz_targets/ntfs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ntfs3g"
 path = "fuzz_targets/ntfs3g.rs"
 test = false
