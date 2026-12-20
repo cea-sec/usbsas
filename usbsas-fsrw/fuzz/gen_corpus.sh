@@ -1,13 +1,14 @@
 #!/bin/sh
 # Generate the seed corpus of the fuzz targets of usbsas-fsrw in fuzz/corpus/
 #
-# Needs mke2fs and debugfs (e2fsprogs >= 1.47). Run from anywhere:
+# Needs mke2fs and debugfs (e2fsprogs >= 1.47), and cargo. Run from anywhere:
 #   $ ./usbsas-fsrw/fuzz/gen_corpus.sh
 #
-# The images are small (96 KiB, about the least mke2fs allows for 64 inodes):
+# The ext4 images are small (96 KiB, about the least mke2fs allows for 64 inodes):
 # libFuzzer mutates whole inputs, a few MiB image would mostly have its zeros
 # mutated. Most images are without metadata_csum, or almost every mutation
-# would only fail a checksum.
+# would only fail a checksum. NTFS ones are written with ntfs-3g and shrunk, see
+# examples/ntfs_corpus.rs.
 
 set -eu
 
@@ -58,5 +59,12 @@ mkext4 nohtree -O ^has_journal,^metadata_csum,^dir_index
 cp "$TMP/extents.img" "$TMP/loop.img"
 debugfs -w -R "ln /dir /dir/nested/self" "$TMP/loop.img" 2> /dev/null
 cp "$TMP/loop.img" "$OUT/loop"
+
+ls -l "$OUT"
+
+## ntfs
+OUT="$FUZZ/corpus/ntfs"
+mkdir -p "$OUT"
+(cd "$FUZZ" && cargo run --quiet --example ntfs_corpus -- "$OUT")
 
 ls -l "$OUT"
