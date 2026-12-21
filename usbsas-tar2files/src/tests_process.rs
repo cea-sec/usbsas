@@ -422,6 +422,29 @@ fn other_entry_types_ignored() {
     run.end();
 }
 
+/// The size of a pax extension overrides the one of the header.
+#[test]
+fn pax_size() {
+    let ext = b"11 size=10\n";
+    let data = b"0123456789";
+    for header_size in [0, 3, 500] {
+        let tar = Tar::new()
+            .raw(b"pax", tar::EntryType::XHeader, ext.len() as u64, ext)
+            .raw(b"data/a", tar::EntryType::Regular, header_size, data)
+            .file("data/b", b"b")
+            .build();
+        let mut run = Running::spawn(&tar);
+        assert_eq!(
+            run.getattr("/a").unwrap(),
+            (FileType::Regular, 10, TS as i64)
+        );
+        assert_eq!(run.read("/a", 0, 10).unwrap(), data);
+        assert!(run.read("/a", 0, 11).is_err());
+        assert_eq!(run.read("/b", 0, 1).unwrap(), b"b");
+        run.end();
+    }
+}
+
 #[test]
 fn big_timestamp() {
     let mut tar = Tar::new();

@@ -63,7 +63,8 @@ impl<R: Read + Seek> TarReader<R> {
                 name.to_owned(),
                 Attrs {
                     ftype,
-                    size: header.size()?,
+                    // Not the one of the header: a pax extension can override it
+                    size: entry.size(),
                     // Above i64::MAX (binary encoding): clamped
                     timestamp: i64::try_from(header.mtime()?).unwrap_or(i64::MAX),
                     offset: entry.raw_file_position(),
