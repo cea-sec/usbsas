@@ -17,6 +17,8 @@ pub fn udev_decode(value: &str) -> String {
             && bytes.get(i + 1) == Some(&b'x')
             && let Some(byte) = bytes
                 .get(i + 2..i + 4)
+                // `from_str_radix` accepts a sign
+                .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))
                 .and_then(|hex| std::str::from_utf8(hex).ok())
                 .and_then(|hex| u8::from_str_radix(hex, 16).ok())
         {
@@ -164,6 +166,7 @@ pub(crate) mod tests {
         assert_eq!(udev_decode("a\\x2"), "a\\x2");
         assert_eq!(udev_decode("a\\xzz\\"), "a\\xzz\\");
         assert_eq!(udev_decode("a\\y"), "a\\y");
+        assert_eq!(udev_decode("a\\x+5"), "a\\x+5");
         assert_eq!(udev_decode(""), "");
         // Invalid UTF-8
         assert_eq!(udev_decode("a\\xffb"), "a\u{fffd}b");
