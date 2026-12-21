@@ -4,6 +4,8 @@ use crate::{BLOCK_SIZES, gpt};
 
 /// First sector of the partitions of the GPT seeds
 pub const GPT_FIRST: u64 = 4;
+/// Entries of a table of the usual size, 16 KiB
+pub const GPT_FULL: usize = 128;
 
 fn put(image: &mut Vec<u8>, offset: usize, bytes: &[u8]) {
     if image.len() < offset + bytes.len() {
@@ -78,38 +80,65 @@ pub fn mbr_partitions(block_size: usize) -> Vec<u8> {
     pad(image)
 }
 
-/// A GPT with two partitions, the second one at the end of a large device.
-pub fn gpt_partitions(block_size: usize, write_fs: WriteFs) -> Vec<u8> {
+/// A GPT with these partitions: first and last sectors, and name.
+fn gpt(block_size: usize, first_usable: u64, partitions: &[(u64, u64, String)]) -> Vec<u8> {
     let mut image = vec![];
     mbr(&mut image, &[(0xee, 1, u32::MAX)]);
 
-    let entries: u32 = 2;
     let mut header = b"EFI PART\0\0\x01\0".to_vec();
     header.extend(92u32.to_le_bytes());
     header.resize(0x18, 0);
     header.extend(1u64.to_le_bytes());
     header.extend((1u64 << 40).to_le_bytes()); // backup
-    header.extend(GPT_FIRST.to_le_bytes()); // first usable
+    header.extend(first_usable.to_le_bytes());
     header.extend((1u64 << 40).to_le_bytes()); // last usable
     header.extend([0x42; 16]);
     header.extend(2u64.to_le_bytes());
-    header.extend(entries.to_le_bytes());
+    header.extend((partitions.len() as u32).to_le_bytes());
     header.extend(128u32.to_le_bytes());
     put(&mut image, block_size, &header);
 
-    for (i, (first, last)) in [(GPT_FIRST, 100), ((1 << 40) - 100, 1 << 40)]
-        .into_iter()
-        .enumerate()
-    {
+    for (i, (first, last, name)) in partitions.iter().enumerate() {
         let mut entry = vec![0x11; 16];
         entry.extend([i as u8 + 1; 16]);
-        entry.extend(u64::to_le_bytes(first));
-        entry.extend(u64::to_le_bytes(last));
+        entry.extend(first.to_le_bytes());
+        entry.extend(last.to_le_bytes());
         entry.extend([0; 8]);
-        entry.extend("name".encode_utf16().flat_map(u16::to_le_bytes));
+        entry.extend(name.encode_utf16().flat_map(u16::to_le_bytes));
         put(&mut image, 2 * block_size + 128 * i, &entry);
     }
+    image
+}
+
+/// A GPT with two partitions, the second one at the end of a large device.
+pub fn gpt_partitions(block_size: usize, write_fs: WriteFs) -> Vec<u8> {
+    let partitions = [(GPT_FIRST, 100), ((1 << 40) - 100, 1 << 40)]
+        .map(|(first, last)| (first, last, "name".to_owned()));
+    let mut image = gpt(block_size, GPT_FIRST, &partitions);
     write_fs(&mut image, GPT_FIRST as usize * block_size);
+    let mut image = pad(image);
+    gpt::update_checksums(&mut image);
+    image
+}
+
+/// A GPT with a full table, like the ones of phones. To keep the image small,
+/// partitions share a file system of each type but ISO9660.
+pub fn gpt_full() -> Vec<u8> {
+    let block_size = 512;
+    let filesystems = &FILESYSTEMS[..5];
+    let first_usable = 2 + (GPT_FULL * 128 / block_size) as u64;
+    // An ext superblock is up to 0x488: 3 sectors
+    let start = |fs: usize| first_usable + 3 * fs as u64;
+    let partitions: Vec<_> = (0..GPT_FULL)
+        .map(|i| {
+            let first = start(i % filesystems.len());
+            (first, first + 2, format!("partition {i}"))
+        })
+        .collect();
+    let mut image = gpt(block_size, first_usable, &partitions);
+    for (i, (_, _, write_fs)) in filesystems.iter().enumerate() {
+        write_fs(&mut image, start(i) as usize * block_size);
+    }
     let mut image = pad(image);
     gpt::update_checksums(&mut image);
     image
@@ -117,7 +146,7 @@ pub fn gpt_partitions(block_size: usize, write_fs: WriteFs) -> Vec<u8> {
 
 /// All the seeds, with their name.
 pub fn all() -> Vec<(String, Vec<u8>)> {
-    let mut seeds = vec![];
+    let mut seeds = vec![("gpt_full".to_owned(), gpt_full())];
     for (name, _, write_fs) in FILESYSTEMS {
         seeds.push((format!("whole_{name}"), whole_device(write_fs)));
         seeds.push((format!("gpt_512_{name}"), gpt_partitions(512, write_fs)));

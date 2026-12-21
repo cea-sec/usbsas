@@ -151,7 +151,7 @@ fn table(dev: &Device) -> Vec<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use seeds::{FILESYSTEMS, GPT_FIRST};
+    use seeds::{FILESYSTEMS, GPT_FIRST, GPT_FULL};
 
     fn list(image: &[u8], block_size: u32, size: u64) -> Vec<PartitionInfo> {
         let dev = Device {
@@ -197,6 +197,18 @@ mod tests {
                 assert_eq!(parts[1].start, (1 << 40) - 100);
                 assert_eq!(parts[1].name_str, "name");
             }
+        }
+    }
+
+    #[test]
+    fn gpt_full_seed() {
+        let image = seeds::gpt_full();
+        run(&image);
+        // The partitions are in the image: the size of the device is its own
+        let parts = list(&image, 512, image.len() as u64);
+        assert_eq!(parts.len(), GPT_FULL);
+        for (i, part) in parts.iter().enumerate() {
+            assert_eq!(part.type_str, FILESYSTEMS[i % 5].1, "{i}");
         }
     }
 
