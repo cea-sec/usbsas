@@ -5,6 +5,9 @@
 //! least 32 MiB with a FAT of 256 KiB. [`shrink`] removes the unused end of the
 //! FAT and of the volume. FatFs (C) refuses a FAT too small for the number of
 //! clusters: its seeds keep the whole FAT, and there is no FAT32 one.
+//!
+//! There are seeds with each sector size of mass storage devices. Volumes with
+//! sectors larger than 512 bytes have fewer files, to keep the image small.
 
 use fatfs::{Dir, FatType, FileSystem, FormatVolumeOptions, FsOptions};
 use std::{
@@ -12,9 +15,8 @@ use std::{
     path::Path,
 };
 use usbsas_fsrw::{FSRead, fat::FatReader, ff::ExFatFsReader};
+use usbsas_fsrw_fuzz::SECTOR_SIZES;
 use usbsas_proto::common::FileType;
-
-const SECTOR_SIZE: usize = 512;
 
 type Disk = Cursor<Vec<u8>>;
 
@@ -23,51 +25,60 @@ fn main() {
     let [out, out_fatfs] = args.as_slice() else {
         panic!("usage: fat_corpus FAT_OUT_DIR FATFS_OUT_DIR");
     };
+    for sector_size in SECTOR_SIZES {
+        write_seeds(Path::new(out), Path::new(out_fatfs), sector_size as usize);
+    }
+}
+
+fn write_seeds(out: &Path, out_fatfs: &Path, sector_size: usize) {
     for (name, fat_type, sectors) in [
         ("fat12", FatType::Fat12, 400),
         ("fat16", FatType::Fat16, 5_000),
         ("fat32", FatType::Fat32, 68_000),
     ] {
-        let mut disk = Cursor::new(vec![0; sectors as usize * SECTOR_SIZE]);
+        let name = format!("{name}_{sector_size}");
+        let mut disk = Cursor::new(vec![0; sectors as usize * sector_size]);
         // One sector per cluster and a single FAT: the smallest volumes
         let options = FormatVolumeOptions::new()
+            .bytes_per_sector(sector_size as u16)
             .total_sectors(sectors)
-            .bytes_per_cluster(SECTOR_SIZE as u32)
+            .bytes_per_cluster(sector_size as u32)
             .fats(1)
-            .max_root_dir_entries(64)
+            // A whole number of sectors
+            .max_root_dir_entries((sector_size / 32).max(64) as u16)
             .volume_label(*b"USBSAS     ");
         fatfs::format_volume(&mut disk, options).unwrap();
         let fs = FileSystem::new(&mut disk, FsOptions::new()).unwrap();
         assert_eq!(fs.fat_type(), fat_type);
         let clusters = fs.stats().unwrap().total_clusters();
-        fill(&fs.root_dir());
+        fill(&fs.root_dir(), sector_size);
         fs.unmount().unwrap();
 
         let image = disk.into_inner();
-        let seed = shrink(&image, fat_type, clusters, false);
-        let tree = list::<FatReader<_>>(&image);
+        let seed = shrink(&image, fat_type, clusters, sector_size, false);
+        let tree = list::<FatReader<_>>(&image, sector_size);
         assert!(!tree.is_empty());
         assert_eq!(
-            list::<FatReader<_>>(&seed),
+            list::<FatReader<_>>(&seed, sector_size),
             tree,
             "{name}: shrinking changed the files"
         );
-        std::fs::write(Path::new(out).join(name), seed).unwrap();
+        std::fs::write(out.join(&name), seed).unwrap();
 
         // The FAT of a FAT32 volume is at least 256 KiB
         if fat_type != FatType::Fat32 {
-            let seed = shrink(&image, fat_type, clusters, true);
+            let seed = shrink(&image, fat_type, clusters, sector_size, true);
             assert_eq!(
-                list::<ExFatFsReader<_>>(&seed),
+                list::<ExFatFsReader<_>>(&seed, sector_size),
                 tree,
                 "{name}: FatFs reads other files"
             );
-            std::fs::write(Path::new(out_fatfs).join(name), seed).unwrap();
+            std::fs::write(out_fatfs.join(&name), seed).unwrap();
         }
     }
 }
 
-fn fill(root: &Dir<&mut Disk>) {
+fn fill(root: &Dir<&mut Disk>, sector_size: usize) {
     let write = |path: &str, content: &[u8]| {
         let mut file = root.create_file(path).unwrap();
         file.write_all(content).unwrap();
@@ -77,21 +88,25 @@ fn fill(root: &Dir<&mut Disk>) {
     write("empty.txt", b"");
     write("a long n\u{e0}me \u{4f60}\u{597d}.txt", b"long file name\n");
     root.create_dir("dir").unwrap();
-    root.create_dir("dir/nested").unwrap();
-    write("dir/nested/deep.txt", b"deep\n");
+    if sector_size == 512 {
+        root.create_dir("dir/nested").unwrap();
+        write("dir/nested/deep.txt", b"deep\n");
+    }
     // Fragmented: the clusters of both files are interleaved
     {
         let mut a = root.create_file("dir/a.bin").unwrap();
         let mut b = root.create_file("dir/b.bin").unwrap();
-        for _ in 0..3 {
-            a.write_all(&[b'a'; SECTOR_SIZE]).unwrap();
-            b.write_all(&[b'b'; SECTOR_SIZE]).unwrap();
+        for _ in 0..if sector_size == 512 { 3 } else { 2 } {
+            a.write_all(&vec![b'a'; sector_size]).unwrap();
+            b.write_all(&vec![b'b'; sector_size]).unwrap();
         }
     }
-    // A directory of several clusters
-    root.create_dir("many").unwrap();
-    for i in 0..12 {
-        write(&format!("many/a rather long file name {i}"), b"");
+    if sector_size == 512 {
+        // A directory of several clusters
+        root.create_dir("many").unwrap();
+        for i in 0..12 {
+            write(&format!("many/a rather long file name {i}"), b"");
+        }
     }
     // Deleted entries
     write("deleted file.txt", b"deleted\n");
@@ -101,8 +116,9 @@ fn fill(root: &Dir<&mut Disk>) {
 /// Path, type, size, timestamp and content of all files
 fn list<'a, R: FSRead<Cursor<&'a [u8]>>>(
     image: &'a [u8],
+    sector_size: usize,
 ) -> Vec<(String, FileType, u64, i64, Vec<u8>)> {
-    let mut fs = R::new(Cursor::new(image), SECTOR_SIZE as u32).unwrap();
+    let mut fs = R::new(Cursor::new(image), sector_size as u32).unwrap();
     let mut files = Vec::new();
     let mut dirs = vec!["/".to_owned()];
     while let Some(dir) = dirs.pop() {
@@ -134,20 +150,26 @@ fn u32_at(data: &[u8], pos: usize) -> u32 {
 /// FAT unless `keep_fat`.
 /// The boot sector still has the same number of clusters, hence the same FAT
 /// type. The volume must have a single FAT and one sector per cluster.
-fn shrink(image: &[u8], fat_type: FatType, clusters: u32, keep_fat: bool) -> Vec<u8> {
+fn shrink(
+    image: &[u8],
+    fat_type: FatType,
+    clusters: u32,
+    sector_size: usize,
+    keep_fat: bool,
+) -> Vec<u8> {
     assert_eq!((image[0x0d], image[0x10]), (1, 1));
     let entry_bits = match fat_type {
         FatType::Fat12 => 12,
         FatType::Fat16 => 16,
         FatType::Fat32 => 32,
     };
-    let fat_start = u16_at(image, 0x0e) * SECTOR_SIZE;
+    let fat_start = u16_at(image, 0x0e) * sector_size;
     let root_dir_len = u16_at(image, 0x11) * 32;
     let fat_sectors = match u16_at(image, 0x16) {
         0 => u32_at(image, 0x24) as usize,
         sectors => sectors,
     };
-    let fat_end = fat_start + fat_sectors * SECTOR_SIZE;
+    let fat_end = fat_start + fat_sectors * sector_size;
 
     // Entries after the last cluster are marked as used, ignore them
     let entries_len = (clusters as usize + 2) * entry_bits / 8;
@@ -157,11 +179,11 @@ fn shrink(image: &[u8], fat_type: FatType, clusters: u32, keep_fat: bool) -> Vec
     let new_fat_sectors = if keep_fat {
         fat_sectors
     } else {
-        used_len.div_ceil(SECTOR_SIZE)
+        used_len.div_ceil(sector_size)
     };
 
-    let data_end = fat_end + root_dir_len + used_clusters * SECTOR_SIZE;
-    let mut seed = image[..fat_start + new_fat_sectors * SECTOR_SIZE].to_vec();
+    let data_end = fat_end + root_dir_len + used_clusters * sector_size;
+    let mut seed = image[..fat_start + new_fat_sectors * sector_size].to_vec();
     seed.extend(&image[fat_end..data_end]);
 
     let removed = fat_sectors - new_fat_sectors;

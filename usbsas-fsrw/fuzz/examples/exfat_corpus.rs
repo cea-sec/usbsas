@@ -11,7 +11,7 @@
 
 use std::{io::Cursor, path::Path};
 use usbsas_fsrw::{FSRead, ff::ExFatFsReader};
-use usbsas_fsrw_fuzz::fatfs::{SECTOR_SIZES, update_entry_set};
+use usbsas_fsrw_fuzz::{SECTOR_SIZES, fatfs::update_entry_set};
 use usbsas_proto::common::FileType;
 
 /// The least FatFs mounts

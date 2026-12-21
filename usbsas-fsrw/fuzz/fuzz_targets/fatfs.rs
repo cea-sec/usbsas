@@ -3,7 +3,7 @@
 use libfuzzer_sys::{fuzz_mutator, fuzz_target};
 use std::io::Cursor;
 use usbsas_fsrw::{FSRead, ff::ExFatFsReader};
-use usbsas_fsrw_fuzz::fatfs::SECTOR_SIZES;
+use usbsas_fsrw_fuzz::SECTOR_SIZES;
 
 // FatFs also mounts FAT volumes, and usbsas tries it first
 fuzz_target!(|data: &[u8]| {

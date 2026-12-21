@@ -64,7 +64,7 @@ ntfs-3g, then the clusters the reader doesn't need are removed (see
 are written with fatfs, then the unused end of the FAT and of the volume is
 removed (see `examples/fat_corpus.rs`). FatFs wants the whole FAT, at least
 256 KiB for FAT32: `fatfs` only has FAT12 and FAT16 seeds, and exFAT ones written
-by hand, with each sector size (see `examples/exfat_corpus.rs`).
+by hand (see `examples/exfat_corpus.rs`).
 
 ## Run
 
@@ -72,12 +72,12 @@ From this directory (or from `usbsas-fsrw` with `--fuzz-dir fuzz`):
 
 ```sh
 cargo +nightly fuzz run ext4 -- -max_len=98304 -timeout=10 -rss_limit_mb=2048
-cargo +nightly fuzz run fat -- -max_len=32768 -timeout=10 -rss_limit_mb=2048
+cargo +nightly fuzz run fat -- -max_len=73728 -timeout=10 -rss_limit_mb=2048
 cargo +nightly fuzz run fat_writer -- -max_len=8192 -len_control=0 -timeout=10 -rss_limit_mb=2048
 CFLAGS="-fsanitize=fuzzer-no-link,address" \
     cargo +nightly fuzz run fatfs -- -max_len=49152 -timeout=10 -rss_limit_mb=2048 -close_fd_mask=2
 cargo +nightly fuzz run iso9660 -- -max_len=98304 -timeout=10 -rss_limit_mb=2048
-cargo +nightly fuzz run ntfs -- -max_len=98304 -timeout=10 -rss_limit_mb=2048
+cargo +nightly fuzz run ntfs -- -max_len=147456 -timeout=10 -rss_limit_mb=2048
 CFLAGS="-fsanitize=fuzzer-no-link,address" \
     cargo +nightly fuzz run ntfs3g -- -max_len=8192 -len_control=0 -rss_limit_mb=2048
 ```

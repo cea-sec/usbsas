@@ -7,6 +7,9 @@ pub mod ntfs3g;
 use usbsas_fsrw::FSRead;
 use usbsas_proto::common::FileType;
 
+/// Sector sizes of mass storage devices.
+pub const SECTOR_SIZES: [u32; 4] = [512, 1024, 2048, 4096];
+
 /// Most directory entries visited by [`walk`].
 const MAX_ENTRIES: usize = 10_000;
 /// Deepest directory visited by [`walk`] (hard links can make loops).
