@@ -15,8 +15,15 @@ use usbsas_proto::common::{FileInfo, FileType};
 /// GiBs. 16 MiB is a directory of more than 60000 entries.
 const DIR_READ_LIMIT: u64 = 16 * 1024 * 1024;
 
+/// Most bytes read from the device to mount it. hadris-iso loads the whole path
+/// table, whose size (up to 4 GiB) comes from the device. A path table has at
+/// most 65535 directories, of about 40 bytes with the longest ISO9660 names (31
+/// characters): less than 3 MiB.
+const MOUNT_READ_LIMIT: u64 = 4 * 1024 * 1024;
+
 /// The device, counting down the bytes it may still read in `read_left`, when
-/// set: reads fail once it's 0 (see [`DIR_READ_LIMIT`]).
+/// set: reads fail once it's 0 (see [`DIR_READ_LIMIT`] and
+/// [`MOUNT_READ_LIMIT`]).
 struct LimitedReader<T> {
     inner: T,
     read_left: Rc<Cell<Option<u64>>>,
@@ -26,7 +33,7 @@ impl<T: Read> Read for LimitedReader<T> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let read_left = self.read_left.get();
         if read_left == Some(0) {
-            return Err(io::Error::other("directory too large, or looping"));
+            return Err(io::Error::other("read limit reached"));
         }
         let len = self.inner.read(buf)?;
         if let Some(read_left) = read_left {
@@ -127,11 +134,20 @@ fn record_timestamp(header: &DirectoryRecordHeader) -> i64 {
 
 impl<T: Read + Seek> FSRead<T> for Iso9660<T> {
     fn new(reader: T, _sector_size: u32) -> Result<Self> {
-        let read_left = Rc::new(Cell::new(None));
+        let read_left = Rc::new(Cell::new(Some(MOUNT_READ_LIMIT)));
         let fs = IsoImage::open(LimitedReader {
             inner: reader,
             read_left: Rc::clone(&read_left),
-        })?;
+        });
+        let reached = read_left.replace(None) == Some(0);
+        let fs = match fs {
+            Err(_) if reached => {
+                return Err(Error::FSError(
+                    "volume descriptors or path table too large".to_string(),
+                ));
+            }
+            fs => fs?,
+        };
         let joliet = matches!(fs.root_dir().entry_type(), EntryType::Joliet { .. });
         Ok(Iso9660 {
             fs,
@@ -515,6 +531,34 @@ mod tests {
             u64::from(LEN)
         );
         assert_eq!(buf, ce_area);
+    }
+
+    /// hadris-iso loads the path table when mounting, whatever its size: zeros
+    /// are valid entries of 8 bytes, a large one would exhaust the memory. The
+    /// reads are bounded.
+    #[test]
+    fn huge_path_table() {
+        let mount_with_table = |size: u32| {
+            let mut disk = image("iso9660_plain.iso").into_inner();
+            // The path table is moved to the end of the image. In the primary
+            // volume descriptor (sector 16): its size (both endian, at 132) and
+            // the locations of the little (140) and big endian (148) tables
+            let sector = u32::try_from(disk.len().div_ceil(2048)).unwrap();
+            let pvd = 16 * 2048;
+            disk[pvd + 132..pvd + 136].copy_from_slice(&size.to_le_bytes());
+            disk[pvd + 136..pvd + 140].copy_from_slice(&size.to_be_bytes());
+            disk[pvd + 140..pvd + 144].copy_from_slice(&sector.to_le_bytes());
+            disk[pvd + 148..pvd + 152].copy_from_slice(&sector.to_be_bytes());
+            disk.resize(sector as usize * 2048 + size as usize, 0);
+            Iso9660::new(Cursor::new(disk), 2048)
+        };
+        let err = mount_with_table(8 * 1024 * 1024).err().unwrap().to_string();
+        assert!(err.contains("path table too large"), "{err}");
+
+        // Large, but possible. The limit is only for mounting
+        let mut fs = mount_with_table(3 * 1024 * 1024).unwrap();
+        assert_eq!(fs.read_left.get(), None);
+        assert_eq!(fs.read_dir("/").unwrap().len(), 3);
     }
 
     #[test]
