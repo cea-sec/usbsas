@@ -1,6 +1,7 @@
 //! Helpers shared by the fuzz targets of usbsas-fsrw.
 
 pub mod fat_writer;
+pub mod fatfs;
 pub mod ntfs3g;
 
 use usbsas_fsrw::FSRead;

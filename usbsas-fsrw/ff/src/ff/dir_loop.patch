@@ -1,0 +1,59 @@
+Subject: [PATCH] Stop reading a directory when its cluster chain loops
+
+It was read up to MAX_DIR (2 MiB) or MAX_DIR_EX (256 MiB), or its size for exFAT
+sub-directories. The root directory of an exFAT volume has no size.
+---
+ source/ff.c | 10 +++++++++-
+ source/ff.h |  1 +
+ 2 files changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/source/ff.c b/source/ff.c
+index 46aef3c..5012a36 100644
+--- a/source/ff.c
++++ b/source/ff.c
+@@ -1746,6 +1746,7 @@ static FRESULT dir_sdi (	/* FR_OK(0):succeeded, !=0:error */
+ 		dp->sect = clst2sect(fs, clst);
+ 	}
+ 	dp->clust = clst;					/* Current cluster# */
++	dp->lclust = clst;
+ 	if (dp->sect == 0) return FR_INT_ERR;
+ 	dp->sect += ofs / SS(fs);			/* Sector# of the directory entry */
+ 	dp->dir = fs->win + (ofs % SS(fs));	/* Pointer to the entry in the win[] */
+@@ -1765,7 +1766,7 @@ static FRESULT dir_next (	/* FR_OK(0):succeeded, FR_NO_FILE:End of table, FR_DEN
+ 	int stretch				/* 0: Do not stretch table, 1: Stretch table if needed */
+ )
+ {
+-	DWORD ofs, clst;
++	DWORD ofs, clst, n;
+ 	FATFS *fs = dp->obj.fs;
+ 
+ 
+@@ -1806,6 +1807,13 @@ static FRESULT dir_next (	/* FR_OK(0):succeeded, FR_NO_FILE:End of table, FR_DEN
+ 					dp->sect = 0; return FR_NO_FILE;			/* Report EOT */
+ #endif
+ 				}
++				/* Looping cluster chain? (Brent's algorithm: compare with the cluster at the last power of 2 index) */
++				if (clst == dp->lclust) {
++					if (stretch) return FR_INT_ERR;
++					dp->sect = 0; return FR_NO_FILE;	/* Report EOT, all the entries have been read */
++				}
++				n = ofs / SS(fs) / fs->csize;	/* Index of the new cluster in the chain */
++				if ((n & (n - 1)) == 0) dp->lclust = clst;
+ 				dp->clust = clst;		/* Initialize data for new cluster */
+ 				dp->sect = clst2sect(fs, clst);
+ 			}
+diff --git a/source/ff.h b/source/ff.h
+index b396130..e086e55 100644
+--- a/source/ff.h
++++ b/source/ff.h
+@@ -242,6 +242,7 @@ typedef struct {
+ 	FFOBJID	obj;		/* Object identifier (must be the 1st member to detect invalid object pointer) */
+ 	DWORD	dptr;		/* Current read/write offset */
+ 	DWORD	clust;		/* Current cluster */
++	DWORD	lclust;		/* Cluster already followed, to detect a looping cluster chain */
+ 	LBA_t	sect;		/* Current sector (0:no more item to read) */
+ 	BYTE*	dir;		/* Pointer to the directory item in the win[] in filesystem object */
+ 	BYTE	fn[12];		/* SFN (in/out) {body[0-7],ext[8-10],status[11]} */
+-- 
+2.55.0
+

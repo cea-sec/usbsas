@@ -54,6 +54,7 @@ impl DIR {
             obj: FFOBJID::new(),
             dptr: 0,
             clust: 0,
+            lclust: 0,
             sect: 0,
             dir: std::ptr::null_mut(),
             fn_: [0; 12usize],

@@ -1746,6 +1746,7 @@ static FRESULT dir_sdi (	/* FR_OK(0):succeeded, !=0:error */
 		dp->sect = clst2sect(fs, clst);
 	}
 	dp->clust = clst;					/* Current cluster# */
+	dp->lclust = clst;
 	if (dp->sect == 0) return FR_INT_ERR;
 	dp->sect += ofs / SS(fs);			/* Sector# of the directory entry */
 	dp->dir = fs->win + (ofs % SS(fs));	/* Pointer to the entry in the win[] */
@@ -1765,7 +1766,7 @@ static FRESULT dir_next (	/* FR_OK(0):succeeded, FR_NO_FILE:End of table, FR_DEN
 	int stretch				/* 0: Do not stretch table, 1: Stretch table if needed */
 )
 {
-	DWORD ofs, clst;
+	DWORD ofs, clst, n;
 	FATFS *fs = dp->obj.fs;
 
 
@@ -1806,6 +1807,13 @@ static FRESULT dir_next (	/* FR_OK(0):succeeded, FR_NO_FILE:End of table, FR_DEN
 					dp->sect = 0; return FR_NO_FILE;			/* Report EOT */
 #endif
 				}
+				/* Looping cluster chain? (Brent's algorithm: compare with the cluster at the last power of 2 index) */
+				if (clst == dp->lclust) {
+					if (stretch) return FR_INT_ERR;
+					dp->sect = 0; return FR_NO_FILE;	/* Report EOT, all the entries have been read */
+				}
+				n = ofs / SS(fs) / fs->csize;	/* Index of the new cluster in the chain */
+				if ((n & (n - 1)) == 0) dp->lclust = clst;
 				dp->clust = clst;		/* Initialize data for new cluster */
 				dp->sect = clst2sect(fs, clst);
 			}
