@@ -2,7 +2,7 @@
 //! temp tar archive. It answers to usbsas's `readdir`, `getattr`, `readfile`,
 //! etc. requests
 //!
-//! Only entries under `data/` and the `config.json` report are exposed.
+//! Only entries under `data/` are exposed.
 //!
 //! States: `Init` (wait for unlock value) -> `LoadMetadata` (read tar headers)
 //! -> `MainLoop` -> `End`.

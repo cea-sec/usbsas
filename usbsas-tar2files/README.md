@@ -6,9 +6,8 @@ During a transfer, files are first copied from the source into a tar (see
 `usbsas-files2tar`). tar2files reads them back to write them on the destination.
 It also lists the content of an archive downloaded from a network source.
 
-Only the entries under `data/` (the transferred files) and `config.json` (the
-report of the source) are exposed, other entries and paths containing `..` are
-ignored.
+Only the entries under `data/` (the transferred files) are exposed, other entries
+(like the `config.json` report) and paths containing `..` are ignored.
 
 ## Usage
 

@@ -207,7 +207,6 @@ fn session_archive() {
         run.readdir("/").unwrap(),
         [
             ("big.bin".into(), FileType::Regular, 30_000),
-            ("config.json".into(), FileType::Regular, 2),
             ("dir".into(), FileType::Directory, 0),
             ("empty".into(), FileType::Regular, 0),
         ]
@@ -221,7 +220,8 @@ fn session_archive() {
         (FileType::Regular, 5, TS as i64)
     );
     assert_eq!(run.read("/dir/sub/a.txt", 0, 5).unwrap(), b"hello");
-    assert_eq!(run.read("/config.json", 0, 2).unwrap(), b"{}");
+    // The report isn't a transferred file
+    assert!(run.getattr("/config.json").is_err());
     assert_eq!(run.read("/empty", 0, 0).unwrap(), b"");
     // In chunks
     let big = content(30_000);
@@ -394,7 +394,7 @@ fn bad_paths_ignored() {
 }
 
 #[test]
-fn only_data_and_report() {
+fn only_data() {
     let tar = Tar::new()
         .file("other.txt", b"x")
         .file("datafile", b"x")
@@ -404,7 +404,7 @@ fn only_data_and_report() {
         .file("config.json", b"{}")
         .build();
     let mut run = Running::spawn(&tar);
-    assert_eq!(run.tree(), ["config.json", "ok"]);
+    assert_eq!(run.tree(), ["ok"]);
     run.end();
 }
 

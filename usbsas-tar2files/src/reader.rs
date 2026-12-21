@@ -28,8 +28,7 @@ pub struct TarReader<R> {
 }
 
 impl<R: Read + Seek> TarReader<R> {
-    /// Read the tar headers once: files under `data/` (by their path in it) and the
-    /// `config.json` report.
+    /// Read the tar headers once: files under `data/` (by their path in it).
     pub fn new(tar: R) -> Result<Self> {
         let mut metadata = HashMap::new();
         let mut archive = Archive::new(tar);
@@ -48,8 +47,6 @@ impl<R: Read + Seek> TarReader<R> {
             };
             let name = if let Some(name) = path_name.strip_prefix(&data_dir) {
                 name.trim_end_matches('/')
-            } else if path_name == "config.json" {
-                &path_name
             } else {
                 debug!("ignoring '{path_name}': not in '{data_dir}'");
                 continue;
