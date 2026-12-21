@@ -18,6 +18,7 @@ contain exactly what was successfully written.
 | `fat`        | reader | `fat::FatReader` (fatfs, Rust) |
 | `fat_writer` | writer | `fat::FatWriter` (fatfs), checked with `fat::FatReader` and a small fsck |
 | `fatfs`      | reader | `ff::ExFatFsReader` (FatFs, C) |
+| `iso9660`    | reader | `iso9660::Iso9660` (hadris-iso) |
 | `ntfs`       | reader | `ntfs::NTFS` (ntfs) |
 | `ntfs3g`     | writer | `ntfs::NTFS3G` (ntfs-3g, C), checked with `ntfs::NTFS` |
 
@@ -35,6 +36,9 @@ It reads exFAT, but also FAT volumes. After each mutation, the name hashes and
 checksums of exFAT directory entries are updated, or FatFs would reject most
 inputs (see `src/fatfs.rs`).
 
+The seeds of `iso9660` are plain ISO9660, Joliet, Rock Ridge and ISO 9660:1999
+images, and one with a file of several extents.
+
 ## Tests
 
 The writer targets have tests checking that their operations do what they
@@ -50,7 +54,8 @@ cargo test --lib
 ```sh
 rustup toolchain install nightly
 cargo install cargo-fuzz
-./gen_corpus.sh            # seed corpus in corpus/<target>/, needs e2fsprogs
+./gen_corpus.sh            # seed corpus in corpus/<target>/, needs e2fsprogs,
+                           # xorriso and python3
 ```
 
 The smallest NTFS volume is over 1 MiB: the seeds of `ntfs` are written with
@@ -71,6 +76,7 @@ cargo +nightly fuzz run fat -- -max_len=32768 -timeout=10 -rss_limit_mb=2048
 cargo +nightly fuzz run fat_writer -- -max_len=8192 -len_control=0 -timeout=10 -rss_limit_mb=2048
 CFLAGS="-fsanitize=fuzzer-no-link,address" \
     cargo +nightly fuzz run fatfs -- -max_len=32768 -timeout=10 -rss_limit_mb=2048 -close_fd_mask=2
+cargo +nightly fuzz run iso9660 -- -max_len=98304 -timeout=10 -rss_limit_mb=2048
 cargo +nightly fuzz run ntfs -- -max_len=98304 -timeout=10 -rss_limit_mb=2048
 CFLAGS="-fsanitize=fuzzer-no-link,address" \
     cargo +nightly fuzz run ntfs3g -- -max_len=8192 -len_control=0 -rss_limit_mb=2048
