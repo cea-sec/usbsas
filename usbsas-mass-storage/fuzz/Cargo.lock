@@ -743,6 +743,7 @@ dependencies = [
 name = "usbsas-mass-storage-fuzz"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "libfuzzer-sys",
  "positioned-io2",
  "rusb",

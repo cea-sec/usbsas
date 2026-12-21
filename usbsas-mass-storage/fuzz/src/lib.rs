@@ -4,7 +4,9 @@
 //! Besides panics, it checks that a successful read returns exactly what the
 //! device sent, and that a successful write sent exactly what was asked.
 
+pub mod descriptors;
 pub mod device;
+pub mod usbfs;
 
 use device::{Command, Device, EP_IN, EP_OUT, READ_10, READ_16, Script, State, WRITE_10, WRITE_16};
 use positioned_io2::ReadAt;
