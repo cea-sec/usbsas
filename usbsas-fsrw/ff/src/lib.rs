@@ -305,9 +305,18 @@ impl<T: Read + Seek> FatFs<T> {
                 .iter()
                 .position(|&x| x == 0)
                 .unwrap_or(fno.fname.len() - 1);
-            let name = match String::from_utf16(&fno.fname[0..idx_end]) {
-                Ok(name) => name,
-                Err(_) => return Err(io::Error::other("ff from_utf16 error")),
+            // FatFs names "?" an entry whose name it can't convert (unpaired
+            // surrogate): it can't be opened, nor told apart from another one
+            let fname = &fno.fname[0..idx_end];
+            let name = match String::from_utf16(fname) {
+                Ok(name) if name != "?" => name,
+                _ => {
+                    log::warn!(
+                        "skipping name that isn't valid UTF-16: {:?}",
+                        String::from_utf16_lossy(fname)
+                    );
+                    continue;
+                }
             };
 
             let ftype = if (u32::from(fno.fattrib) & ff_c::AM_DIR) > 0 {
