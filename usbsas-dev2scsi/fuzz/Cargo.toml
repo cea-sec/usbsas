@@ -18,6 +18,10 @@ usbsas-proto = { path = "../../usbsas-proto" }
 [workspace]
 members = ["."]
 
+# Same as usbsas
+[patch.crates-io]
+rusb = { git = "https://github.com/losynix/rusb", branch = "libusb-1.0.30" }
+
 [[bin]]
 name = "partitions"
 path = "fuzz_targets/partitions.rs"

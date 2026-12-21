@@ -8,6 +8,7 @@ edition = "2024"
 cargo-fuzz = true
 
 [dependencies]
+libc = "0.2"
 libfuzzer-sys = "0.4"
 positioned-io2 = { version = "0.3", default-features = false }
 rusb = "0.9"
@@ -18,9 +19,20 @@ usbsas-scsi = { path = "../../usbsas-scsi" }
 [workspace]
 members = ["."]
 
+# Same as usbsas
+[patch.crates-io]
+rusb = { git = "https://github.com/losynix/rusb", branch = "libusb-1.0.30" }
+
 [[bin]]
 name = "scsi"
 path = "fuzz_targets/scsi.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "descriptors"
+path = "fuzz_targets/descriptors.rs"
 test = false
 doc = false
 bench = false
