@@ -15,6 +15,10 @@ usbsas-hid = { path = ".." }
 [workspace]
 members = ["."]
 
+# Same as usbsas
+[patch.crates-io]
+rusb = { git = "https://github.com/losynix/rusb", branch = "libusb-1.0.30" }
+
 [[bin]]
 name = "report"
 path = "fuzz_targets/report.rs"
