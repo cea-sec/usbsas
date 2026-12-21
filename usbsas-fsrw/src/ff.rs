@@ -40,7 +40,7 @@ impl<T: Read + Seek> FSRead<T> for ExFatFsReader<T> {
         // A directory whose cluster chain loops returns the same entries again,
         // until ff detects the loop
         let mut names = HashSet::new();
-        Ok(self
+        let mut entries: Vec<FileInfo> = self
             .fs
             .read_dir(path)
             .map_err(|err| Error::FSError(format!("Couldn't read dir {path}: {err}")))?
@@ -64,7 +64,10 @@ impl<T: Read + Seek> FSRead<T> for ExFatFsReader<T> {
                     },
                 })
             })
-            .collect())
+            .collect();
+        // FatFs compares names ignoring case
+        crate::drop_ambiguous(path, &mut entries, crate::NameMatch::IgnoreCase);
+        Ok(entries)
     }
 
     fn read_file(

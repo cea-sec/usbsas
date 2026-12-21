@@ -77,6 +77,40 @@ fn child_path(dir: &str, name: &str) -> Option<String> {
     }
 }
 
+/// How the lookups of a reader compare names.
+#[derive(Clone, Copy)]
+enum NameMatch {
+    Exact,
+    /// fatfs and hadris-iso lookups
+    IgnoreAsciiCase,
+    /// FatFs (exFAT) lookups, with its up-case table
+    IgnoreCase,
+}
+
+/// Remove (logged) the entries of the listing of `dir` whose path matches
+/// another one, compared as the reader's lookups do. A lookup finds only one
+/// of them, which would be read in place of the others. Names can match if
+/// the reader converted them lossily (a `�` in place of invalid UTF-16 or
+/// UTF-8), or if the file system has them twice.
+fn drop_ambiguous(dir: &str, entries: &mut Vec<FileInfo>, matching: NameMatch) {
+    let key = |path: &str| match matching {
+        NameMatch::Exact => path.to_owned(),
+        NameMatch::IgnoreAsciiCase => path.to_ascii_uppercase(),
+        NameMatch::IgnoreCase => path.to_uppercase(),
+    };
+    let mut count = std::collections::HashMap::new();
+    for entry in entries.iter() {
+        *count.entry(key(&entry.path)).or_insert(0usize) += 1;
+    }
+    entries.retain(|entry| {
+        let unique = count[&key(&entry.path)] == 1;
+        if !unique {
+            log::warn!("skipping ambiguous name in '{dir}': {:?}", entry.path);
+        }
+        unique
+    });
+}
+
 /// `Write + Seek`, for the files returned by [`FSWrite::newfile`].
 pub trait WriteSeek: Write + Seek {}
 impl<T: Write + Seek> WriteSeek for T {}
@@ -181,6 +215,18 @@ pub(crate) mod test_utils {
                 }
             })
             .collect()
+    }
+
+    /// UTF-16 (little endian) bytes of `units`, which can be invalid.
+    pub(crate) fn utf16_units(units: &[u16]) -> Vec<u8> {
+        units.iter().flat_map(|u| u.to_le_bytes()).collect()
+    }
+
+    /// UTF-16 (little endian) of `prefix` then the unit `last`.
+    pub(crate) fn utf16_with(prefix: &str, last: u16) -> Vec<u8> {
+        let mut units: Vec<u16> = prefix.encode_utf16().collect();
+        units.push(last);
+        utf16_units(&units)
     }
 
     /// Replace each `from` by `to` (same length) in `data`, as a device could
