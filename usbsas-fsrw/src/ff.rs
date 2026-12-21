@@ -40,7 +40,7 @@ impl<T: Read + Seek> FSRead<T> for ExFatFsReader<T> {
         // A directory whose cluster chain loops returns the same entries again,
         // until ff detects the loop
         let mut names = HashSet::new();
-        Ok(self
+        let mut entries: Vec<FileInfo> = self
             .fs
             .read_dir(path)
             .map_err(|err| Error::FSError(format!("Couldn't read dir {path}: {err}")))?
@@ -64,7 +64,10 @@ impl<T: Read + Seek> FSRead<T> for ExFatFsReader<T> {
                     },
                 })
             })
-            .collect())
+            .collect();
+        // FatFs compares names ignoring case
+        crate::drop_ambiguous(path, &mut entries, crate::NameMatch::IgnoreCase);
+        Ok(entries)
     }
 
     fn read_file(
@@ -313,6 +316,11 @@ mod tests {
     /// Offset of the directory entry set (file, stream extension, names) of
     /// the directory `name` (at most 15 characters), which must be unique.
     fn entry_set(disk: &[u8], name: &str) -> usize {
+        entry_set_of(disk, name, true)
+    }
+
+    /// [`entry_set`] of a directory or a file.
+    fn entry_set_of(disk: &[u8], name: &str, dir: bool) -> usize {
         let name = crate::test_utils::utf16(name, false);
         let offsets: Vec<usize> = (64..disk.len() - 32)
             .step_by(32)
@@ -320,7 +328,7 @@ mod tests {
                 disk[off] == 0xc1
                     && disk[off + 2..off + 2 + name.len()] == *name
                     && disk[off - 64] == 0x85
-                    && disk[off - 64 + 4] & 0x10 != 0
+                    && (disk[off - 64 + 4] & 0x10 != 0) == dir
             })
             .map(|off| off - 64)
             .collect();
@@ -338,6 +346,32 @@ mod tests {
             }
         }
         disk[off + 2..off + 4].copy_from_slice(&sum.to_le_bytes());
+    }
+
+    /// A name with an unpaired surrogate is skipped, the other entries of
+    /// the directory are listed and read.
+    #[test]
+    fn invalid_utf16_name_skipped() {
+        use crate::test_utils::{content, listed, utf16_with};
+        let _l = lock();
+        let mut writer = mkfs();
+        for name in ["/badX", "/good.txt"] {
+            writer
+                .newfile(name, 0)
+                .unwrap()
+                .write_all(name.as_bytes())
+                .unwrap();
+        }
+        let mut disk = Box::new(writer).unmount_fs().unwrap().into_inner();
+        let set = entry_set_of(&disk, "badX", false);
+        // The name entry, after the file and stream extension entries
+        let name = set + 64 + 2;
+        disk[name..name + 8].copy_from_slice(&utf16_with("bad", 0xD800));
+        update_set_checksum(&mut disk, set);
+
+        let mut reader = ExFatFsReader::new(Cursor::new(disk), SS as u32).unwrap();
+        assert_eq!(listed(&mut reader, "/"), ["/good.txt"]);
+        assert_eq!(content(&mut reader, "/good.txt"), b"/good.txt");
     }
 
     /// A directory whose cluster chain loops: its first cluster, full of

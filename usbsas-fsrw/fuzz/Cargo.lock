@@ -323,6 +323,7 @@ version = "0.3.5"
 dependencies = [
  "bindgen",
  "cc",
+ "log",
  "time",
 ]
 

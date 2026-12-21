@@ -365,6 +365,8 @@ impl<T: Read + Seek> FSRead<T> for FatReader<T> {
                     ftype: ftype.into(),
                 });
             }
+            // Lookups compare names ignoring case (see find_entry())
+            crate::drop_ambiguous(path, &mut files_info, crate::NameMatch::IgnoreAsciiCase);
             Ok(files_info)
         })
         .map_err(|err: io::Error| Error::FSError(format!("fatfs: couldn't read dir {path}: {err}")))
@@ -562,6 +564,64 @@ mod tests {
         assert_eq!(listed(&mut reader, "/"), ["/evil", "/normal.txt"]);
         assert_eq!(listed(&mut reader, "/evil"), ["/evil/name.txt"]);
         assert_eq!(content(&mut reader, "/evil/name.txt"), b"real nested file");
+    }
+
+    /// `/Paaaa_long_name.txt` and `/Qaaaa_long_name.txt` (long file names),
+    /// whose first 5 characters (contiguous in the entry) are renamed to `p`
+    /// and `q`. Returns the root listing and the content of `/normal.txt`.
+    fn renamed(p: &[u8], q: &[u8]) -> (Vec<String>, Vec<u8>) {
+        use crate::test_utils::{content, listed, patch, utf16};
+        let mut writer = mkfs();
+        for name in [
+            "/Paaaa_long_name.txt",
+            "/Qaaaa_long_name.txt",
+            "/normal.txt",
+        ] {
+            writer
+                .newfile(name, 0)
+                .unwrap()
+                .write_all(name.as_bytes())
+                .unwrap();
+        }
+        let mut disk = Box::new(writer).unmount_fs().unwrap().into_inner();
+        assert_eq!(patch(&mut disk, &utf16("Paaaa", false), p), 1);
+        assert_eq!(patch(&mut disk, &utf16("Qaaaa", false), q), 1);
+        let mut reader = FatReader::new(Cursor::new(disk), 512).unwrap();
+        let root = listed(&mut reader, "/");
+        (root, content(&mut reader, "/normal.txt"))
+    }
+
+    /// Long file names that aren't valid UTF-16 (unpaired surrogates): fatfs
+    /// converts both to `Z\u{fffd}aaa_long_name.txt`, they are skipped.
+    #[test]
+    fn lossy_names_skipped() {
+        use crate::test_utils::utf16_units;
+        let z = u16::from(b'Z');
+        let a = u16::from(b'a');
+        let (root, normal) = renamed(
+            &utf16_units(&[z, 0xD800, a, a, a]),
+            &utf16_units(&[z, 0xDC00, a, a, a]),
+        );
+        assert_eq!(root, ["/normal.txt"]);
+        assert_eq!(normal, b"/normal.txt");
+    }
+
+    /// Names that differ only by case: lookups ignore it, both are skipped.
+    #[test]
+    fn case_insensitive_duplicates_skipped() {
+        use crate::test_utils::utf16;
+        let (root, _) = renamed(&utf16("Xaaaa", false), &utf16("xAAAA", false));
+        assert_eq!(root, ["/normal.txt"]);
+        // Different names are kept
+        let (root, _) = renamed(&utf16("Xaaaa", false), &utf16("Yaaaa", false));
+        assert_eq!(
+            root,
+            [
+                "/Xaaaa_long_name.txt",
+                "/Yaaaa_long_name.txt",
+                "/normal.txt"
+            ]
+        );
     }
 
     /// Layout of a FAT12/16 image (the 16 MiB test images are FAT16), from

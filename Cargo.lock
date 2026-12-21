@@ -1511,6 +1511,7 @@ version = "0.3.5"
 dependencies = [
  "bindgen 0.73.2",
  "cc",
+ "log",
  "tempfile",
  "time",
 ]

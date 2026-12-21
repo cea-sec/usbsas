@@ -103,7 +103,9 @@ fn ntfs_file_from_path<'a, T: Read + Seek>(
             let mut index_entries = index.entries();
             while let Some(entry) = index_entries.next(reader) {
                 let entry = entry?.to_file(fs, reader)?;
-                let name_string = ntfs_name_from_file(&entry, reader)?;
+                let Some(name_string) = ntfs_name_from_file(&entry, reader)? else {
+                    continue;
+                };
                 // An invalid name (`a/b`) would be cached as another path
                 if !crate::is_valid_name(&name_string) {
                     continue;
@@ -134,7 +136,12 @@ fn ntfs_file_from_path<'a, T: Read + Seek>(
     }
 }
 
-fn ntfs_name_from_file<T: Read + Seek>(file: &ntfs::NtfsFile, reader: &mut T) -> Result<String> {
+/// Name of `file`, `None` (logged) if it isn't valid UTF-16: a lossy conversion
+/// could give it the name of another file.
+fn ntfs_name_from_file<T: Read + Seek>(
+    file: &ntfs::NtfsFile,
+    reader: &mut T,
+) -> Result<Option<String>> {
     // Try to get the Posix name (it may not be the first registered) or
     // fallback to whatever there is.
     let name = if let Some(name) = file.name(
@@ -161,7 +168,15 @@ fn ntfs_name_from_file<T: Read + Seek>(file: &ntfs::NtfsFile, reader: &mut T) ->
         return Err(Error::FSError("Didn't find file name".to_string()));
     };
 
-    Ok(name?.name().to_string_lossy())
+    let name = name?;
+    let name = name.name();
+    Ok(match name.to_string() {
+        Ok(name) => Some(name),
+        Err(_) => {
+            log::warn!("skipping name that isn't valid UTF-16: {name:?}");
+            None
+        }
+    })
 }
 
 fn ntfs_file_size<T: Read + Seek>(ntfs_file: &ntfs::NtfsFile, reader: &mut T) -> Result<u64> {
@@ -225,7 +240,9 @@ impl<T: Read + Seek> FSRead<T> for NTFS<T> {
                 continue;
             }
 
-            let name_string = ntfs_name_from_file(&ntfs_file, &mut self.reader)?;
+            let Some(name_string) = ntfs_name_from_file(&ntfs_file, &mut self.reader)? else {
+                continue;
+            };
             // Filter MFT metafiles (https://en.wikipedia.org/wiki/NTFS#Metafiles)
             if ntfs_file.file_record_number() < 27 && name_string.starts_with('$') {
                 continue;
@@ -255,7 +272,9 @@ impl<T: Read + Seek> FSRead<T> for NTFS<T> {
             );
         }
 
-        Ok(Vec::from_iter(ntfs_entries.into_values()))
+        let mut entries = Vec::from_iter(ntfs_entries.into_values());
+        crate::drop_ambiguous(path, &mut entries, crate::NameMatch::Exact);
+        Ok(entries)
     }
 
     fn read_file(
@@ -409,6 +428,49 @@ mod tests {
         let mut disk = writer.unmount_fs().unwrap();
         disk.set_position(0);
         NTFS::new(disk, 512).unwrap()
+    }
+
+    /// `/collideP.txt` and `/collideQ.txt`, renamed by `rename` in the
+    /// image. Returns the root listing and the content of `/normal.txt`.
+    fn renamed(rename: &[(&[u8], &[u8])]) -> (Vec<String>, Vec<u8>) {
+        use crate::test_utils::{content, listed, patch};
+        let disk = Cursor::new(vec![0u8; SIZE as usize]);
+        let mut writer = Box::new(NTFS3G::mkfs(disk, 512, SIZE / 512, None).unwrap());
+        for name in ["/collideP.txt", "/collideQ.txt", "/normal.txt"] {
+            writer
+                .newfile(name, 0)
+                .unwrap()
+                .write_all(name.as_bytes())
+                .unwrap();
+        }
+        let mut disk = writer.unmount_fs().unwrap().into_inner();
+        for (from, to) in rename {
+            // In the file record and in the root directory index
+            assert_eq!(patch(&mut disk, from, to), 2);
+        }
+        let mut reader = NTFS::new(Cursor::new(disk), 512).unwrap();
+        let root = listed(&mut reader, "/");
+        (root, content(&mut reader, "/normal.txt"))
+    }
+
+    /// Names that aren't valid UTF-16 (unpaired surrogates) are skipped, even
+    /// alone: a lossy conversion could give them the name of another file.
+    #[test]
+    fn invalid_utf16_names_skipped() {
+        use crate::test_utils::{utf16, utf16_with};
+        let (root, normal) =
+            renamed(&[(&utf16("collideP", false), &utf16_with("collide", 0xD800))]);
+        assert_eq!(root, ["/collideQ.txt", "/normal.txt"]);
+        assert_eq!(normal, b"/normal.txt");
+    }
+
+    /// Two entries with the same name: a lookup finds only one of them, both
+    /// are skipped.
+    #[test]
+    fn same_names_skipped() {
+        use crate::test_utils::utf16;
+        let (root, _) = renamed(&[(&utf16("collideQ", false), &utf16("collideP", false))]);
+        assert_eq!(root, ["/normal.txt"]);
     }
 
     /// A device's file name with a `/`: `/evil/name.txt` in the root, next to

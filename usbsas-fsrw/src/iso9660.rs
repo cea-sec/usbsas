@@ -191,6 +191,20 @@ impl<T: Read + Seek> FSRead<T> for Iso9660<T> {
             Ok(fs.open_dir(dir_ref).read_entries()?)
         })?;
 
+        // Rock Ridge names are looked up as they are, other names ignoring
+        // case and version (`;1`, already stripped from the listed names)
+        let matching = if !self.joliet
+            && dir_entries.iter().all(|entry| {
+                entry.is_special()
+                    || entry
+                        .rrip
+                        .as_ref()
+                        .is_some_and(|rrip| rrip.alternate_name.is_some())
+            }) {
+            crate::NameMatch::Exact
+        } else {
+            crate::NameMatch::IgnoreAsciiCase
+        };
         let mut entries: Vec<FileInfo> = Vec::new();
         for entry in dir_entries {
             if entry.is_special() {
@@ -213,6 +227,7 @@ impl<T: Read + Seek> FSRead<T> for Iso9660<T> {
                 timestamp: ts,
             });
         }
+        crate::drop_ambiguous(path, &mut entries, matching);
         Ok(entries)
     }
 
@@ -338,6 +353,45 @@ mod tests {
     }
 
     /// A Joliet name with a `/` (`hel/o.txt`) is skipped.
+    fn root(disk: Vec<u8>) -> Vec<String> {
+        let mut fs = Iso9660::new(Cursor::new(disk), 2048).unwrap();
+        sorted(fs.read_dir("/").unwrap())
+            .into_iter()
+            .map(|f| f.0)
+            .collect()
+    }
+
+    /// Joliet names that differ only by case: lookups also compare the raw
+    /// name ignoring case, both are skipped.
+    #[test]
+    fn joliet_case_duplicates_skipped() {
+        use crate::test_utils::{patch, utf16};
+        let mut disk = image("iso9660_joliet.iso").into_inner();
+        let (from, to) = (utf16("empty.txt", true), utf16("HELLO.txt", true));
+        assert!(patch(&mut disk, &from, &to) > 0);
+        assert_eq!(root(disk), ["/dir"]);
+    }
+
+    /// Rock Ridge names are looked up as they are: names that differ only by
+    /// case are both kept, the same name twice is skipped (here after a lossy
+    /// conversion of invalid UTF-8).
+    #[test]
+    fn rockridge_duplicates() {
+        use crate::test_utils::patch;
+        let image = image("iso9660_rockridge.iso").into_inner();
+        let mut disk = image.clone();
+        assert_eq!(patch(&mut disk, b"empty.txt", b"HELLO.txt"), 1);
+        assert_eq!(root(disk.clone()), ["/HELLO.txt", "/dir", "/hello.txt"]);
+        let mut fs = Iso9660::new(Cursor::new(disk), 2048).unwrap();
+        assert_eq!(fs.get_attr("/HELLO.txt").unwrap().1, 0);
+        assert_eq!(fs.get_attr("/hello.txt").unwrap().1, 13);
+
+        let mut disk = image;
+        assert_eq!(patch(&mut disk, b"empty.txt", b"hell\xff.txt"), 1);
+        assert_eq!(patch(&mut disk, b"hello.txt", b"hell\xfe.txt"), 1);
+        assert_eq!(root(disk), ["/dir"]);
+    }
+
     #[test]
     fn joliet_invalid_names_skipped() {
         use crate::test_utils::{patch, utf16};

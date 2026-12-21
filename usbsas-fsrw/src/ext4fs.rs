@@ -81,6 +81,7 @@ impl<T: Read + Seek + 'static> FSRead<T> for Ext4<T> {
                 timestamp: md.modified().seconds(),
             });
         }
+        crate::drop_ambiguous(path, &mut files_info, crate::NameMatch::Exact);
         Ok(files_info)
     }
 
