@@ -51,6 +51,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "fatfs"
+path = "fuzz_targets/fatfs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ntfs"
 path = "fuzz_targets/ntfs.rs"
 test = false

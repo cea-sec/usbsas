@@ -9,7 +9,8 @@
 # mutated. Most images are without metadata_csum, or almost every mutation
 # would only fail a checksum. NTFS ones are written with ntfs-3g and shrunk, see
 # examples/ntfs_corpus.rs. FAT ones are written with fatfs and shrunk too, see
-# examples/fat_corpus.rs.
+# examples/fat_corpus.rs. exFAT ones are written by hand, see
+# examples/exfat_corpus.rs.
 
 set -eu
 
@@ -70,9 +71,11 @@ mkdir -p "$OUT"
 
 ls -l "$OUT"
 
-## fat
+## fat, fatfs
 OUT="$FUZZ/corpus/fat"
-mkdir -p "$OUT"
-(cd "$FUZZ" && cargo run --quiet --example fat_corpus -- "$OUT")
+OUT_FATFS="$FUZZ/corpus/fatfs"
+mkdir -p "$OUT" "$OUT_FATFS"
+(cd "$FUZZ" && cargo run --quiet --example fat_corpus -- "$OUT" "$OUT_FATFS")
+(cd "$FUZZ" && cargo run --quiet --example exfat_corpus -- "$OUT_FATFS")
 
-ls -l "$OUT"
+ls -l "$OUT" "$OUT_FATFS"
