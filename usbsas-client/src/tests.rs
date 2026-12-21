@@ -1105,6 +1105,108 @@ fn max_depth_reached() {
     client.reset();
 }
 
+// Display
+
+/// Texts displayed by the client.
+fn displayed(gui: &GUI) -> Vec<String> {
+    use iced::advanced::{
+        renderer::Headless,
+        widget::{Id, Operation},
+    };
+    use iced_runtime::user_interface::{Cache, UserInterface};
+
+    struct Texts(Vec<String>);
+    impl Operation for Texts {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _id: Option<&Id>, _bounds: iced::Rectangle, text: &str) {
+            self.0.push(text.into());
+        }
+    }
+
+    let mut renderer = smol::block_on(<iced::Renderer as Headless>::new(
+        iced::Font::DEFAULT,
+        16.into(),
+        Some("tiny-skia"),
+    ))
+    .unwrap();
+    let mut ui: UserInterface<'_, Message, iced::Theme, iced::Renderer> = UserInterface::build(
+        gui.view(),
+        iced::Size::new(1280.0, 1024.0),
+        Cache::new(),
+        &mut renderer,
+    );
+    let mut texts = Texts(vec![]);
+    ui.operate(&renderer, &mut texts);
+    texts.0
+}
+
+/// Names of the source (devices, partitions, files) can't alter how they're
+/// displayed.
+#[test]
+fn names_escaped() {
+    const NAME: &str = "evil\u{202e}gpj.\n\u{1b}[2J";
+    const ESCAPED: &str = "evil\\u{202e}gpj.\\n\\u{1b}[2J";
+    let path = format!("/{NAME}");
+
+    let mut client = Client::new(server());
+    let gui = &mut client.gui;
+    gui.devices = [(1, true), (2, false)]
+        .map(|(id, is_src)| {
+            let device = Device::Usb(UsbDevice {
+                manufacturer: NAME.into(),
+                description: NAME.into(),
+                serial: NAME.into(),
+                is_src,
+                is_dst: !is_src,
+                ..Default::default()
+            });
+            (id, device)
+        })
+        .into_iter()
+        .collect();
+    gui.selected.insert(path.clone());
+    gui.max_depth_warning = Some(path.clone());
+    gui.report = Some(TransferReport {
+        errors: vec![path.clone()],
+        filtered: vec![path.clone()],
+        depth_exceeded: vec![path.clone()],
+        rejected: vec![path.clone()],
+        ..report("0")
+    });
+
+    // With the number of names displayed
+    for (state, count) in [
+        (State::DevSelect, 6),
+        (State::Wipe(true), 3),
+        (State::DiskImg, 3),
+        (
+            State::PartSelect(vec![PartitionInfo {
+                name_str: NAME.into(),
+                type_str: NAME.into(),
+                ..Default::default()
+            }]),
+            2,
+        ),
+        // The file, the selected one and the warning
+        (State::ReadDir(vec![file(&path, FileType::Regular)]), 3),
+        (State::Status(Status::Error(NAME.into())), 1),
+        (State::Error(NAME.into()), 1),
+        (State::Done, 4),
+    ] {
+        gui.state = state;
+        let texts = displayed(gui).join("|");
+        let state = &gui.state;
+        assert_eq!(texts.matches("evil").count(), count, "{state:?}: {texts:?}");
+        assert_eq!(
+            texts.matches(ESCAPED).count(),
+            count,
+            "{state:?}: {texts:?}"
+        );
+    }
+}
+
 // Translations
 
 /// Keys used by the interface: literals and the keys built from states.
