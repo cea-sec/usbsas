@@ -1,0 +1,26 @@
+[package]
+name = "usbsas-dev2scsi-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+crc32fast = "1"
+libfuzzer-sys = "0.4"
+positioned-io2 = "0.3"
+usbsas-dev2scsi = { path = ".." }
+usbsas-proto = { path = "../../usbsas-proto" }
+
+# Not a member of the usbsas workspace: built with nightly and sanitizers
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "partitions"
+path = "fuzz_targets/partitions.rs"
+test = false
+doc = false
+bench = false
