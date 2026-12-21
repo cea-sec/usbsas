@@ -36,7 +36,15 @@ impl<R: Read + Seek> TarReader<R> {
 
         for entry in archive.entries()? {
             let entry = entry?;
-            let path_name = entry.path()?.to_string_lossy().to_string();
+            // Paths are sent as UTF-8: a lossy conversion could map different
+            // names to the same path
+            let Ok(path_name) = String::from_utf8(entry.path_bytes().into_owned()) else {
+                debug!(
+                    "ignoring '{}': name isn't valid UTF-8",
+                    entry.path_bytes().escape_ascii()
+                );
+                continue;
+            };
             let ftype = match entry.header().entry_type() {
                 tar::EntryType::Directory => FileType::Directory,
                 tar::EntryType::Regular => FileType::Regular,
@@ -144,7 +152,8 @@ fn parent_dir(path: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_valid_path, parent_dir};
+    use super::{TarReader, is_valid_path, parent_dir};
+    use std::{ffi::OsStr, io::Cursor, os::unix::ffi::OsStrExt};
 
     #[test]
     fn test_parent_dir() {
@@ -164,5 +173,25 @@ mod tests {
         ] {
             assert!(!is_valid_path(path), "{path}");
         }
+    }
+
+    #[test]
+    fn non_utf8_names() {
+        let mut builder = tar::Builder::new(Vec::new());
+        let names: [&[u8]; 4] = [b"data/a\xff", b"data/a\xfe", b"data/dir\xff/b", b"data/ok"];
+        for name in names {
+            let mut header = tar::Header::new_ustar();
+            header.set_size(1);
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_mode(0o644);
+            builder
+                .append_data(&mut header, OsStr::from_bytes(name), &b"x"[..])
+                .unwrap();
+        }
+        let reader = TarReader::new(Cursor::new(builder.into_inner().unwrap())).unwrap();
+        let paths: Vec<String> = reader.read_dir("").into_iter().map(|f| f.path).collect();
+        assert_eq!(paths, ["ok"]);
+        assert!(reader.get_attr("a\u{fffd}").is_err());
+        assert!(reader.read_dir("dir\u{fffd}").is_empty());
     }
 }

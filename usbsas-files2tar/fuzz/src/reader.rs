@@ -68,7 +68,8 @@ fn parent(path: &str) -> &str {
     path.rfind('/').map_or("", |pos| &path[..pos])
 }
 
-/// Files and directories in `data/`, the last one wins if a path is repeated.
+/// Files and directories in `data/` (names that aren't UTF-8 are skipped), the
+/// last one wins if a path is repeated.
 fn expected_files(data: &[u8]) -> BTreeMap<String, (FileType, Vec<u8>)> {
     let mut files = BTreeMap::new();
     for entry in Archive::new(data).entries().unwrap() {
@@ -78,7 +79,9 @@ fn expected_files(data: &[u8]) -> BTreeMap<String, (FileType, Vec<u8>)> {
             EntryType::Directory => FileType::Directory,
             _ => continue,
         };
-        let path = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
+        let Ok(path) = String::from_utf8(entry.path_bytes().into_owned()) else {
+            continue;
+        };
         let Some(path) = path.strip_prefix("data/") else {
             continue;
         };
