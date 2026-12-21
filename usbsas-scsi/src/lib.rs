@@ -27,7 +27,10 @@ use sense::{ASC_INVALID_FIELD_IN_CDB, ASC_INVALID_OPCODE, ASC_LUN_NOT_READY};
 
 use log::{debug, error, warn};
 use rusb::{Direction as UsbDirection, Recipient, RequestType, request_type};
-use std::{thread, time::Duration};
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
 
 pub use error::{Error, Result, Stage};
 pub use sense::{SenseData, SenseKey};
@@ -41,8 +44,18 @@ pub const MAX_SECTORS_PER_TRANSFER: u16 = 0x800;
 const CSW_READ_ATTEMPTS: u32 = 2;
 /// TEST UNIT READY polls per logical unit before giving up on it.
 const TEST_UNIT_READY_ATTEMPTS: u32 = 100;
+/// Most time spent in [`ScsiUsb::init_mass_storage`]: a device could otherwise
+/// keep it busy for minutes (each logical unit is polled, each transfer has its
+/// own timeout).
+const INIT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Timeout of the transfers of a reset recovery once the initialization timed out.
+const EXPIRED_RESET_TIMEOUT: Duration = Duration::from_secs(1);
 /// Delay between polls while a unit is becoming ready.
-const NOT_READY_DELAY: Duration = Duration::from_millis(200);
+const NOT_READY_DELAY: Duration = if cfg!(fuzzing) {
+    Duration::ZERO
+} else {
+    Duration::from_millis(200)
+};
 
 const INQUIRY_LEN: u8 = 36;
 const SENSE_LEN: u8 = 18;
@@ -133,6 +146,9 @@ pub struct ScsiUsb<H: UsbTransport> {
     endpoint_out: u8,
     max_packet_size: usize,
     timeout: Duration,
+    init_timeout: Duration,
+    /// End of the initialization, if in progress
+    deadline: Option<Instant>,
     tag: u32,
     lun: u8,
     use_16: bool,
@@ -167,6 +183,8 @@ impl<H: UsbTransport> ScsiUsb<H> {
             endpoint_out,
             max_packet_size,
             timeout,
+            init_timeout: INIT_TIMEOUT,
+            deadline: None,
             tag: 0,
             lun: 0,
             use_16: false,
@@ -196,6 +214,26 @@ impl<H: UsbTransport> ScsiUsb<H> {
         self.use_16 = use_16;
     }
 
+    /// Change the most time [`Self::init_mass_storage`] can take (30 seconds by
+    /// default).
+    pub fn set_init_timeout(&mut self, timeout: Duration) {
+        self.init_timeout = timeout;
+    }
+
+    /// Timeout of the next transfer: during the initialization, it can't be
+    /// longer than the time left.
+    fn transfer_timeout(&self) -> Result<Duration> {
+        let Some(deadline) = self.deadline else {
+            return Ok(self.timeout);
+        };
+        let left = deadline.saturating_duration_since(Instant::now());
+        // rusb truncates to milliseconds, and 0 means no timeout for libusb
+        if left < Duration::from_millis(1) {
+            return Err(Error::InitTimeout);
+        }
+        Ok(left.min(self.timeout))
+    }
+
     /// Issue a USB port reset of the device.
     pub fn reset_device(&mut self) -> Result<()> {
         self.handle.reset().map_err(Error::usb(Stage::Control))
@@ -206,7 +244,17 @@ impl<H: UsbTransport> ScsiUsb<H> {
     ///
     /// Switches to 16-byte read/write commands when the device is too large
     /// for READ CAPACITY(10) and answers READ CAPACITY(16).
+    ///
+    /// Fails with [`Error::InitTimeout`] if the device takes too long, see
+    /// [`Self::set_init_timeout`].
     pub fn init_mass_storage(&mut self) -> Result<Capacity> {
+        self.deadline = Some(Instant::now() + self.init_timeout);
+        let res = self.find_ready_lun();
+        self.deadline = None;
+        res
+    }
+
+    fn find_ready_lun(&mut self) -> Result<Capacity> {
         let max_lun = self.get_max_lun();
         debug!("init mass storage, max lun: {max_lun}");
 
@@ -548,13 +596,16 @@ impl<H: UsbTransport> ScsiUsb<H> {
     /// GET MAX LUN. Devices with a single LUN may stall it, which means LUN 0.
     fn get_max_lun(&mut self) -> u8 {
         let mut buf = [0; 1];
+        let Ok(timeout) = self.transfer_timeout() else {
+            return 0;
+        };
         match self.handle.read_control(
             request_type(UsbDirection::In, RequestType::Class, Recipient::Interface),
             REQ_GET_MAX_LUN,
             0,
             self.interface.into(),
             &mut buf,
-            self.timeout,
+            timeout,
         ) {
             Ok(1) => buf[0].min(MAX_LUN),
             Ok(_) => 0,
@@ -591,9 +642,10 @@ impl<H: UsbTransport> ScsiUsb<H> {
             cdb,
         }
         .to_bytes();
+        let timeout = self.transfer_timeout()?;
         let sent = self
             .handle
-            .write_bulk(self.endpoint_out, &cbw, self.timeout)
+            .write_bulk(self.endpoint_out, &cbw, timeout)
             .map_err(Error::usb(Stage::Command))?;
         if sent != CBW_LEN {
             return Err(Error::ShortTransfer {
@@ -641,9 +693,10 @@ impl<H: UsbTransport> ScsiUsb<H> {
     fn data_in(&mut self, buf: &mut [u8]) -> Result<usize> {
         let mut done = 0;
         while done < buf.len() {
+            let timeout = self.transfer_timeout()?;
             match self
                 .handle
-                .read_bulk(self.endpoint_in, &mut buf[done..], self.timeout)
+                .read_bulk(self.endpoint_in, &mut buf[done..], timeout)
             {
                 Ok(n) => {
                     done += n;
@@ -672,9 +725,10 @@ impl<H: UsbTransport> ScsiUsb<H> {
     fn data_out(&mut self, buf: &[u8]) -> Result<usize> {
         let mut done = 0;
         while done < buf.len() {
+            let timeout = self.transfer_timeout()?;
             match self
                 .handle
-                .write_bulk(self.endpoint_out, &buf[done..], self.timeout)
+                .write_bulk(self.endpoint_out, &buf[done..], timeout)
             {
                 Ok(0) => break,
                 Ok(n) => done += n,
@@ -701,10 +755,8 @@ impl<H: UsbTransport> ScsiUsb<H> {
         let mut attempt = 0;
         loop {
             attempt += 1;
-            match self
-                .handle
-                .read_bulk(self.endpoint_in, &mut buf, self.timeout)
-            {
+            let timeout = self.transfer_timeout()?;
+            match self.handle.read_bulk(self.endpoint_in, &mut buf, timeout) {
                 Ok(CSW_LEN) => return Csw::parse(&buf, tag),
                 Ok(n) => return Err(Error::InvalidCsw(format!("{n} bytes long"))),
                 Err(rusb::Error::Pipe) if !stall_cleared => {
@@ -735,13 +787,14 @@ impl<H: UsbTransport> ScsiUsb<H> {
     /// Best effort: failures are logged.
     fn reset_recovery(&mut self) {
         warn!("performing bulk-only reset recovery");
+        let timeout = self.transfer_timeout().unwrap_or(EXPIRED_RESET_TIMEOUT);
         if let Err(err) = self.handle.write_control(
             request_type(UsbDirection::Out, RequestType::Class, Recipient::Interface),
             REQ_BULK_ONLY_RESET,
             0,
             self.interface.into(),
             &[],
-            self.timeout,
+            timeout,
         ) {
             warn!("bulk-only reset failed: {err}");
         }

@@ -3,7 +3,7 @@
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use usbsas_scsi::{Error, ScsiUsb, SenseKey, Support16, UsbTransport};
@@ -113,8 +113,12 @@ struct State {
     /// Fail the next command (other than REQUEST SENSE) with UNIT ATTENTION.
     unit_attention_next: bool,
     short_read_next: bool,
+    /// Bulk-in transfers never complete.
+    hang: bool,
     // Observations.
     resets: u32,
+    /// Timeout of the last bulk transfer.
+    last_timeout: Duration,
     cleared_halts: Vec<u8>,
     commands: Vec<(usize, u8)>,
 }
@@ -291,9 +295,16 @@ impl SimulatedDevice {
 }
 
 impl UsbTransport for SimulatedDevice {
-    fn read_bulk(&self, endpoint: u8, buf: &mut [u8], _: Duration) -> rusb::Result<usize> {
+    fn read_bulk(&self, endpoint: u8, buf: &mut [u8], timeout: Duration) -> rusb::Result<usize> {
         assert_eq!(endpoint, EP_IN);
+        // No timeout for libusb
+        assert_ne!(timeout.as_millis(), 0);
         let mut state = self.0.borrow_mut();
+        state.last_timeout = timeout;
+        if state.hang {
+            std::thread::sleep(timeout);
+            return Err(rusb::Error::Timeout);
+        }
         match state
             .bulk_in
             .pop_front()
@@ -311,8 +322,9 @@ impl UsbTransport for SimulatedDevice {
         }
     }
 
-    fn write_bulk(&self, endpoint: u8, buf: &[u8], _: Duration) -> rusb::Result<usize> {
+    fn write_bulk(&self, endpoint: u8, buf: &[u8], timeout: Duration) -> rusb::Result<usize> {
         assert_eq!(endpoint, EP_OUT);
+        assert_ne!(timeout.as_millis(), 0);
         let mut state = self.0.borrow_mut();
         let Some(mut pending) = state.pending_out.take() else {
             state.command(buf);
@@ -429,6 +441,48 @@ fn init_without_ready_lun_fails() {
     let mut scsi = scsi(vec![lun]);
     state(&scsi).stall_get_max_lun = true;
     assert!(matches!(scsi.init_mass_storage(), Err(Error::NoReadyLun)));
+}
+
+/// Initialize with a limit of 500 ms and check that it's respected.
+fn init_too_long(scsi: &mut ScsiUsb<SimulatedDevice>) {
+    scsi.set_init_timeout(Duration::from_millis(500));
+    let start = Instant::now();
+    let res = scsi.init_mass_storage();
+    let elapsed = start.elapsed();
+    assert!(res.is_err(), "{res:?}");
+    // A poll delay (200 ms) may be started just before the limit
+    assert!(elapsed >= Duration::from_millis(400), "{elapsed:?}");
+    assert!(elapsed < Duration::from_millis(1500), "{elapsed:?}");
+}
+
+#[test]
+fn init_gives_up_on_never_ready_luns() {
+    let mut lun = Lun::disk(10);
+    lun.not_ready_polls = u32::MAX;
+    let mut scsi = scsi(vec![lun; 16]);
+    init_too_long(&mut scsi);
+
+    // The next attempt has its own limit
+    for lun in &mut state(&scsi).luns {
+        lun.not_ready_polls = 1;
+    }
+    scsi.init_mass_storage().unwrap();
+}
+
+#[test]
+fn init_gives_up_on_hanging_device() {
+    // Transfers have a timeout of 1 second, more than the limit
+    let mut scsi = scsi(vec![Lun::disk(10)]);
+    state(&scsi).hang = true;
+    init_too_long(&mut scsi);
+
+    state(&scsi).hang = false;
+    state(&scsi).bulk_in.clear();
+    scsi.init_mass_storage().unwrap();
+    // Not limited once initialized
+    std::thread::sleep(Duration::from_millis(600));
+    scsi.read_sectors(0, 1, BLOCK).unwrap();
+    assert_eq!(state(&scsi).last_timeout, Duration::from_secs(1));
 }
 
 #[test]
