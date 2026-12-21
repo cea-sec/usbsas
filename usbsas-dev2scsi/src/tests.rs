@@ -3,8 +3,12 @@
 //! integration tests, or a disk image built in memory for the layouts it
 //! doesn't have.
 
-use super::*;
+use super::{
+    partitions::{MAX_PARTITION_TABLE_READ, SectorReader},
+    *,
+};
 use flate2::bufread::GzDecoder;
+use positioned_io2::ReadAt;
 use std::{
     fs::{self, File},
     io::{self, BufReader, Read},
@@ -19,6 +23,7 @@ use std::{
     time::Duration,
 };
 use usbsas_comm::{ComRqScsi, Comm, ProtoReqCommon, ProtoReqScsi, SendRecv};
+use usbsas_proto::common::PartitionInfo;
 use usbsas_proto::scsi::{
     Request, RequestEnd, RequestPartitions, RequestReadSectors, Response, response,
 };
