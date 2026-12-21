@@ -5,6 +5,10 @@
 //! be rejected. Mutate the image, then update these fields. This is done by the mutator and not by the target:
 //! the inputs (corpus and artifacts) are the images FatFs reads.
 
+/// Sector sizes of mass storage devices, FatFs only mounts a volume with the
+/// same one
+pub const SECTOR_SIZES: [u32; 4] = [512, 1024, 2048, 4096];
+
 const ENTRY_SIZE: usize = 32;
 /// Type of the first entry of a set
 const ET_FILEDIR: u8 = 0x85;

@@ -5,18 +5,18 @@
 //! are written by hand, with clusters of one sector. The volume is larger than
 //! the image, which ends after the last used cluster. There is no up-case table,
 //! FatFs has its own.
+//!
+//! There are seeds with each sector size of mass storage devices. Volumes with
+//! sectors larger than 512 bytes have fewer files, to keep the image small.
 
 use std::{io::Cursor, path::Path};
 use usbsas_fsrw::{FSRead, ff::ExFatFsReader};
-use usbsas_fsrw_fuzz::fatfs::update_entry_set;
+use usbsas_fsrw_fuzz::fatfs::{SECTOR_SIZES, update_entry_set};
 use usbsas_proto::common::FileType;
 
-const SECTOR_SIZE: usize = 512;
 /// The least FatFs mounts
 const CLUSTERS: u32 = 256;
 const FAT_SECTOR: u32 = 1;
-const FAT_SECTORS: u32 = ((CLUSTERS + 2) * 4).div_ceil(SECTOR_SIZE as u32);
-const DATA_SECTOR: u32 = FAT_SECTOR + FAT_SECTORS;
 const BITMAP_CLUSTER: u32 = 2;
 const END_OF_CHAIN: u32 = 0xffff_ffff;
 /// 2023-11-14 22:13:20, as FAT date and time
@@ -41,6 +41,7 @@ enum Node {
 type File = (String, FileType, u64, Vec<u8>);
 
 struct Volume {
+    sector_size: usize,
     layout: Layout,
     fat: Vec<u32>,
     data: Vec<u8>,
@@ -50,7 +51,7 @@ impl Volume {
     /// Store `content`, returns its first cluster
     fn store(&mut self, content: &[u8], layout: Layout) -> u32 {
         let mut first = 0;
-        for chunk in content.chunks(SECTOR_SIZE) {
+        for chunk in content.chunks(self.sector_size) {
             let cluster = self.fat.len() as u32;
             if first == 0 {
                 first = cluster;
@@ -58,10 +59,10 @@ impl Volume {
                 *self.fat.iter_mut().rfind(|c| **c != 0).unwrap() = cluster;
             }
             self.data.extend(chunk);
-            self.data.resize((self.fat.len() - 1) * SECTOR_SIZE, 0);
+            self.data.resize((self.fat.len() - 1) * self.sector_size, 0);
             if layout == Layout::Fragmented {
                 self.fat.extend([END_OF_CHAIN, 0]);
-                self.data.resize(self.data.len() + SECTOR_SIZE, 0);
+                self.data.resize(self.data.len() + self.sector_size, 0);
             } else {
                 self.fat.push(0);
             }
@@ -77,7 +78,7 @@ impl Volume {
                 Node::File(content) => (0x20u16, content.clone()),
                 Node::Dir(children) => {
                     let mut content = self.entries(children);
-                    let len = content.len().max(1).next_multiple_of(SECTOR_SIZE);
+                    let len = content.len().max(1).next_multiple_of(self.sector_size);
                     content.resize(len, 0);
                     (0x10, content)
                 }
@@ -119,8 +120,11 @@ impl Volume {
     }
 }
 
-fn build(root: &[(String, Node)], layout: Layout) -> Vec<u8> {
+fn build(root: &[(String, Node)], layout: Layout, sector_size: usize) -> Vec<u8> {
+    let fat_sectors = ((CLUSTERS + 2) * 4).div_ceil(sector_size as u32);
+    let data_sector = FAT_SECTOR + fat_sectors;
     let mut volume = Volume {
+        sector_size,
         layout,
         fat: vec![0xffff_fff8, END_OF_CHAIN],
         data: Vec::new(),
@@ -148,24 +152,24 @@ fn build(root: &[(String, Node)], layout: Layout) -> Vec<u8> {
     let root_cluster = volume.store(&entries, Layout::Fragmented);
     assert!(volume.fat.len() <= CLUSTERS as usize + 2);
 
-    let mut image = vec![0; DATA_SECTOR as usize * SECTOR_SIZE];
+    let mut image = vec![0; data_sector as usize * sector_size];
     image[..11].copy_from_slice(b"\xeb\x76\x90EXFAT   ");
-    image[72..80].copy_from_slice(&u64::from(DATA_SECTOR + CLUSTERS).to_le_bytes());
+    image[72..80].copy_from_slice(&u64::from(data_sector + CLUSTERS).to_le_bytes());
     for (off, value) in [
         (80, FAT_SECTOR),
-        (84, FAT_SECTORS),
-        (88, DATA_SECTOR),
+        (84, fat_sectors),
+        (88, data_sector),
         (92, CLUSTERS),
         (96, root_cluster),
         (100, 0x7562_7361), // serial number
     ] {
         image[off..off + 4].copy_from_slice(&value.to_le_bytes());
     }
-    // Version 1.0, sectors of 1 << 9 bytes, clusters of 1 << 0 sector, 1 FAT
+    // Version 1.0, sectors of 1 << shift bytes, clusters of 1 << 0 sector, 1 FAT
     image[104..106].copy_from_slice(&0x100u16.to_le_bytes());
-    image[108..112].copy_from_slice(&[9, 0, 1, 0x80]);
+    image[108..112].copy_from_slice(&[sector_size.ilog2() as u8, 0, 1, 0x80]);
     image[510..512].copy_from_slice(&[0x55, 0xaa]);
-    let fat = &mut image[FAT_SECTOR as usize * SECTOR_SIZE..];
+    let fat = &mut image[FAT_SECTOR as usize * sector_size..];
     for (dst, entry) in fat.chunks_mut(4).zip(&volume.fat) {
         dst.copy_from_slice(&entry.to_le_bytes());
     }
@@ -173,9 +177,18 @@ fn build(root: &[(String, Node)], layout: Layout) -> Vec<u8> {
     image
 }
 
-fn tree() -> Vec<(String, Node)> {
+fn tree(sector_size: usize) -> Vec<(String, Node)> {
     let file = |name: &str, content: &[u8]| (name.to_owned(), Node::File(content.to_vec()));
     let dir = |name: &str, children| (name.to_owned(), Node::Dir(children));
+    if sector_size > 512 {
+        return vec![
+            file("empty.txt", b""),
+            dir(
+                "dir",
+                vec![file("clusters.bin", &vec![b'a'; sector_size + 10])],
+            ),
+        ];
+    }
     let many = (0..12)
         .map(|i| file(&format!("a rather long file name {i}"), b""))
         .collect();
@@ -191,7 +204,7 @@ fn tree() -> Vec<(String, Node)> {
             vec![
                 dir("nested", vec![file("deep.txt", b"deep\n")]),
                 dir("empty", vec![]),
-                file("clusters.bin", &[b'a'; 3 * SECTOR_SIZE + 10]),
+                file("clusters.bin", &vec![b'a'; 3 * sector_size + 10]),
             ],
         ),
         // A directory of several clusters
@@ -218,8 +231,8 @@ fn expected(nodes: &[(String, Node)], parent: &str, files: &mut Vec<File>) {
     }
 }
 
-fn list(image: &[u8]) -> Vec<File> {
-    let mut fs = ExFatFsReader::new(Cursor::new(image), SECTOR_SIZE as u32).unwrap();
+fn list(image: &[u8], sector_size: usize) -> Vec<File> {
+    let mut fs = ExFatFsReader::new(Cursor::new(image), sector_size as u32).unwrap();
     let mut files = Vec::new();
     let mut dirs = vec!["/".to_owned()];
     while let Some(dir) = dirs.pop() {
@@ -244,18 +257,22 @@ fn main() {
     let out = std::env::args()
         .nth(1)
         .expect("usage: exfat_corpus OUT_DIR");
-    let tree = tree();
-    let mut files = Vec::new();
-    expected(&tree, "", &mut files);
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    for (name, layout) in [
-        ("exfat", Layout::Contiguous),
-        ("exfat_fragmented", Layout::Fragmented),
-    ] {
-        let image = build(&tree, layout);
-        let mut found = list(&image);
-        found.sort_by(|a, b| a.0.cmp(&b.0));
-        assert_eq!(found, files, "{name}");
-        std::fs::write(Path::new(&out).join(name), image).unwrap();
+    for sector_size in SECTOR_SIZES {
+        let sector_size = sector_size as usize;
+        let tree = tree(sector_size);
+        let mut files = Vec::new();
+        expected(&tree, "", &mut files);
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, layout) in [
+            ("exfat", Layout::Contiguous),
+            ("exfat_fragmented", Layout::Fragmented),
+        ] {
+            let name = format!("{name}_{sector_size}");
+            let image = build(&tree, layout, sector_size);
+            let mut found = list(&image, sector_size);
+            found.sort_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(found, files, "{name}");
+            std::fs::write(Path::new(&out).join(name), image).unwrap();
+        }
     }
 }
