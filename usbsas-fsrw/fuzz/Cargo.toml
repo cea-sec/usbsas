@@ -58,6 +58,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "iso9660"
+path = "fuzz_targets/iso9660.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ntfs"
 path = "fuzz_targets/ntfs.rs"
 test = false
