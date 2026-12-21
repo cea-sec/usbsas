@@ -9,3 +9,7 @@ license.workspace = true
 log = "0.4"
 rusb = { version = "0.9", features = ["vendored"] }
 thiserror = "2.0"
+
+[lints.rust]
+# set by cargo-fuzz
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }

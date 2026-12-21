@@ -42,7 +42,11 @@ const CSW_READ_ATTEMPTS: u32 = 2;
 /// TEST UNIT READY polls per logical unit before giving up on it.
 const TEST_UNIT_READY_ATTEMPTS: u32 = 100;
 /// Delay between polls while a unit is becoming ready.
-const NOT_READY_DELAY: Duration = Duration::from_millis(200);
+const NOT_READY_DELAY: Duration = if cfg!(fuzzing) {
+    Duration::ZERO
+} else {
+    Duration::from_millis(200)
+};
 
 const INQUIRY_LEN: u8 = 36;
 const SENSE_LEN: u8 = 18;

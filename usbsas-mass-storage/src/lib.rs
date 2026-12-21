@@ -66,8 +66,8 @@ pub struct MassStorage<H: UsbTransport = DeviceHandle<GlobalContext>> {
 
 impl<H: UsbTransport> MassStorage<H> {
     /// Initialize the device (reset and retry once on failure) and read its
-    /// capacity.
-    fn new(mut scsiusb: ScsiUsb<H>, file: Option<File>) -> Result<Self> {
+    /// capacity. `file` is kept open as long as the device is used.
+    pub fn new(mut scsiusb: ScsiUsb<H>, file: Option<File>) -> Result<Self> {
         let capacity = match scsiusb.init_mass_storage() {
             Ok(capacity) => capacity,
             Err(err) => {

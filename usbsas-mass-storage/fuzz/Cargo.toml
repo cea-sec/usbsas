@@ -1,0 +1,26 @@
+[package]
+name = "usbsas-mass-storage-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+positioned-io2 = { version = "0.3", default-features = false }
+rusb = "0.9"
+usbsas-mass-storage = { path = ".." }
+usbsas-scsi = { path = "../../usbsas-scsi" }
+
+# Not a member of the usbsas workspace: built with nightly and sanitizers
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "scsi"
+path = "fuzz_targets/scsi.rs"
+test = false
+doc = false
+bench = false
