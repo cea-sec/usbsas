@@ -87,6 +87,10 @@ pub enum Error {
     #[error("no ready logical unit found")]
     NoReadyLun,
 
+    /// The initialization took too long
+    #[error("device initialization timed out")]
+    InitTimeout,
+
     /// Device response too short to be parsed
     #[error("Parse error: {0}")]
     ParseError(#[from] std::array::TryFromSliceError),
@@ -106,7 +110,8 @@ impl From<Error> for io::Error {
             Error::Usb {
                 source: rusb::Error::Timeout,
                 ..
-            } => io::ErrorKind::TimedOut,
+            }
+            | Error::InitTimeout => io::ErrorKind::TimedOut,
             Error::Usb {
                 source: rusb::Error::NoDevice,
                 ..
