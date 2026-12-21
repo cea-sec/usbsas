@@ -1,0 +1,33 @@
+[package]
+name = "usbsas-files2tar-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tar = { version = "0.4", default-features = false }
+usbsas-files2tar = { path = ".." }
+usbsas-proto = { path = "../../usbsas-proto" }
+usbsas-tar2files = { path = "../../usbsas-tar2files" }
+
+# Not a member of the usbsas workspace: built with nightly and sanitizers
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "tar"
+path = "fuzz_targets/tar.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tar_reader"
+path = "fuzz_targets/tar_reader.rs"
+test = false
+doc = false
+bench = false

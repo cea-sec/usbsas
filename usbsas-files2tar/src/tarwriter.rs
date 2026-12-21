@@ -1,3 +1,5 @@
+//! Tar archive writer. Paths come from the source device, which is untrusted.
+
 use crate::ArchiveWriter;
 use crate::{Error, Result};
 use std::{
@@ -12,7 +14,8 @@ use usbsas_utils::{TAR_BLOCK_SIZE, TAR_DATA_DIR};
 const MAX_MTIME: i64 = 0o777_7777_7777;
 
 /// Output of a [`TarWriter`]: it rewinds and truncates to drop aborted files.
-pub(crate) trait TarOutput: Write + Seek {
+pub trait TarOutput: Write + Seek {
+    /// Drop everything after `len` bytes.
     fn truncate(&mut self, len: u64) -> io::Result<()>;
 }
 
@@ -30,7 +33,7 @@ impl TarOutput for Cursor<Vec<u8>> {
 }
 
 /// Tar (ustar) [`ArchiveWriter`].
-pub(crate) struct TarWriter<W: TarOutput> {
+pub struct TarWriter<W: TarOutput> {
     builder: tar::Builder<W>,
     data_dir: String,
     /// Offset of the header of the file being written
@@ -38,7 +41,8 @@ pub(crate) struct TarWriter<W: TarOutput> {
 }
 
 impl<W: TarOutput> TarWriter<W> {
-    pub(crate) fn new(writer: W) -> Self {
+    /// New archive, [`ArchiveWriter::init`] must be called first.
+    pub fn new(writer: W) -> Self {
         TarWriter {
             builder: tar::Builder::new(writer),
             data_dir: TAR_DATA_DIR.trim_end_matches('/').to_owned() + "/",

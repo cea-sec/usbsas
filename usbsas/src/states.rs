@@ -881,9 +881,7 @@ impl FileSelectionState {
         let mut processed = 0;
 
         while let Some(entry) = self.selected.pop_front() {
-            if (matches!(self.transfer.src, Device::Network(_)) && entry == "/config.json")
-                || self.transfer.files.contains(&entry)
-            {
+            if self.transfer.files.contains(&entry) {
                 continue;
             }
             processed += 1;
