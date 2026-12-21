@@ -4,6 +4,8 @@
 //!
 //! What was written must be read, and nothing else.
 
+pub mod reader;
+
 use std::{
     cell::RefCell,
     collections::BTreeMap,

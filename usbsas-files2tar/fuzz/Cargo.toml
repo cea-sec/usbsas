@@ -24,3 +24,10 @@ path = "fuzz_targets/tar.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "tar_reader"
+path = "fuzz_targets/tar_reader.rs"
+test = false
+doc = false
+bench = false
