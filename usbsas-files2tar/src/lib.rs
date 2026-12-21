@@ -13,7 +13,7 @@ use thiserror::Error;
 use usbsas_proto::common::FileType;
 
 mod files2tar;
-mod tarwriter;
+pub mod tarwriter;
 
 pub use crate::files2tar::Files2Tar;
 
@@ -37,7 +37,7 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Archive format written by files2tar.
-pub(crate) trait ArchiveWriter {
+pub trait ArchiveWriter {
     /// Initialize the archive (e.g. create the data directory).
     fn init(&mut self) -> Result<()>;
     /// Start a new file or directory.
