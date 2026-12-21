@@ -37,8 +37,8 @@ impl<T: Read + Seek> FSRead<T> for ExFatFsReader<T> {
 
     fn read_dir(&mut self, path: &str) -> Result<Vec<FileInfo>> {
         log::trace!("readdir {path}");
-        // A directory whose cluster chain loops returns the same entries again
-        // (up to its size, or 256 MiB for the root directory)
+        // A directory whose cluster chain loops returns the same entries again,
+        // until ff detects the loop
         let mut names = HashSet::new();
         Ok(self
             .fs
@@ -146,7 +146,7 @@ impl<T: Read + Write + Seek> FSWrite<T> for ExFatFsWriter<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{io::Cursor, sync::Mutex};
+    use std::{cell::Cell, io::Cursor, rc::Rc, sync::Mutex};
 
     // ff has a single global volume: serialize tests
     static LOCK: Mutex<()> = Mutex::new(());
@@ -341,9 +341,7 @@ mod tests {
     }
 
     /// A directory whose cluster chain loops: its first cluster, full of
-    /// entries, is followed by itself. Listing it, or looking up a name in it,
-    /// stops at the size of the directory, not at the maximum size of an exFAT
-    /// directory (256 MiB, 2M entries), and its entries are listed once.
+    /// entries, is followed by itself. Its entries are listed once.
     #[test]
     fn dir_cluster_chain_loop() {
         const FILES: usize = 100;
@@ -379,8 +377,7 @@ mod tests {
         disk[entry..entry + 4].copy_from_slice(&(cluster as u32).to_le_bytes());
 
         let mut reader = ExFatFsReader::new(Cursor::new(disk), SS as u32).unwrap();
-        // ff stops at the size of the directory (4 clusters): the first
-        // cluster is read 4 times, its entries are listed once
+        // The entries of the first cluster are listed once
         let files: Vec<String> = reader
             .read_dir("/CYCLE")
             .unwrap()
@@ -392,6 +389,93 @@ mod tests {
             .collect();
         assert_eq!(files, first_cluster);
         assert!(reader.get_attr("/CYCLE/nope").is_err());
+    }
+
+    /// Counts the bytes read from a disk
+    struct CountReads(Cursor<Vec<u8>>, Rc<Cell<usize>>);
+
+    impl Read for CountReads {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.0.read(buf)?;
+            self.1.set(self.1.get() + n);
+            Ok(n)
+        }
+    }
+
+    impl Seek for CountReads {
+        fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.0.seek(pos)
+        }
+    }
+
+    /// The root directory has no size: when its cluster chain loops, only the
+    /// detection of the loop stops before the maximum size of an exFAT directory
+    /// (256 MiB). All its entries are listed once, wherever the loop starts.
+    #[test]
+    fn root_cluster_chain_loop() {
+        const FILES: usize = 200;
+        let _l = lock();
+        let mut writer = mkfs();
+        let mut expected = Vec::new();
+        for i in 0..FILES {
+            // No entry set split between two clusters, listing would fail if the
+            // loop is stopped there: the volume has 3 entries, these files have
+            // 3 (3 times) then 4, a cluster 128
+            let path = if i < 3 {
+                format!("/{i}.txt")
+            } else {
+                format!("/file_number_{i:04}.txt")
+            };
+            writer.newfile(&path, 0).unwrap();
+            expected.push(path);
+        }
+        let mut disk = Box::new(writer).unmount_fs().unwrap().into_inner();
+        let u32_at = |disk: &[u8], off: usize| {
+            u32::from_le_bytes(disk[off..off + 4].try_into().unwrap()) as usize
+        };
+        let sector_size = 1 << disk[108];
+        let cluster_size = sector_size << disk[109];
+        let fat = u32_at(&disk, 80) * sector_size;
+        let data = u32_at(&disk, 88) * sector_size;
+        let mut chain = vec![u32_at(&disk, 96)];
+        loop {
+            match u32_at(&disk, fat + chain[chain.len() - 1] * 4) {
+                0xffff_ffff => break,
+                next => chain.push(next),
+            }
+        }
+        assert!(chain.len() > 4, "{chain:?}");
+        // Free entries end the directory: mark them as deleted
+        let last = chain[chain.len() - 1];
+        let start = data + (last - 2) * cluster_size;
+        for entry in disk[start..start + cluster_size].chunks_mut(32) {
+            if entry[0] == 0 {
+                entry[0] = 0x05;
+            }
+        }
+
+        for &target in &chain {
+            let mut disk = disk.clone();
+            let entry = fat + last * 4;
+            disk[entry..entry + 4].copy_from_slice(&(target as u32).to_le_bytes());
+            let count = Rc::new(Cell::new(0));
+            let disk = CountReads(Cursor::new(disk), count.clone());
+            let mut reader = ExFatFsReader::new(disk, SS as u32).unwrap();
+            // Every sector of a cluster is read, and one of the FAT
+            let max = 4 * chain.len() * (cluster_size + sector_size);
+            count.set(0);
+            let files: Vec<String> = reader
+                .read_dir("/")
+                .unwrap()
+                .into_iter()
+                .map(|f| f.path)
+                .collect();
+            assert_eq!(files, expected);
+            assert!(count.get() <= max, "{} > {max}", count.get());
+            count.set(0);
+            assert!(reader.get_attr("/nope").is_err());
+            assert!(count.get() <= max, "{} > {max}", count.get());
+        }
     }
 
     #[test]

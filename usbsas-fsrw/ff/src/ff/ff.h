@@ -242,6 +242,7 @@ typedef struct {
 	FFOBJID	obj;		/* Object identifier (must be the 1st member to detect invalid object pointer) */
 	DWORD	dptr;		/* Current read/write offset */
 	DWORD	clust;		/* Current cluster */
+	DWORD	lclust;		/* Cluster already followed, to detect a looping cluster chain */
 	LBA_t	sect;		/* Current sector (0:no more item to read) */
 	BYTE*	dir;		/* Pointer to the directory item in the win[] in filesystem object */
 	BYTE	fn[12];		/* SFN (in/out) {body[0-7],ext[8-10],status[11]} */
