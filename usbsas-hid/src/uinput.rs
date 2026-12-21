@@ -140,10 +140,10 @@ pub struct VirtualDeviceBuilder {
     name: String,
     vendor: u16,
     product: u16,
-    pub(crate) keys: Vec<u16>,
-    pub(crate) rels: Vec<u16>,
-    pub(crate) abs: Vec<(u16, AbsRange)>,
-    pub(crate) props: Vec<u16>,
+    pub keys: Vec<u16>,
+    pub rels: Vec<u16>,
+    pub abs: Vec<(u16, AbsRange)>,
+    pub props: Vec<u16>,
 }
 
 impl VirtualDeviceBuilder {

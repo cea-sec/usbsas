@@ -1,0 +1,23 @@
+[package]
+name = "usbsas-hid-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+usbsas-hid = { path = ".." }
+
+# Not a member of the usbsas workspace: built with nightly and sanitizers
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "report"
+path = "fuzz_targets/report.rs"
+test = false
+doc = false
+bench = false
