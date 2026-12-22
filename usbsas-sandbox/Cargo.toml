@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [build-dependencies]
-cc = "1.14"
+cc = "1.15"
 
 [dependencies]
 landlock = "0.4"
