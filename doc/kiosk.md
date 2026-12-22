@@ -416,9 +416,9 @@ Limits to keep in mind:
   still handle every device plugged (see the [threat
   model](./architecture.md#threatmodel)). Once usbsas is installed, enable the
   [USB allow-list](#usbauth).
-- **Disable module loading** after boot (`kernel.modules_disabled = 1` with
-  sysctl, once every needed module is loaded, including `uinput`), or use a
-  kernel without module support. Do it when [locking the station](#lock).
+- **Disable module loading** once the station has booted, with [a
+  service](#modulelock), or use a kernel without module support. Do it when
+  [locking the station](#lock).
 
 - Apply the usual **hardening sysctls** The `usbsas-server` package, installed
   [later](#installation), puts them in `/etc/sysctl.d/90-usbsas.conf`, read at
@@ -685,7 +685,52 @@ update a [unified kernel image](#secureboot).
 
 A **custom kernel** built without these drivers, or without loadable module
 support, is even better. Otherwise, once the system has booted, module loading
-can be disabled altogether (see [Kernel](#kernel)).
+can be disabled altogether, see below.
+
+### <a name="modulelock">Disabling module loading</a>
+
+Setting `kernel.modules_disabled` to `1` prevents any module from being loaded
+or unloaded until the next reboot. Don't set it in `/etc/sysctl.d`: it would be
+applied before the needed modules are loaded. Use a service instead, which waits
+for usbsas to be running. Create
+`/etc/systemd/system/usbsas-lock-modules.service`:
+
+```ini
+[Unit]
+Description=Disable kernel module loading once usbsas is running
+After=usbsas-server.service usbsas-client.service hid-dealer.service
+After=multi-user.target graphical.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The server listens and the interface is displayed
+ExecStartPre=/usr/bin/test -S /run/usbsas/usbsas.sock
+ExecStartPre=/usr/bin/pgrep -u usbsas-client -x usbsas-client
+# hid-dealer is running, if usbsas-hid is installed and enabled
+ExecStartPre=/bin/sh -c '! systemctl -q is-enabled hid-dealer.service || systemctl -q is-active hid-dealer.service'
+# The drivers of the devices found at boot are loaded
+ExecStartPre=/usr/bin/udevadm settle
+# Mice and touch screens may not be plugged yet
+ExecStartPre=/usr/sbin/modprobe -a evdev uinput
+ExecStart=/usr/sbin/sysctl -w kernel.modules_disabled=1
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=graphical.target
+```
+
+- If a step fails, modules aren't locked and the service tries again 5 seconds
+  later. It doesn't start the usbsas services itself: modules stay unlocked if
+  they're disabled for maintenance.
+- `evdev` is needed in every case, `uinput` by `usbsas-hid`
+- Anything needing another module afterwards fails until the next reboot. Add the
+  ones the station needs later to the `modprobe` line, for instance `vfat` if
+  `/boot/efi` is mounted on demand.
+
+Enable it when [locking the station](#lock).
 
 ## <a name="usbauth">USB allow-list</a>
 
@@ -855,10 +900,18 @@ Then:
    $ sudo systemctl mask getty@tty{1,3,4,5,6}.service autovt@tty{1,3,4,5,6}.service
    ```
 
-4. Disable [module loading](#kernel) after boot and switch the root file system
-   to [read only](#filesystems), if you chose to.
-5. Reboot, and check that:
+4. Create the service [disabling module loading](#modulelock), and enable it:
+
+   ```shell
+   $ sudo systemctl enable usbsas-lock-modules.service
+   ```
+
+5. Switch the root file system to [read only](#filesystems), if you chose to.
+6. Reboot, and check that:
    - the station boots to the interface without any input,
-   - the mouse or the touch screen works, and a keyboard doesn't,
+   - the mouse or the touch screen works, and a keyboard doesn't, including when
+     they're plugged after the station has started,
+   - `cat /proc/sys/kernel/modules_disabled` prints `1` (otherwise, see
+     `journalctl -u usbsas-lock-modules`),
    - a transfer works,
    - the checks of the Security indicator (bottom of the GUI) pass.
