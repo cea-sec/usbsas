@@ -66,7 +66,6 @@ impl InitState {
                     crate::NET_PATHS_RO,
                     #[cfg(feature = "authkrb")]
                     crate::KRB5_PATHS_RO,
-                    &[&self.config_path],
                 ]
                 .concat(),
             ),

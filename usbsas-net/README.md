@@ -45,10 +45,11 @@ Progress is reported to usbsas with `Status` responses (`UploadAv`,
 
 ## Sandbox
 
-seccomp and landlock (`usbsas_sandbox::net`): read only access to system files
-needed by TLS and DNS resolution (`/etc/ssl`, `/etc/resolv.conf`, libraries...),
-access to the tar only, and TCP connections only to the ports of the configured
-URLs (and 88 for Kerberos).
+seccomp and landlock (`usbsas_sandbox::net`): read only access to the files
+needed by name resolution (`/etc/hosts`, `/etc/resolv.conf`...) and TLS (OpenSSL
+configuration and trust store), access to the tar only, and TCP connections
+only to the ports of the configured URLs (and 88 for Kerberos). With Kerberos,
+libraries (for its plugins) and the usbsas home directory are readable too.
 
 The JSON responses of the server are parsed in a separate process
 (`usbsas-jsonparser`) with a strict seccomp filter: it can only talk to the

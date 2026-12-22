@@ -42,28 +42,28 @@ use usbsas_utils::MAX_PROTO_MESS_SIZE;
 
 use thiserror::Error;
 
-/// Paths readable by the network processes (DNS, TLS, libraries...).
+/// Paths readable by the network processes once sandboxed.
 const NET_PATHS_RO: &[&str] = &[
+    "/etc/ca-certificates",
     "/etc/host.conf",
     "/etc/hosts",
     "/etc/localtime",
+    "/etc/resolv.conf",
     "/etc/ssl",
-    "/etc/ca-certificates",
     "/usr/share/ca-certificates",
     "/usr/local/share/ca-certificates",
-    "/etc/openssl",
-    "/etc/resolv.conf",
-    "/usr/lib/",
-    "/lib/",
-    "/var/lib/usbsas",
 ];
-/// Paths readable for Kerberos authentication.
+/// Paths readable for Kerberos authentication: its configuration, and the
+/// GSSAPI and Kerberos plugins loaded at run time.
 #[cfg(feature = "authkrb")]
 const KRB5_PATHS_RO: &[&str] = &[
     "/etc/gss",
     "/etc/krb5",
     "/etc/krb5.conf",
     "/etc/krb5.conf.d",
+    "/usr/lib/",
+    "/lib/",
+    "/var/lib/usbsas",
 ];
 /// Port of the Kerberos authentication server.
 #[cfg(feature = "authkrb")]
