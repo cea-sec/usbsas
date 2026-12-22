@@ -21,7 +21,8 @@ use iced::{
 };
 use sysinfo::System;
 use usbsas_config::HealthCheck;
-use usbsas_proto::common::FileType;
+use usbsas_proto::common::{FileType, UsbDevice};
+use usbsas_utils::log::Escaped;
 
 /// Questions of the FAQ in display order: `faq_<id>` (question) and
 /// `faqr_<id>` (answer) in the translations. Some are only displayed if the
@@ -56,6 +57,20 @@ pub(crate) const FAQ: &[&str] = &[
     "tools",
     "wipe",
 ];
+
+/// Name coming from a device (or an error that may contain one), untrusted:
+/// line breaks, control and bidirectional characters are escaped.
+fn escaped(name: &str) -> String {
+    Escaped(name).to_string()
+}
+
+/// Title and description of a USB device.
+fn usb_names(usb: &UsbDevice) -> (String, String) {
+    (
+        escaped(&usb.description),
+        escaped(&format!("{} - {}", usb.manufacturer, usb.serial)),
+    )
+}
 
 impl GUI {
     /// iced view function. The window is made of a top menu (tools, FAQ,
@@ -189,7 +204,7 @@ impl GUI {
                             .style(container::dark),
                     )
                     .push(Space::new().width(Length::Fill).height(Length::Fixed(10.0)))
-                    .push(text(msg));
+                    .push(text(escaped(msg)));
                 Container::new(col)
             }
             State::Tools => {
@@ -534,10 +549,7 @@ impl GUI {
                 for (id, device) in self.devices.iter() {
                     if device.is_src() {
                         let (title, description) = match device {
-                            Device::Usb(usb) => (
-                                usb.description.clone(),
-                                format!("{} - {}", usb.manufacturer.clone(), usb.serial.clone()),
-                            ),
+                            Device::Usb(usb) => usb_names(usb),
                             Device::Network(net) => (net.title.clone(), net.description.clone()),
                             Device::Command(cmd) => (cmd.title.clone(), cmd.description.clone()),
                             Device::LocalDir(dir) => (dir.title.clone(), dir.description.clone()),
@@ -559,10 +571,7 @@ impl GUI {
                     }
                     if device.is_dst() {
                         let (title, description) = match device {
-                            Device::Usb(usb) => (
-                                usb.description.clone(),
-                                format!("{} - {}", usb.manufacturer.clone(), usb.serial.clone()),
-                            ),
+                            Device::Usb(usb) => usb_names(usb),
                             Device::Network(net) => (net.title.clone(), net.description.clone()),
                             Device::Command(cmd) => (cmd.title.clone(), cmd.description.clone()),
                             Device::LocalDir(_) => unimplemented!(),
@@ -665,8 +674,16 @@ impl GUI {
                         .push(
                             button(
                                 Row::new()
-                                    .push(text(&part.name_str).size(TXT_SIZE).width(Length::Fill))
-                                    .push(text(&part.type_str).size(TXT_SIZE).width(Length::Fill))
+                                    .push(
+                                        text(escaped(&part.name_str))
+                                            .size(TXT_SIZE)
+                                            .width(Length::Fill),
+                                    )
+                                    .push(
+                                        text(escaped(&part.type_str))
+                                            .size(TXT_SIZE)
+                                            .width(Length::Fill),
+                                    )
                                     .push(
                                         text(ByteSize(part.size).to_string())
                                             .size(TXT_SIZE)
@@ -706,7 +723,7 @@ impl GUI {
                             text(format!(
                                 "⚠ {} ({})",
                                 self.i18n_txt("max_depth_reached"),
-                                path.trim_start_matches('/')
+                                escaped(path.trim_start_matches('/'))
                             ))
                             .size(TXT_SIZE)
                             .shaping(text::Shaping::Advanced)
@@ -799,7 +816,7 @@ impl GUI {
                                             .height(Length::Shrink),
                                     )
                                     .push(
-                                        text(path.trim_start_matches('/'))
+                                        text(escaped(path.trim_start_matches('/')))
                                             .size(TXT_SIZE)
                                             .shaping(text::Shaping::Advanced)
                                             .width(Length::Fill),
@@ -837,7 +854,11 @@ impl GUI {
                 for file in &self.selected {
                     selected_list = selected_list.push(
                         Row::new()
-                            .push(text(file).shaping(text::Shaping::Advanced).size(TXT_SIZE))
+                            .push(
+                                text(escaped(file))
+                                    .shaping(text::Shaping::Advanced)
+                                    .size(TXT_SIZE),
+                            )
                             .push(Space::new().width(Length::Fill).height(Length::Fixed(2.0)))
                             .push(
                                 button(text("🗑").shaping(text::Shaping::Advanced).size(TXT_SIZE))
@@ -882,8 +903,8 @@ impl GUI {
 
                 for (id, dev) in self.devices.iter().filter(|(_, dev)| dev.is_dst()) {
                     if let Device::Usb(usb) = dev {
-                        let btn_txt =
-                            format!("{}\n{} {}", usb.description, usb.manufacturer, usb.serial);
+                        let (title, description) = usb_names(usb);
+                        let btn_txt = format!("{title}\n{description}");
                         col = col.push(
                             button(text(btn_txt).size(TXT_SIZE))
                                 .width(Length::Fill)
@@ -910,8 +931,8 @@ impl GUI {
                     .push(Space::new().width(Length::Fill).height(Length::Fixed(10.0)));
                 for (id, dev) in self.devices.iter().filter(|(_, dev)| dev.is_src()) {
                     if let Device::Usb(usb) = dev {
-                        let btn_txt =
-                            format!("{}\n{} {}", usb.description, usb.manufacturer, usb.serial);
+                        let (title, description) = usb_names(usb);
+                        let btn_txt = format!("{title}\n{description}");
                         col = col.push(
                             button(text(btn_txt).size(TXT_SIZE))
                                 .width(Length::Fill)
@@ -982,7 +1003,7 @@ impl GUI {
                 }
                 if let Status::Error(err) = status {
                     col_messages = col_messages.push(
-                        text(format!("❌ {err}"))
+                        text(format!("❌ {}", escaped(err)))
                             .size(TXT_SIZE)
                             .shaping(text::Shaping::Advanced),
                     );
@@ -1035,8 +1056,8 @@ impl GUI {
                             )
                             .push(Space::new().width(Length::Fill).height(Length::Fixed(10.0)));
                         for fname in &report.errors {
-                            col_report =
-                                col_report.push(text(fname).color(color_red).size(TXT_SIZE));
+                            col_report = col_report
+                                .push(text(escaped(fname)).color(color_red).size(TXT_SIZE));
                         }
                     }
                     if !report.filtered.is_empty() {
@@ -1053,7 +1074,7 @@ impl GUI {
                             .push(Space::new().width(Length::Fill).height(Length::Fixed(10.0)));
                         for fname in &report.filtered {
                             col_report = col_report.push(
-                                text(fname.trim_start_matches('/'))
+                                text(escaped(fname.trim_start_matches('/')))
                                     .size(TXT_SIZE)
                                     .color(color_red),
                             );
@@ -1073,7 +1094,7 @@ impl GUI {
                             .push(Space::new().width(Length::Fill).height(Length::Fixed(10.0)));
                         for fname in &report.depth_exceeded {
                             col_report = col_report.push(
-                                text(fname.trim_start_matches('/'))
+                                text(escaped(fname.trim_start_matches('/')))
                                     .size(TXT_SIZE)
                                     .color(color_red),
                             );
@@ -1092,8 +1113,8 @@ impl GUI {
                             )
                             .push(Space::new().width(Length::Fill).height(Length::Fixed(10.0)));
                         for fname in &report.rejected {
-                            col_report =
-                                col_report.push(text(fname).size(TXT_SIZE).color(color_red));
+                            col_report = col_report
+                                .push(text(escaped(fname)).size(TXT_SIZE).color(color_red));
                         }
                     }
                 }
