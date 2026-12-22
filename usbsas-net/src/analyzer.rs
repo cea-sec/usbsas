@@ -73,7 +73,6 @@ impl InitState {
         let port = Url::parse(&conf.url)?
             .port_or_known_default()
             .ok_or(url::ParseError::InvalidPort)?;
-        let json_parser_path = format!("{}/{}", usbsas_utils::USBSAS_BIN_PATH, "usbsas-jsonparser");
         let json_parser =
             UsbsasChildSpawner::new("usbsas-jsonparser").spawn::<ComRqJsonParser>()?;
         usbsas_sandbox::net::sandbox(
@@ -82,12 +81,12 @@ impl InitState {
                     crate::NET_PATHS_RO,
                     #[cfg(feature = "authkrb")]
                     crate::KRB5_PATHS_RO,
-                    &[&self.tarpath, &self.config_path, &json_parser_path],
+                    &[&self.tarpath],
                 ]
                 .concat(),
             ),
             None,
-            Some(&[&json_parser_path]),
+            None,
             Some(&[
                 port,
                 #[cfg(feature = "authkrb")]
