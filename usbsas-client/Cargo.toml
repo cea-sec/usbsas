@@ -6,7 +6,7 @@ license.workspace = true
 description = "Graphical User Interface for usbsas"
 
 [dependencies]
-bytesize = "2.7"
+bytesize = "2.9"
 clap = { version = "4.6", features = ["string"] }
 iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "thread-pool", "advanced", "image-without-codecs", "smol", "svg", "wayland", "canvas"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

@@ -14,4 +14,4 @@ tempfile = "3.27"
 
 [build-dependencies]
 bindgen = { version = "0.73", default-features = false, features = ["runtime"] }
-cc = "1.14"
+cc = "1.15"

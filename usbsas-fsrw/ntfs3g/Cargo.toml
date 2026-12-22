@@ -7,7 +7,7 @@ license.workspace = true
 
 [build-dependencies]
 bindgen = { version = "0.73", default-features = false, features = ["runtime"] }
-cc = "1.14"
+cc = "1.15"
 
 [dependencies]
 libc = "0.2"
