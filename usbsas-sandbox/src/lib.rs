@@ -98,7 +98,7 @@ pub fn single_malloc_arena() -> Result<()> {
 fn ruleset(level: CompatLevel) -> Result<RulesetCreated> {
     Ok(Ruleset::default()
         .set_compatibility(level)
-        .handle_access(AccessFs::from_all(landlock::ABI::V2))?
+        .handle_access(AccessFs::from_all(landlock::ABI::V3))?
         .handle_access(AccessNet::from_all(landlock::ABI::V4))?
         .create()?)
 }
@@ -139,14 +139,14 @@ pub fn landlock(
     if let Some(paths) = paths_ro {
         ruleset = ruleset.add_rules(path_beneath_rules(
             paths,
-            AccessFs::from_read(landlock::ABI::V2) & !AccessFs::Execute,
+            AccessFs::from_read(landlock::ABI::V3) & !AccessFs::Execute,
         ))?;
     }
 
     if let Some(paths) = paths_rw {
         ruleset = ruleset.add_rules(path_beneath_rules(
             paths,
-            AccessFs::from_all(landlock::ABI::V2) & !AccessFs::Execute,
+            AccessFs::from_all(landlock::ABI::V3) & !AccessFs::Execute,
         ))?;
     }
 
