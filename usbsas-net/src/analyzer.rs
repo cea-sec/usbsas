@@ -205,7 +205,7 @@ impl RunningState {
         Ok(response)
     }
 
-    /// GET `<url>/<user id>/<analysis id>` every second until the status is
+    /// GET `<url>/<user id>/<analysis id>` every 3 seconds until the status is
     /// `scanned`, then parse the report. Fails if the result isn't available
     /// after `poll_timeout`.
     fn poll_result(&mut self) -> Result<AnalyzeReport> {
