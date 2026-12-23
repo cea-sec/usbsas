@@ -476,7 +476,7 @@ and the network source. `USER` is the user id.
 
 | Use | Requests |
 |-----|----------|
-| Analyzer (`[analyzer] url`) | `POST URL/USER` with the tar archive to analyze, the server answers an analysis id (`{"id": "ID", "status": "uploaded"}`). usbsas then polls `GET URL/USER/ID` every second until the status is `scanned` (or `poll_timeout` is reached). |
+| Analyzer (`[analyzer] url`) | `POST URL/USER` with the tar archive to analyze, the server answers an analysis id (`{"id": "ID", "status": "uploaded"}`). usbsas then polls `GET URL/USER/ID` every 3 second until the status is `scanned` (or `poll_timeout` is reached). |
 | Network destination (`[[networks]] url`) | `POST URL/USER` with the tar archive |
 | Network source (`[source_network] url`) | `HEAD URL/USER/PIN` must give the size of the archive in the `X-Uncompressed-Content-Length` header, then `GET URL/USER/PIN` downloads it (gzip encoding is supported) |
 

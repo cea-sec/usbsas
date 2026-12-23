@@ -30,8 +30,8 @@ configuration (`[analyzer]`, `[[networks]]`, `[source_network]`) only waits for
 ## Remote API
 
 - **analyzer**: `POST <url>/<user id>` with the tar, the answer gives an
-  analysis id. Then `GET <url>/<user id>/<analysis id>` every second until the
-  status is `scanned`; the response is the `AnalyzeReport` (status of each
+  analysis id. Then `GET <url>/<user id>/<analysis id>` every 3 seconds until
+  the status is `scanned`; the response is the `AnalyzeReport` (status of each
   file).
 - **uploader**: `POST <url>/<user id>` with the tar. It's spawned locked and
   waits for its unlock value: `1` to upload the tar, `2` the clean tar (files
