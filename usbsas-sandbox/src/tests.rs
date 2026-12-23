@@ -761,7 +761,8 @@ fn landlock_supported_check() {
 
 #[test]
 fn landlock_paths() {
-    require_landlock!(2);
+    // ABI 3 for truncation
+    require_landlock!(3);
     let dir = landlock_dirs();
     let d = dir.path();
     let (ro, rw, rm, other) = (
@@ -791,8 +792,11 @@ fn landlock_paths() {
                 eacces,
                 5,
             );
+            // opened for reading, but truncates the file
+            check_errno(open(&file(&ro), libc::O_RDONLY | libc::O_TRUNC), eacces, 18);
             // read write
             check(open(&file(&rw), libc::O_RDWR) >= 0, 6);
+            check(open(&file(&rw), libc::O_WRONLY | libc::O_TRUNC) >= 0, 19);
             check(
                 open(&format!("{rw}/new"), libc::O_WRONLY | libc::O_CREAT) >= 0,
                 7,
@@ -828,7 +832,7 @@ fn landlock_paths() {
         End::Ok
     );
     assert!(d.join("other/file").exists());
-    assert!(d.join("ro/file").exists());
+    assert_eq!(fs::read(d.join("ro/file")).unwrap(), b"data");
     assert!(!d.join("rm/file").exists());
     assert!(d.join("rm/renamed").exists());
 }
