@@ -531,6 +531,10 @@ analyzer, it's connected to a network: limit what it can reach.
   administration network; outgoing connections only to the analyzer, the
   remote servers, and the needed infrastructure (DNS, NTP, Kerberos KDC, update
   mirror, log server).
+  Note that the sandbox of the usbsas network processes only restricts TCP
+  ports, neither UDP (recent kernel version required) nor the destination
+  addresses: filter them for the `usbsas` user (`meta skuid "usbsas"` in the
+  output chain).
 - Only trust your own certificate authority, see [certificates](./pki.md).
 - If the station doesn't need the network, don't connect it.
 
